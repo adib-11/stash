@@ -28,3 +28,7 @@ Describe the change, desktop OS and test results. Include screenshots with synth
 ## Release
 
 Update the version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` and `src-tauri/tauri.conf.json`, edit `docs/release-notes.md`, then merge to `main`. CI creates the tag and publishes the installers after every platform passes.
+
+### CI scope
+
+Pull requests touching only the web UI run Svelte checks and a production build. Shared Rust changes also run rustfmt and the release-mode test suite on Apple Silicon using the main build's dependency cache. Platform code, dependencies, packaging, workflows and unrecognized paths trigger all four desktop builds. For a platform-specific change in shared code, run Desktop manually on the branch before merging. Main always runs the entire desktop matrix for code changes. Only main assembles release assets.

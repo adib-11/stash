@@ -17,7 +17,49 @@ env:
   MACOSX_DEPLOYMENT_TARGET: '13.3'
   FEATURES: tauri/custom-protocol
 jobs:
+  scope:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.changes.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: changes
+        run: bash .github/pr-checks.sh >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: scope
+    if: needs.scope.outputs.mode == 'web' || needs.scope.outputs.mode == 'native'
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      - run: npm run build
+      - if: needs.scope.outputs.mode == 'native'
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - if: needs.scope.outputs.mode == 'native'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+          shared-key: macos-latest
+          save-if: 'false'
+      - if: needs.scope.outputs.mode == 'native'
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features ${{ env.FEATURES }}
+
   desktop:
+    needs: scope
+    if: >-
+      !cancelled() && (github.event_name != 'pull_request' ||
+      (needs.scope.result == 'success' && needs.scope.outputs.mode != 'web' && needs.scope.outputs.mode != 'native'))
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -125,6 +167,7 @@ jobs:
             src-tauri/target/release/bundle/*/*.dmg
             src-tauri/target/release/bundle/*/*-setup.exe
   release:
+    if: "!cancelled() && needs.desktop.result == 'success' && github.ref == 'refs/heads/main'"
     needs: desktop
     runs-on: ubuntu-latest
     permissions:
