@@ -145,7 +145,7 @@ fn capture(u: &Url) -> Result<Shot, Fail> {
 }
 
 fn next(c: &Connection, now: i64) -> Option<(i64, String)> {
-    c.query_row(&format!("SELECT id,url FROM links WHERE stage>0 AND due<=? AND ((thumb='' AND json_extract(data,'$.previewAttempt') IS NULL) OR {NEEDS_TEXT}) ORDER BY id DESC LIMIT 1"),[now],|r|Ok((r.get(0)?,r.get(1)?))).ok()
+    c.query_row(&format!("SELECT id,url FROM links INDEXED BY pending_render WHERE stage>0 AND due<=? AND ((thumb='' AND json_extract(data,'$.previewAttempt') IS NULL) OR {NEEDS_TEXT}) ORDER BY id DESC LIMIT 1"),[now],|r|Ok((r.get(0)?,r.get(1)?))).ok()
 }
 /// Stores a render, or schedules another attempt.
 fn store(c: &mut Connection, id: i64, u: &Url, shot: Result<Shot, Fail>, now: i64) -> R<()> {

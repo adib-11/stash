@@ -29,24 +29,68 @@ fn db() -> R<Connection> {
 }
 fn init(mut c: Connection) -> R<Connection> {
     c.busy_timeout(Duration::from_secs(5)).map_err(err)?;
-    c.execute_batch("CREATE TABLE IF NOT EXISTS links(id INTEGER PRIMARY KEY AUTOINCREMENT,url TEXT UNIQUE,data TEXT,thumb TEXT DEFAULT '',vec TEXT DEFAULT '',stage INTEGER DEFAULT 0);
+    if schema_current(&c)? {
+        return Ok(c);
+    }
+    let tx = c
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(err)?;
+    // The native host and desktop workers may start at the same time.
+    if !schema_current(&tx)? {
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS links(id INTEGER PRIMARY KEY AUTOINCREMENT,url TEXT UNIQUE,data TEXT,thumb TEXT DEFAULT '',vec TEXT DEFAULT '',stage INTEGER DEFAULT 0);
  CREATE VIRTUAL TABLE IF NOT EXISTS idx USING fts5(body,tokenize='unicode61 remove_diacritics 2');
  CREATE TRIGGER IF NOT EXISTS ins AFTER INSERT ON links BEGIN INSERT INTO idx(rowid,body) VALUES(new.id,new.data); END;
  CREATE TRIGGER IF NOT EXISTS upd AFTER UPDATE OF data ON links BEGIN UPDATE idx SET body=new.data WHERE rowid=new.id;END;
  CREATE TRIGGER IF NOT EXISTS del AFTER DELETE ON links BEGIN DELETE FROM idx WHERE rowid=old.id; END;").map_err(err)?;
-    if !upgraded(&c)? {
-        let tx = c
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(err)?;
-        // Another connection may have finished this while we waited for the lock.
         if !upgraded(&tx)? {
             drop_blank(&tx)?;
             tx.execute_batch(UPGRADE).map_err(err)?;
         }
-        tx.commit().map_err(err)?;
+        tx.execute_batch(&format!(
+            "
+          CREATE INDEX pending_fetch ON links(id DESC,due) WHERE stage=0;
+          CREATE INDEX pending_preview ON links(id DESC) WHERE stage=1;
+          CREATE INDEX pending_embedding ON links(id DESC) WHERE stage>=2 AND vec='';
+          CREATE INDEX pending_summary ON links(id DESC) WHERE stage IN (2,3) AND NOT {NEEDS_TEXT};
+          CREATE INDEX pending_render ON links(id DESC,due) WHERE stage>0 AND ((thumb='' AND json_extract(data,'$.previewAttempt') IS NULL) OR {NEEDS_TEXT});
+          CREATE INDEX by_kind ON links(json_extract(data,'$.kind'),id DESC);
+          CREATE INDEX favorites ON links(id DESC) WHERE json_extract(data,'$.favorite')=1;
+          PRAGMA user_version=1;
+        "
+        ))
+        .map_err(err)?;
     }
+    tx.commit().map_err(err)?;
     Ok(c)
 }
+fn schema_current(c: &Connection) -> R<bool> {
+    match c
+        .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+        .map_err(err)?
+    {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err("This library requires a newer version of Stash".into()),
+    }
+}
+
+thread_local! {
+    static READER: std::cell::RefCell<Option<Connection>> = const { std::cell::RefCell::new(None) };
+}
+fn with_reader<T>(read: impl FnOnce(&Connection) -> R<T>) -> R<T> {
+    READER.with(|slot| {
+        let mut reader = slot.borrow_mut();
+        if reader.is_none() {
+            *reader = Some(db()?);
+        }
+        let result = read(reader.as_ref().unwrap());
+        if result.is_err() {
+            *reader = None;
+        }
+        result
+    })
+}
+
 /// Older versions also saved pictures of pages that had not drawn anything yet.
 fn drop_blank(c: &Connection) -> R<()> {
     // One flat colour compresses well below this size, so only a few pictures are decoded.
@@ -374,9 +418,12 @@ fn remove(id: i64) -> R<()> {
 }
 #[tauri::command]
 fn thumb(id: i64) -> R<String> {
-    db()?
-        .query_row("SELECT thumb FROM links WHERE id=?", [id], |r| r.get(0))
-        .map_err(err)
+    with_reader(|c| {
+        c.prepare_cached("SELECT thumb FROM links WHERE id=?")
+            .map_err(err)?
+            .query_row([id], |r| r.get(0))
+            .map_err(err)
+    })
 }
 #[tauri::command]
 fn visit(url: String) -> R<()> {
@@ -474,7 +521,7 @@ async fn search(query: String, semantic: bool) -> R<Vec<V>> {
         } else {
             vec![]
         };
-        list(&db()?, &query, v)
+        with_reader(|c| list(c, &query, v))
     })
     .await
     .map_err(err)?
@@ -835,8 +882,21 @@ fn finish(c: &mut Connection, id: i64, was: i32, stage: i32, d: &V, patch: V, ve
     tx.commit().map_err(err)
 }
 /// The next link to work on. Waiting links never hold up the others.
+// Probe one candidate per queue, then preserve newest-first order. When both
+// models can work on the same link, embedding precedes summarization.
+fn next_sql() -> String {
+    format!("SELECT id,job FROM (
+        SELECT * FROM (SELECT id,0 AS job FROM links INDEXED BY pending_fetch WHERE stage=0 AND due<=?3 ORDER BY id DESC LIMIT 1)
+        UNION ALL SELECT * FROM (SELECT id,1 FROM links INDEXED BY pending_preview WHERE stage=1 ORDER BY id DESC LIMIT 1)
+        UNION ALL SELECT * FROM (SELECT id,2 FROM links INDEXED BY pending_embedding WHERE ?1 AND stage>=2 AND vec='' ORDER BY id DESC LIMIT 1)
+        UNION ALL SELECT * FROM (SELECT id,3 FROM links INDEXED BY pending_summary WHERE ?2 AND stage IN (2,3) AND NOT {NEEDS_TEXT} ORDER BY id DESC LIMIT 1)
+    ) ORDER BY id DESC,job LIMIT 1")
+}
 fn next(c: &Connection, bge: bool, qwen: bool, now: i64) -> Option<(i64, i32)> {
-    c.query_row(&format!("SELECT id,CASE WHEN stage<2 THEN stage WHEN vec='' AND ?1 THEN 2 ELSE 3 END FROM links WHERE (stage=0 AND due<=?3) OR stage=1 OR (stage>=2 AND vec='' AND ?1) OR (stage IN (2,3) AND ?2 AND NOT {NEEDS_TEXT}) ORDER BY id DESC LIMIT 1"),params![bge,qwen,now],|r|Ok((r.get(0)?,r.get(1)?))).ok()
+    c.prepare_cached(&next_sql())
+        .ok()?
+        .query_row(params![bge, qwen, now], |r| Ok((r.get(0)?, r.get(1)?)))
+        .ok()
 }
 /// Loads again whatever is missing from these links.
 fn requeue(c: &Connection, ids: &[i64]) -> R<()> {
@@ -1266,6 +1326,74 @@ mod tests {
         assert_eq!((s(&d, "title"), s(&d, "notes")), ("Inbox", "N"));
         assert_eq!(next(&c, true, true, 0), Some((1, 1)));
     }
+    #[test]
+    fn queue_plan_and_priority() {
+        let c = init(Connection::open_in_memory().unwrap()).unwrap();
+        c.execute_batch(
+            r#"INSERT INTO links(stage,due,data,vec) VALUES
+            (1,0,'{}',''),(0,100,'{}',''),(2,0,'{"previewAttempt":1}','');"#,
+        )
+        .unwrap();
+        assert_eq!(next(&c, false, false, 99), Some((1, 1)));
+        assert_eq!(next(&c, false, false, 100), Some((2, 0)));
+        assert_eq!(next(&c, true, true, 100), Some((3, 2)));
+        assert_eq!(next(&c, false, true, 100), Some((3, 3)));
+        let mut plan = c
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", next_sql()))
+            .unwrap();
+        let details = plan
+            .query_map(params![true, true, 100], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join(" ");
+        for index in [
+            "pending_fetch",
+            "pending_preview",
+            "pending_embedding",
+            "pending_summary",
+        ] {
+            assert!(details.contains(index), "{details}");
+        }
+    }
+
+    #[test]
+    fn concurrent_reads_and_batch_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        let reader = init(Connection::open(&path).unwrap()).unwrap();
+        let mut writer = init(Connection::open(&path).unwrap()).unwrap();
+        let tx = writer.transaction().unwrap();
+        for i in 0..100 {
+            save(&tx, json!({"url":format!("example.com/{i}")})).unwrap();
+        }
+        assert!(list(&reader, "", vec![]).unwrap().is_empty());
+        tx.commit().unwrap();
+        assert_eq!(list(&reader, "", vec![]).unwrap().len(), 100);
+    }
+
+    #[test]
+    fn simultaneous_startup_and_failed_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("library.sqlite");
+        let c = Connection::open(&file).unwrap();
+        c.execute_batch("CREATE TABLE pending_summary(x)").unwrap();
+        assert!(init(c).is_err());
+        let c = Connection::open(&file).unwrap();
+        assert!(!schema_current(&c).unwrap());
+        c.execute_batch("DROP TABLE pending_summary").unwrap();
+        thread::scope(|scope| {
+            for i in 0..5 {
+                let path = &file;
+                scope.spawn(move || {
+                    let c = init(Connection::open(path).unwrap()).unwrap();
+                    save(&c, json!({"url":format!("example.org/{i}")})).unwrap();
+                });
+            }
+        });
+        assert_eq!(list(&init(c).unwrap(), "", vec![]).unwrap().len(), 5);
+    }
+
     /// Libraries from 0.1 to 0.3 have no retry columns.
     #[test]
     fn older_libraries_are_repaired_once() {
