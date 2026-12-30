@@ -862,3 +862,6 @@ dialog li {
 .restore small { display: block; }
 aside { display: flex; gap: 16px; z-index: 3; }
 aside button { text-decoration: underline; }
+.search-summary { margin: 0 0 18px; }
+.search-summary small { margin-right: auto; }
+.saved-query { flex: 1; overflow-wrap: anywhere; }

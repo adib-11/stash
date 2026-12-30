@@ -151,8 +151,10 @@ pub(super) fn index_fields(c: &Connection) -> R<()> {
       DROP TRIGGER IF EXISTS ins;
       DROP TRIGGER IF EXISTS upd;
       DROP TRIGGER IF EXISTS del;
+      DROP TABLE IF EXISTS search_terms;
       DROP TABLE IF EXISTS idx;
       CREATE VIRTUAL TABLE idx USING fts5({columns},tokenize='unicode61 remove_diacritics 2');
+      CREATE VIRTUAL TABLE search_terms USING fts5vocab(idx,'row');
       INSERT INTO idx(idx,rank) VALUES('rank','bm25(8,6,4,4,3,2,4,1,2,1)');
       INSERT INTO idx(rowid,{columns}) SELECT id,{existing} FROM links;
       CREATE TRIGGER ins AFTER INSERT ON links BEGIN
@@ -169,11 +171,49 @@ pub(super) fn index_fields(c: &Connection) -> R<()> {
 
 // Keep filter values out of embedding prompts. Use the same constraints for
 // lexical and vector candidates, including when the model is unavailable.
-fn terms(query: &str) -> (String, String) {
+#[derive(Default)]
+struct Terms {
+    text: String,
+    fields: String,
+    conditions: Vec<&'static str>,
+    params: Vec<Value>,
+}
+fn terms(query: &str) -> Terms {
+    let mut out = Terms::default();
     let mut words = Vec::new();
     let mut filters = Vec::new();
     for part in query.split_whitespace() {
+        let condition = match part {
+            "is:broken" => Some("links.note IN ('offline','blocked')"),
+            "is:private" => Some("links.note='private'"),
+            "has:notes" => Some("coalesce(json_extract(links.data,'$.notes'),'')<>''"),
+            "has:preview" => Some("links.thumb<>''"),
+            "no:preview" => Some("links.thumb=''"),
+            _ => None,
+        };
+        if let Some(condition) = condition {
+            out.conditions.push(condition);
+            continue;
+        }
         if let Some((name, value)) = part.split_once(':') {
+            if matches!(name, "before" | "after")
+                && value.len() == 10
+                && value.bytes().enumerate().all(|(i, c)| {
+                    if i == 4 || i == 7 {
+                        c == b'-'
+                    } else {
+                        c.is_ascii_digit()
+                    }
+                })
+            {
+                out.conditions.push(if name == "before" {
+                    "json_extract(links.data,'$.date')<unixepoch(?)"
+                } else {
+                    "json_extract(links.data,'$.date')>=unixepoch(?)"
+                });
+                out.params.push(Value::Text(value.into()));
+                continue;
+            }
             let column = match name {
                 "tag" => "tags",
                 "site" => "domain",
@@ -191,7 +231,56 @@ fn terms(query: &str) -> (String, String) {
         }
         words.push(part)
     }
-    (words.join(" "), filters.join(" AND "))
+    out.text = words.join(" ");
+    out.fields = filters.join(" AND ");
+    out
+}
+
+fn one_edit(left: &[char], right: &[char]) -> bool {
+    if left.len().abs_diff(right.len()) > 1 {
+        return false;
+    }
+    let prefix = left.iter().zip(right).take_while(|(a, b)| a == b).count();
+    let (a, b) = (&left[prefix..], &right[prefix..]);
+    match a.len().cmp(&b.len()) {
+        std::cmp::Ordering::Greater => a[1..] == *b,
+        std::cmp::Ordering::Less => *a == b[1..],
+        std::cmp::Ordering::Equal => {
+            !a.is_empty()
+                && (a[1..] == b[1..]
+                    || (a.len() > 1 && a[0] == b[1] && a[1] == b[0] && a[2..] == b[2..]))
+        }
+    }
+}
+
+// Bound dictionary work and offer corrections without rewriting a user's query.
+fn suggestion(c: &Connection, query: &str) -> R<Option<String>> {
+    if !(4..=48).contains(&query.len()) || !query.chars().all(char::is_alphanumeric) {
+        return Ok(None);
+    }
+    let input = query.to_lowercase();
+    let letters = input.chars().collect::<Vec<_>>();
+    let prefix = letters[0].to_string();
+    let mut st = c
+        .prepare_cached("SELECT term,doc FROM search_terms WHERE term>=? AND term<? LIMIT 1500")
+        .map_err(err)?;
+    let mut rows = st
+        .query([&prefix, &format!("{prefix}\u{10ffff}")])
+        .map_err(err)?;
+    let mut best = None;
+    let mut highest = 0i64;
+    while let Some(row) = rows.next().map_err(err)? {
+        let word: String = row.get(0).map_err(err)?;
+        let count: i64 = row.get(1).map_err(err)?;
+        if count > highest
+            && word.len() <= 52
+            && one_edit(&letters, &word.chars().collect::<Vec<_>>())
+        {
+            best = Some(word);
+            highest = count;
+        }
+    }
+    Ok(best)
 }
 
 fn fuse(mut semantic: Vec<Hit>, lexical: Vec<Hit>) -> Vec<Hit> {
@@ -345,7 +434,12 @@ impl Matches {
         let mut args = Vec::new();
         let mut from = String::from("FROM cards");
         let mut filters = vec!["1"];
-        let (text, constraints) = terms(&req.query);
+        let Terms {
+            text,
+            fields: constraints,
+            conditions,
+            params,
+        } = terms(&req.query);
         let term = [
             constraints,
             if req.semantic {
@@ -365,6 +459,11 @@ impl Matches {
             args.push(Value::Text(term));
             order = "idx.rank".into();
         }
+        if !conditions.is_empty() {
+            from.push_str(" JOIN links ON links.id=cards.id");
+            filters.extend(conditions);
+            args.extend(params);
+        }
         if let Some(seed) = req.shuffle {
             // A fixed integer multiplier keeps each shuffle stable across pages.
             order = format!("((cards.id * {}) % 2147483647)", seed.max(1));
@@ -373,7 +472,7 @@ impl Matches {
             filters.push("favorite=1");
         }
         if !req.kind.is_empty() && req.kind != "All" {
-            filters.push("kind=?");
+            filters.push("cards.kind=?");
             args.push(Value::Text(req.kind.clone()));
         }
         if !req.group.is_empty() {
@@ -517,7 +616,7 @@ fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
         matches.window(&tx, req, limit)?
     } else {
         let (_, semantic) = matches.nearest(&tx, vector)?;
-        if req.semantic && !keyword(&terms(&req.query).0).is_empty() {
+        if req.semantic && !keyword(&terms(&req.query).text).is_empty() {
             let exact = Request {
                 query: req.query.clone(),
                 kind: req.kind.clone(),
@@ -556,8 +655,13 @@ fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
     let size: i64 = tx
         .query_row("SELECT count(*) FROM cards", [], |r| r.get(0))
         .map_err(err)?;
+    let suggest = if total == 0 {
+        suggestion(&tx, &req.query)?
+    } else {
+        None
+    };
     Ok(
-        json!({"ids":ids,"changed":changed,"selected":selected,"cursor":cursor,"total":total,"size":size,"retry":retry,"groups":groups(&tx)?}),
+        json!({"suggest":suggest,"combined":!vector.is_empty(),"ids":ids,"changed":changed,"selected":selected,"cursor":cursor,"total":total,"size":size,"retry":retry,"groups":groups(&tx)?}),
     )
 }
 
@@ -577,7 +681,7 @@ pub async fn page(mut request: Request) -> R<V> {
         active.0
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let prompt = terms(&request.query).0;
+        let prompt = terms(&request.query).text;
         let vector = if request.semantic && !prompt.is_empty() {
             query_vector(&prompt).unwrap_or_default()
         } else {
@@ -728,6 +832,74 @@ mod tests {
         let c = init(c).unwrap();
         assert_eq!(
             read_page(&c, &Request::default(), &[1.; 384], false).unwrap()["ids"],
+            json!([1])
+        );
+    }
+
+    #[test]
+    fn filter_dates_notes_type_and_suggest() {
+        let c = fixture(2);
+        c.execute_batch("UPDATE links SET data=json_set(data,'$.date',1600000000,'$.notes','orchids'),note='blocked' WHERE id=1;").unwrap();
+        let query = |q: &str| {
+            load(
+                &c,
+                &Request {
+                    query: q.into(),
+                    kind: "Website".into(),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(
+            query("test has:notes after:2020-01-01 before:2021-01-01 is:broken")["ids"],
+            json!([1])
+        );
+        assert_eq!(query("orhcids")["suggest"], "orchids");
+        assert_eq!(query("orchds")["suggest"], "orchids");
+        assert_eq!(query("has:preview")["total"], 0);
+        assert_eq!(query("no:preview site:example")["total"], 2);
+    }
+    #[test]
+    fn upgrade_serialized_index_without_losing_links() {
+        let c = fixture(4);
+        c.execute_batch(
+            "DROP TRIGGER ins; DROP TRIGGER upd; DROP TRIGGER del;
+            DROP TABLE idx; CREATE VIRTUAL TABLE idx USING fts5(body);
+            INSERT INTO idx(rowid,body) SELECT id,data FROM links;
+            PRAGMA user_version=3;",
+        )
+        .unwrap();
+        let c = init(c).unwrap();
+        assert_eq!(
+            load(
+                &c,
+                &Request {
+                    query: "favorite".into(),
+                    ..Default::default()
+                }
+            )["total"],
+            0
+        );
+        assert_eq!(
+            load(
+                &c,
+                &Request {
+                    query: "test".into(),
+                    ..Default::default()
+                }
+            )["total"],
+            4
+        );
+        c.execute_batch("UPDATE links SET data=json_set(data,'$.title','Violet') WHERE id=1;")
+            .unwrap();
+        assert_eq!(
+            load(
+                &c,
+                &Request {
+                    query: "Violet".into(),
+                    ..Default::default()
+                }
+            )["ids"],
             json!([1])
         );
     }
