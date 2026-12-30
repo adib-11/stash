@@ -62,7 +62,7 @@ const UPGRADE: &str = "ALTER TABLE links ADD COLUMN tries INTEGER DEFAULT 0;
  UPDATE links SET data=json_set(data,'$.title','') WHERE json_extract(data,'$.kind')='Post' AND json_extract(data,'$.title')='X' AND coalesce(json_extract(data,'$.description'),'')='';
  UPDATE links SET data=json_set(data,'$.previewAttempt',1) WHERE thumb<>'' AND coalesce(json_extract(data,'$.title'),'')<>'';
  UPDATE links SET data=json_remove(data,'$.previewAttempt') WHERE thumb='' OR coalesce(json_extract(data,'$.title'),'')='';
- UPDATE links SET stage=0,vec='' WHERE coalesce(json_extract(data,'$.title'),'')='' AND coalesce(json_extract(data,'$.summary'),'')='';";
+ UPDATE links SET stage=0,vec='' WHERE coalesce(json_extract(data,'$.title'),'')='';";
 // A link without readable text waits for the browser render before it is summarized.
 const NEEDS_TEXT: &str = "(json_extract(data,'$.previewAttempt') IS NULL AND coalesce(json_extract(data,'$.summary'),'')='' AND (coalesce(json_extract(data,'$.title'),'')='' OR coalesce(json_extract(data,'$.description'),'')=''))";
 
