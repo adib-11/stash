@@ -40,11 +40,38 @@ fn init(mut c: Connection) -> R<Connection> {
             .map_err(err)?;
         // Another connection may have finished this while we waited for the lock.
         if !upgraded(&tx)? {
+            drop_blank(&tx)?;
             tx.execute_batch(UPGRADE).map_err(err)?;
         }
         tx.commit().map_err(err)?;
     }
     Ok(c)
+}
+/// Older versions also saved pictures of pages that had not drawn anything yet.
+fn drop_blank(c: &Connection) -> R<()> {
+    // One flat colour compresses well below this size, so only a few pictures are decoded.
+    let mut q = c
+        .prepare("SELECT id,thumb FROM links WHERE thumb LIKE 'data:%' AND length(thumb)<20000")
+        .map_err(err)?;
+    let rows: Vec<(i64, String)> = q
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(err)?
+        .filter_map(|r| r.ok())
+        .collect();
+    for (id, pic) in rows {
+        let bytes = B.decode(pic.split(',').nth(1).unwrap_or_default());
+        if bytes.is_ok_and(|b| image::load_from_memory(&b).is_ok_and(|i| blank(&i.to_rgb8()))) {
+            c.execute("UPDATE links SET thumb='' WHERE id=?", [id])
+                .map_err(err)?;
+        }
+    }
+    Ok(())
+}
+/// One flat colour, apart from compression noise.
+fn blank(im: &image::RgbImage) -> bool {
+    let first = *im.get_pixel(0, 0);
+    im.pixels()
+        .all(|p| p.0.iter().zip(first.0).all(|(a, b)| a.abs_diff(b) < 6))
 }
 fn upgraded(c: &Connection) -> R<bool> {
     c.query_row(
@@ -219,8 +246,12 @@ fn preview(bytes: &[u8]) -> String {
         rd.limits(limits);
         if let Ok(im) = rd.decode() {
             let mut buf = vec![];
+            let small = im.thumbnail(720, 500).to_rgb8();
+            if blank(&small) {
+                return String::new();
+            }
             if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 80)
-                .encode_image(&im.thumbnail(720, 500).to_rgb8())
+                .encode_image(&small)
                 .is_ok()
             {
                 return format!("data:image/jpeg;base64,{}", B.encode(buf));
@@ -1244,6 +1275,17 @@ mod tests {
             ('a','{\"title\":\"\",\"description\":\"\",\"notes\":\"N\",\"previewAttempt\":1}','','[1]',4),
             ('b','{\"title\":\"T\",\"description\":\"D\",\"previewAttempt\":1}','x','[1]',2),
             ('c','{\"title\":\"T\",\"description\":\"\",\"summary\":\"S\"}','x','[1]',4);").unwrap();
+        let mut white = vec![];
+        let page = image::RgbImage::from_pixel(720, 408, image::Rgb([255; 3]));
+        image::codecs::jpeg::JpegEncoder::new(&mut white)
+            .encode_image(&page)
+            .unwrap();
+        assert_eq!(preview(&white), "");
+        c.execute(
+            "INSERT INTO links(url,data,thumb,vec,stage) VALUES('d','{\"title\":\"T\",\"description\":\"D\",\"summary\":\"S\",\"previewAttempt\":1}',?,'[1]',4)",
+            [format!("data:image/jpeg;base64,{}", B.encode(white))],
+        )
+        .unwrap();
         let c = init(c).unwrap();
         assert_eq!(field::<i64>(&c, 1, "stage"), 0);
         assert_eq!(s(&read(&c, 1).unwrap(), "notes"), "N");
@@ -1251,6 +1293,9 @@ mod tests {
         assert_eq!(field::<i64>(&c, 3, "stage"), 4);
         c.execute("UPDATE links SET stage=4 WHERE id=1", [])
             .unwrap();
+        // The solid white picture is made again.
+        assert_eq!(field::<String>(&c, 4, "thumb"), "");
+        assert!(read(&c, 4).unwrap()["previewAttempt"].is_null());
         // The stuck link continues with its summary.
         assert_eq!(next(&c, true, true, 0), Some((2, 3)));
         let c = init(c).unwrap();
