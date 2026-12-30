@@ -541,6 +541,8 @@ article {
 .feature .round {
   height: 36px;
   width: 36px;
+  display: grid;
+  place-items: center;
 }
 .tools button {
   backdrop-filter: blur(16px);

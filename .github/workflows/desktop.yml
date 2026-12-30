@@ -41,7 +41,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf xdg-utils xvfb
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf xdg-utils xvfb dbus
       - run: rustup update stable --no-self-update
       - run: rustup default stable
       - uses: actions/cache@v4
@@ -83,6 +83,7 @@ jobs:
               hdiutil detach /tmp/stash-dmg
               codesign --verify --deep --strict /Applications/Stash.app
               dir=/Applications/Stash.app/Contents/MacOS; app=$dir/stash ;;
+            *) exit 1 ;;
           esac
           ls -l "$dir"/stash*
           echo "APP=$app" >> "$GITHUB_ENV"
@@ -92,12 +93,15 @@ jobs:
       - name: Launch the app
         shell: bash
         run: |
-          python -m pip install --quiet --break-system-packages pillow || python -m pip install --quiet pillow
+          python -m venv "$RUNNER_TEMP/venv"
+          py=$RUNNER_TEMP/venv/bin/python
+          if [ "$RUNNER_OS" = Windows ]; then py=$RUNNER_TEMP/venv/Scripts/python.exe; fi
+          "$py" -m pip install --quiet --only-binary :all: pillow==12.0.0
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a -s "-screen 0 1440x960x24" python tests/launch.py "$APP" screen.png
-            xvfb-run -a -s "-screen 0 1440x960x24" env APPIMAGE_EXTRACT_AND_RUN=1 python tests/launch.py "$(ls "$PWD"/src-tauri/target/release/bundle/appimage/*.AppImage)" screen-appimage.png
+            xvfb-run -a -s "-screen 0 1440x960x24" dbus-run-session -- "$py" tests/launch.py "$APP" screen.png
+            xvfb-run -a -s "-screen 0 1440x960x24" dbus-run-session -- env APPIMAGE_EXTRACT_AND_RUN=1 "$py" tests/launch.py "$(ls "$PWD"/src-tauri/target/release/bundle/appimage/*.AppImage)" screen-appimage.png
           else
-            python tests/launch.py "$APP" screen.png
+            "$py" tests/launch.py "$APP" screen.png
           fi
       - name: Set up AI and summarize a link with the installed engine
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release setup_end_to_end -- --ignored --nocapture
@@ -140,5 +144,5 @@ jobs:
           mv in/Stash-Windows-X64/**/*-setup.exe out/Stash-Windows-Setup.exe
           mv in/Stash-Linux-X64/**/*.deb out/Stash-Linux.deb
           mv in/Stash-Linux-X64/**/*.AppImage out/Stash-Linux.AppImage
-          cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
+          cd out && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
           gh release create "$TAG" out/* --verify-tag --title "Stash ${TAG#v}" --notes-file docs/release-notes.md
