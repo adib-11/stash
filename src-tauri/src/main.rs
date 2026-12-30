@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod ai;
 #[cfg(any(not(target_os = "macos"), test))]
 #[cfg_attr(test, allow(dead_code))]
 mod chromium;
@@ -520,7 +521,7 @@ fn worker(app: tauri::AppHandle) -> R<()> {
             count = n;
             let _ = app.emit("changed", ());
         }
-        let task=c.query_row("SELECT id,CASE WHEN stage>=2 AND vec='' THEN 2 ELSE stage END FROM links WHERE stage<2 OR (vec='' AND ?1) OR (stage=3 AND ?2) ORDER BY id DESC LIMIT 1",params![root().join("bge.gguf").exists(),root().join("qwen.gguf").exists()],|r|Ok((r.get(0)?,r.get(1)?)));
+        let task=c.query_row("SELECT id,CASE WHEN stage>=2 AND vec='' THEN 2 ELSE stage END FROM links WHERE stage<2 OR (vec='' AND ?1) OR (stage=3 AND ?2) ORDER BY id DESC LIMIT 1",params![ai::ready("bge"),ai::ready("qwen")],|r|Ok((r.get(0)?,r.get(1)?)));
         if let Ok((id, stage)) = task {
             if process(&mut c, id, stage).is_ok() {
                 dirty = true;
@@ -625,7 +626,8 @@ fn native() -> R<()> {
 #[tauri::command]
 fn connect() -> R<String> {
     platform::connect()?;
-    Ok("Browser connection ready".into())
+    platform::export_extension()?;
+    Ok("Browser connected. Now add the extension folder.".into())
 }
 fn main() {
     if let Some(a) = std::env::args()
@@ -666,7 +668,9 @@ fn main() {
             visit,
             transfer,
             connect,
-            previews::retry_preview
+            previews::retry_preview,
+            ai::ai_status,
+            ai::ai_setup
         ])
         .run(tauri::generate_context!())
         .expect("Stash failed to start")
@@ -767,7 +771,7 @@ mod tests {
     }
     #[test]
     fn offline_model() {
-        if root().join("bge.gguf").exists() {
+        if ai::ready("bge") {
             let v = embed("local search");
             assert_eq!(v.len(), 384);
             assert!(v.iter().any(|x| *x > 0.01))

@@ -48,18 +48,58 @@ pub fn llama(embedding: bool) -> Option<Command> {
         .map(PathBuf::from)
         .into_iter()
         .collect();
+    // Installers place the engine beside the app.
+    paths.extend(
+        env::current_exe()
+            .ok()
+            .and_then(|p| Some(p.parent()?.to_owned())),
+    );
     paths.push(root().join("bin"));
     #[cfg(unix)]
     paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
     binary(
-        &[if embedding {
-            "llama-embedding"
+        if embedding {
+            &["stash-llama-embedding", "llama-embedding"]
         } else {
-            "llama-completion"
-        }],
+            &["stash-llama-completion", "llama-completion"]
+        },
         paths,
     )
     .map(command)
+}
+
+/// Write the bundled extension to disk and show it in the file manager.
+pub fn export_extension() -> R<()> {
+    let dir = root().join("Stash Extension");
+    fs::create_dir_all(&dir).map_err(err)?;
+    let files: [(&str, &[u8]); 3] = [
+        (
+            "manifest.json",
+            include_bytes!("../../extension/manifest.json"),
+        ),
+        ("save.js", include_bytes!("../../extension/save.js")),
+        ("icon.png", include_bytes!("../../extension/icon.png")),
+    ];
+    for (name, body) in files {
+        fs::write(dir.join(name), body).map_err(err)?;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command("explorer.exe")
+            .raw_arg(format!("/select,\"{}\"", dir.display()))
+            .spawn()
+            .map_err(err)?;
+    }
+    #[cfg(target_os = "macos")]
+    command("/usr/bin/open")
+        .arg("-R")
+        .arg(&dir)
+        .spawn()
+        .map_err(err)?;
+    #[cfg(target_os = "linux")]
+    command("xdg-open").arg(&dir).spawn().map_err(err)?;
+    Ok(())
 }
 
 pub fn origins() -> Vec<String> {
@@ -111,7 +151,11 @@ pub fn connect() -> R<()> {
     let dir = root().join("NativeMessagingHosts");
     fs::create_dir_all(&dir).map_err(err)?;
     let file = dir.join(format!("{HOST}.json"));
-    let exe = env::current_exe().map_err(err)?;
+    // An AppImage runs from a temporary mount, so register the image itself.
+    let exe = match env::var_os("APPIMAGE") {
+        Some(image) => image.into(),
+        None => env::current_exe().map_err(err)?,
+    };
     fs::write(&file,json!({"name":HOST,"description":"Stash bookmark capture","path":exe,"type":"stdio","allowed_origins":origins()}).to_string()).map_err(err)?;
     #[cfg(windows)]
     {

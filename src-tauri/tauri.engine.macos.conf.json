@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "externalBin": [
+      "stash-preview",
+      "engine/stash-llama-embedding",
+      "engine/stash-llama-completion"
+    ],
+    "resources": { "engine/llama.cpp-LICENSE.txt": "llama.cpp-LICENSE.txt" }
+  }
+}

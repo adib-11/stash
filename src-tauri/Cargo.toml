@@ -1,6 +1,6 @@
 [package]
 name="stash"
-version="0.2.0"
+version="0.3.0"
 license="MIT"
 description="A local visual bookmark library"
 authors= ["Stash contributors"]
@@ -20,6 +20,7 @@ image= {version="0.25",default-features=false,features= ["webp", "png", "jpeg", 
 base64="0.22"
 url="2"
 rfd="0.15"
+sha2="0.11"
 [profile.release]
 strip=true
 opt-level=2

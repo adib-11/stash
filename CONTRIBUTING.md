@@ -9,7 +9,7 @@ npm ci
 npm run tauri dev
 ```
 
-The app uses the same library directory in development and production. Use a separate OS account for destructive tests. Model downloads are optional.
+The app uses the same library directory in development and production. Use a separate OS account for destructive tests. AI is optional in development: put llama.cpp's `llama-embedding` and `llama-completion` on PATH or set `STASH_LLAMA_DIR`, then use the in-app setup. To bundle the engine as releases do, install CMake, run `.github/engine.sh` and pass `--config src-tauri/tauri.engine.conf.json` (`tauri.engine.macos.conf.json` on macOS) to `npm run tauri build --`.
 
 ## Before a pull request
 
@@ -21,6 +21,10 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked --release
 npm run tauri build
 ```
 
-Installers appear under `src-tauri/target/release/bundle`. CI exercises the native host protocol in a fresh runner account. Two ignored tests specifically need downloaded models or a live website.
+Installers appear under `src-tauri/target/release/bundle`. CI exercises the native host protocol in a fresh runner account. Ignored tests need downloaded models or a live website. CI installs each package, starts it and runs the AI setup test against its bundled engine.
 
 Describe the change, desktop OS and test results. Include screenshots with synthetic data for UI changes. Avoid posting personal URLs, captures, local databases, model weights or private keys. Keep the extension's public manifest key and extension-id in sync. Preserve the existing application identifier so upgrades keep finding saved links.
+
+## Release
+
+Update the version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` and `src-tauri/tauri.conf.json`, edit `docs/release-notes.md`, then push a matching tag such as `v0.3.0`. CI publishes the installers after every platform passes.

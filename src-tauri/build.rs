@@ -5,6 +5,11 @@ fn main() {
         let status = std::process::Command::new("swiftc")
             .args([
                 "-O",
+                "-target",
+                &format!(
+                    "{}-macosx13.3",
+                    target.replace("aarch64", "arm64").replace("-darwin", "")
+                ),
                 "Preview.swift",
                 "-o",
                 &format!("stash-preview-{target}"),
