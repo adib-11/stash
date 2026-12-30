@@ -1,0 +1,614 @@
+<script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
+  import { onMount, tick } from "svelte";
+  import {
+    Library,
+    Layers,
+    Heart,
+    Shuffle,
+    Search,
+    Plus,
+    Menu,
+    ArrowUpRight,
+    LayoutGrid,
+    Rows3,
+    Sun,
+    Moon,
+    Download,
+    Upload,
+    Chrome,
+    X,
+    Sparkles,
+    Bookmark,
+    Trash2,
+    Pencil,
+    ArrowLeft,
+    Check,
+    Globe,
+    Play,
+    Code,
+    AtSign,
+    FolderOpen,
+    Command,
+  } from "@lucide/svelte";
+  import Picture from "./Picture.svelte";
+  type Item = {
+    id: number;
+    url: string;
+    domain: string;
+    title: string;
+    description: string;
+    summary: string;
+    kind: string;
+    category: string;
+    tags: string;
+    notes: string;
+    collection: string;
+    favorite: boolean;
+    date: number;
+    stage: number;
+    previewSize: number;
+    previewAttempt?: number;
+  };
+  const modKey = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
+  const tabs = [
+    { label: "Library", icon: Library },
+    { label: "Collections", icon: Layers },
+    { label: "Favorites", icon: Heart },
+    { label: "Rediscover", icon: Shuffle },
+  ];
+  const kinds = ["All", "Website", "Video", "Post", "Code"];
+
+  let all = $state<Item[]>([]),
+    found = $state<Item[]>([]),
+    tab = $state("Library"),
+    kind = $state("All"),
+    query = $state(""),
+    semantic = $state(false),
+    busy = $state(false),
+    filter = $state(""),
+    limit = $state(48),
+    seed = $state(Math.random()),
+    dark = $state(localStorage.theme === "dark"),
+    compact = $state(localStorage.view === "list"),
+    mode = $state(""),
+    message = $state(""),
+    error = $state(""),
+    current = $state<Partial<Item>>({}),
+    loading = $state(true),
+    working = $state(false);
+  let dialog: HTMLDialogElement,
+    searchBox: HTMLInputElement,
+    timer: any,
+    serial = 0;
+  let groups = $derived(
+    [
+      ...new Set(
+        all.flatMap((x) => [x.collection, x.category]).filter(Boolean),
+      ),
+    ].sort(),
+  );
+  const belongs = (x: Item, g: string) =>
+    x.category === g || x.collection === g;
+  let items = $derived.by(() => {
+    let a = (query.trim() ? found : all).filter(
+      (x) =>
+        (kind === "All" || x.kind === kind) &&
+        (tab !== "Favorites" || x.favorite) &&
+        (!filter || belongs(x, filter)),
+    );
+    if (tab === "Rediscover")
+      a.sort((x, y) => Math.sin(seed * x.id * 33) - Math.sin(seed * y.id * 33));
+    return a;
+  });
+  let groupsView = $derived(tab === "Collections" && !filter && !query.trim());
+  function say(m: string) {
+    message = m;
+    clearTimeout(timer);
+    timer = setTimeout(() => (message = ""), 4600);
+  }
+  async function refresh() {
+    try {
+      all = await invoke<Item[]>("search", { query: "", semantic: false });
+      if (mode === "Resource")
+        current = all.find((x) => x.id === current.id) ?? current;
+    } catch (e) {
+      say(String(e));
+    } finally {
+      loading = false;
+    }
+  }
+  $effect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+    localStorage.theme = dark ? "dark" : "light";
+    localStorage.view = compact ? "list" : "grid";
+  });
+  $effect(() => {
+    const q = query.trim(),
+      meaning = semantic,
+      version = ++serial;
+    void all.length;
+    busy = !!q && !found.length;
+    if (!q) return;
+    const wait = setTimeout(
+      async () => {
+        try {
+          const results = await invoke<Item[]>("search", {
+            query: q,
+            semantic: meaning,
+          });
+          if (version === serial) found = results;
+        } catch (e) {
+          say(String(e));
+          found = [];
+        } finally {
+          if (version === serial) busy = false;
+        }
+      },
+      meaning ? 340 : 90,
+    );
+    return () => clearTimeout(wait);
+  });
+  $effect(() => {
+    void query;
+    limit = 48;
+  });
+  onMount(() => {
+    refresh();
+    let stop = listen("changed", refresh);
+    return () => {
+      stop.then((fn) => fn());
+    };
+  });
+  function go(t: string, g = "") {
+    tab = t;
+    filter = g;
+    query = "";
+    kind = "All";
+    limit = 48;
+    seed = Math.random();
+    window.scrollTo(0, 0);
+  }
+  const linkCount = $derived(
+    current.url?.trim().split(/\s+/).filter(Boolean).length ?? 0,
+  );
+  async function show(name: string, x: Partial<Item> = {}) {
+    mode = name;
+    error = "";
+    current = { ...x };
+    await tick();
+    dialog.showModal();
+    dialog
+      .querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea")
+      ?.focus();
+  }
+  function close() {
+    dialog.close();
+    mode = "";
+    error = "";
+  }
+  async function act(cmd: string, args: Record<string, unknown> = {}) {
+    if (working) return;
+    working = true;
+    error = "";
+    try {
+      const res = await invoke<any>(cmd, args);
+      if (cmd === "transfer" && !args.export && res) go("Library");
+      if (cmd === "add") {
+        go("Library");
+        const report = `${res.saved} saved · ${res.duplicates} duplicates`;
+        if (res.rejected.length) {
+          current.url = res.rejected.join("\n");
+          error = report + ". Fix the remaining invalid links below.";
+          await refresh();
+          return;
+        }
+        say(report);
+      }
+      if (cmd === "retry_preview") say("Refreshing preview…");
+      if (cmd === "transfer" || cmd === "connect") say(res);
+      if (cmd !== "visit") {
+        close();
+        await refresh();
+      }
+    } catch (e) {
+      if (dialog.open) error = String(e);
+      else say(String(e));
+    } finally {
+      working = false;
+    }
+  }
+  function favorite(x: Item) {
+    act("edit", { id: x.id, input: { favorite: !x.favorite } });
+  }
+  function keys(e: KeyboardEvent) {
+    if ((e.metaKey || e.ctrlKey) && !dialog.open) {
+      if (e.key === "k") {
+        e.preventDefault();
+        searchBox.focus();
+      }
+      if (e.key === "n") {
+        e.preventDefault();
+        show("Save links");
+      }
+    }
+  }
+  const date = (n: number) =>
+    new Date(n * 1000).toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+</script>
+
+<svelte:window onkeydown={keys} />
+<header>
+  <button class="brand" onclick={() => go("Library")}><i></i>Stash</button>
+  <nav>
+    {#each tabs as t}<button
+        class={tab === t.label ? "active" : ""}
+        onclick={() => go(t.label)}
+      >
+        <t.icon />{t.label}
+      </button>{/each}
+  </nav>
+  <div class="search">
+    <Search /><input
+      aria-label="Search library"
+      bind:this={searchBox}
+      placeholder={semantic ? "Describe a resource…" : "Search your library…"}
+      bind:value={query}
+    />{#if query}<button title="Clear search" onclick={() => (query = "")}>
+        <X />
+      </button>{/if}<button
+      class={semantic ? "on" : ""}
+      aria-pressed={semantic}
+      title={semantic ? "Return to keyword search" : "Search by meaning"}
+      onclick={() => (semantic = !semantic)}
+    >
+      <Sparkles />
+    </button>
+  </div>
+  <button
+    class="round accent"
+    title="Save link ({modKey}N)"
+    onclick={() => show("Save links")}
+  >
+    <Plus />
+  </button>
+  <button
+    class="round"
+    title="Library settings"
+    onclick={() => show("Settings")}
+  >
+    <Menu />
+  </button>
+</header>
+<main>
+  {#if !loading && !all.length && tab === "Library" && !query}
+    <div class="welcome">
+      <section class="intro">
+        <div class="eyebrow"><b></b>Personal library</div>
+        <h1>Keep the good<br />parts of the web.</h1>
+        <p>
+          Save a link to get a visual preview, a short description and
+          searchable topics on this device.
+        </p>
+        <div class="actions">
+          <button class="primary" onclick={() => show("Save links")}>
+            <Plus />Save a link
+          </button><button
+            class="ghost"
+            onclick={() => show("Import bookmarks")}
+          >
+            <Download />Import bookmarks
+          </button>
+        </div>
+      </section>
+      <section class="art" aria-label="Illustration of stacked bookmarks">
+        <div class="sheet back"></div>
+        <div class="sheet mid"></div>
+        <div class="sheet top"><Bookmark fill="white" /></div>
+        <div class="caption"><span>Stash</span><span>Local library</span></div>
+      </section>
+      {#each [{ icon: Chrome, title: "Save from your browser", text: "Capture a preview of the tab you’re reading.", action: "Browser extension" }, { icon: Sparkles, title: "Find it by memory", text: "Describe what you remember with local search.", action: "Search tips" }, { icon: FolderOpen, title: "Bring your bookmarks", text: "Import an HTML file or restore a Stash backup.", action: "Import bookmarks" }] as f}
+        <button class="feature" onclick={() => show(f.action)}>
+          <span class="line">
+            <f.icon /><span class="round"><ArrowUpRight /></span>
+          </span><strong>{f.title}</strong><span>{f.text}</span>
+        </button>
+      {/each}
+    </div>
+  {:else}
+    <div class="toolbar">
+      <div class="title">
+        {#if filter}<button
+            class="round"
+            title="All collections"
+            onclick={() => go("Collections")}
+          >
+            <ArrowLeft />
+          </button>{/if}
+        <h1>{filter || tab}</h1>
+        <small>{groupsView ? groups.length : items.length}</small>
+      </div>
+      {#if !groupsView}<div class="filters">
+          {#each kinds as k}<button
+              class={kind === k ? "chosen" : ""}
+              onclick={() => {
+                kind = k;
+                limit = 48;
+              }}
+            >
+              {k === "All" ? "All" : k + "s"}
+            </button>{/each}
+        </div>
+        <button
+          class="round"
+          title={compact ? "Grid view" : "Compact view"}
+          onclick={() => (compact = !compact)}
+        >
+          {#if compact}<LayoutGrid />{:else}<Rows3 />{/if}
+        </button>{/if}
+    </div>
+    {#if busy || loading}<p>Searching…</p>
+    {:else if groupsView}
+      <div class="grid">
+        {#each groups as g, i}
+          <button
+            class={"group tone" + (i % 4)}
+            onclick={() => go("Collections", g)}
+          >
+            <span class="line"><Layers /><ArrowUpRight /></span><strong>
+              {g}
+            </strong><span>
+              {all.filter((x) => belongs(x, g)).length} saved
+            </span>
+          </button>
+        {:else}<p>
+            Topics appear here as links are processed. You can also assign a
+            collection when saving.
+          </p>{/each}
+      </div>
+    {:else}
+      {#if query && semantic}<p>Closest matches by meaning</p>{/if}
+      <div class={compact ? "grid compact" : "grid"}>
+        {#each items.slice(0, limit) as x (x.id)}
+          <article>
+            <button class="card" onclick={() => show("Resource", x)}>
+              <Picture item={x} />
+              <div class="body">
+                <div class="source">
+                  {#if x.kind === "Video"}<Play
+                    />{:else if x.kind === "Post"}<AtSign
+                    />{:else if x.kind === "Code"}<Code />{:else}<Globe
+                    />{/if}{x.domain}
+                </div>
+                <strong>{x.title || x.url}</strong>
+                <p>
+                  {x.summary ||
+                    x.description ||
+                    x.notes ||
+                    (x.stage === 0 ? "Fetching preview…" : x.url)}
+                </p>
+                <div class="meta">
+                  <span>{x.collection || x.category || x.kind}</span>{date(
+                    x.date,
+                  )}
+                </div>
+              </div>
+            </button>
+            <div class="tools">
+              <button
+                class="round"
+                title={x.favorite ? "Remove favorite" : "Favorite"}
+                onclick={() => favorite(x)}
+              >
+                <Heart fill={x.favorite ? "#ff641c" : "none"} />
+              </button><button
+                class="round"
+                title="Open original"
+                onclick={() => act("visit", { url: x.url })}
+              >
+                <ArrowUpRight />
+              </button>
+            </div>
+          </article>
+        {:else}<p>
+            {tab === "Favorites" && !query
+              ? "Use the heart on a resource to keep it here."
+              : "No matching resources. Try another search or filter."}
+          </p>{/each}
+      </div>
+      {#if items.length > limit}<button
+          class="primary more"
+          onclick={() => (limit += 48)}
+        >
+          Show more
+        </button>{/if}
+    {/if}
+  {/if}
+</main>
+<dialog bind:this={dialog} oncancel={() => (mode = "")}>
+  <div class="line">
+    <h2>{mode}</h2>
+    <button title="Close" class="round" onclick={close}><X /></button>
+  </div>
+  {#if mode === "Save links" || mode === "Edit resource"}
+    <form
+      onsubmit={(e) => {
+        e.preventDefault();
+        act(current.id ? "edit" : "add", { id: current.id, input: current });
+      }}
+    >
+      {#if !current.id}<label>
+          Links<textarea
+            required
+            rows="4"
+            style="min-height: 105px"
+            spellcheck="false"
+            placeholder="Paste one or more links, separated by spaces or new lines"
+            bind:value={current.url}
+            onkeydown={(e) => {
+              if (
+                e.key === "Enter" &&
+                !e.shiftKey &&
+                (e.metaKey || e.ctrlKey)
+              ) {
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
+              }
+            }}></textarea>
+          {#if linkCount > 1}<small>
+              Collection, tags and note apply to all new links.
+            </small>{/if}
+        </label>
+      {:else}<label>Title<input bind:value={current.title} /></label><label>
+          Description<textarea bind:value={current.description}></textarea>
+        </label>
+        <label>Summary<textarea bind:value={current.summary}></textarea></label>
+        <label>Topic<input bind:value={current.category} /></label>{/if}
+      <label>
+        Collection<input
+          list="topics"
+          placeholder="Optional"
+          bind:value={current.collection}
+        />
+      </label><datalist id="topics">
+        {#each groups as g}<option value={g}></option>{/each}
+      </datalist>
+      <label>
+        Tags<input
+          placeholder="Separate with commas"
+          bind:value={current.tags}
+        />
+      </label>
+      <label>
+        Note<textarea
+          placeholder="What made this worth saving?"
+          bind:value={current.notes}></textarea>
+      </label>
+      <button class="primary" disabled={working || (!current.id && !linkCount)}>
+        <Check />{current.id
+          ? "Save changes"
+          : linkCount > 1
+            ? `Save ${linkCount} links`
+            : "Save link"}
+      </button>
+    </form>
+  {:else if mode === "Resource"}
+    <Picture item={current as Item} />
+    <h2>{current.title || current.domain}</h2>
+    <small>{current.url}</small>
+    {#if current.summary}<p><Sparkles /> {current.summary}</p>{/if}
+    <p>{current.description || ""}</p>
+    <p>{current.notes || ""}</p>
+    {#if !current.previewSize}
+      {#if current.previewAttempt}
+        <p>
+          Image unavailable. For a signed-in page, use Save to Stash on the open
+          tab to capture its visible area.
+        </p>
+        <button
+          class="ghost"
+          disabled={working}
+          onclick={() => act("retry_preview", { id: current.id })}
+        >
+          Retry preview
+        </button>
+      {:else}
+        <p>Looking for a preview image…</p>
+      {/if}
+    {/if}
+    <div class="actions">
+      {#each (current.tags || "")
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean) as tag}<button
+          class="ghost"
+          onclick={() => {
+            close();
+            go("Library");
+            semantic = false;
+            query = tag;
+          }}
+        >
+          {tag}
+        </button>{/each}
+    </div>
+    <div class="actions">
+      <button
+        class="primary"
+        onclick={() => act("visit", { url: current.url })}
+      >
+        Open original<ArrowUpRight />
+      </button><button
+        class="round"
+        title="Edit"
+        onclick={() => show("Edit resource", current)}
+      >
+        <Pencil />
+      </button><button
+        class="round"
+        title="Remove"
+        onclick={() => show("Remove link?", current)}
+      >
+        <Trash2 />
+      </button>
+    </div>
+  {:else if mode === "Remove link?"}<p>
+      Remove {current.title || current.url} and its preview from your library?
+    </p>
+    <button class="primary" onclick={() => act("remove", { id: current.id })}>
+      Remove link
+    </button>
+  {:else if mode === "Settings"}
+    <button class="option" onclick={() => (dark = !dark)}>
+      {#if dark}<Sun />Light theme{:else}<Moon />Dark theme{/if}
+    </button>
+    <button class="option" onclick={() => show("Import bookmarks")}>
+      <Download />Import bookmarks
+    </button>
+    <button class="option" onclick={() => act("transfer", { export: true })}>
+      <Upload />Export backup with previews
+    </button>
+    <button class="option" onclick={() => show("Browser extension")}>
+      <Chrome />Browser extension
+    </button>
+    <button class="option" onclick={() => show("Search tips")}>
+      <Command />Keyboard and search
+    </button>
+  {:else if mode === "Browser extension"}<p>
+      Load the extension folder in Chrome’s developer mode, then connect here. On macOS, Search also supports unpacked extensions.
+    </p>
+    <p>
+      Click the extension on a website to save its URL and a screenshot of the
+      visible tab locally. This may include private information.
+    </p>
+    <button class="primary" onclick={() => act("connect")}>
+      Connect browsers
+    </button>
+  {:else if mode === "Search tips"}<p>
+      {modKey}N saves one or more links. {modKey}K focuses search.
+    </p>
+    <p>
+      Search titles, tags, URLs and notes. Select the sparkle in the search
+      field to rank links by meaning using the local model.
+    </p>
+  {:else if mode === "Import bookmarks"}<p>
+      Choose an exported browser bookmarks HTML file or a Stash JSON backup.
+      Stash skips duplicate URLs and visits imported websites to fetch previews.
+      Your browser bookmarks stay unchanged.
+    </p>
+    <button
+      disabled={working}
+      class="primary"
+      onclick={() => act("transfer", { export: false })}
+    >
+      {working ? "Importing…" : "Choose file"}
+    </button>
+  {/if}
+  {#if error}<p role="alert">{error}</p>{/if}
+</dialog>
+{#if message}<aside role="status">{message}</aside>{/if}

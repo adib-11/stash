@@ -1,0 +1,30 @@
+{
+  "name": "stash",
+  "version": "0.2.0",
+  "description": "A local-first desktop bookmark library with visual previews and optional on-device search.",
+  "scripts": {
+    "test": "npm run check && cd src-tauri && cargo test",
+    "build": "vite build",
+    "dev": "vite",
+    "tauri": "tauri",
+    "check": "svelte-check"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@fontsource-variable/dm-sans": "^6.0.2",
+    "@lucide/svelte": "^0.577.0",
+    "@sveltejs/vite-plugin-svelte": "^6.2.4",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/cli": "^2.13.1",
+    "prettier": "^3.10.3",
+    "prettier-plugin-svelte": "^4.2.0",
+    "svelte": "^5.64.0",
+    "svelte-check": "^4.8.2",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8"
+  },
+  "private": true
+}

@@ -1,0 +1,144 @@
+use super::*;
+use std::{env, path::PathBuf, process::Command};
+
+const HOST: &str = "local.adib.stash";
+pub fn root() -> PathBuf {
+    dirs::data_local_dir()
+        .expect("User data directory unavailable")
+        .join(HOST)
+}
+
+pub fn command(bin: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(bin);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd
+}
+
+pub fn visit(url: &Url) -> R<()> {
+    #[cfg(windows)]
+    let mut cmd = command("explorer.exe");
+    #[cfg(target_os = "macos")]
+    let mut cmd = command("/usr/bin/open");
+    #[cfg(target_os = "linux")]
+    let mut cmd = command("xdg-open");
+    cmd.arg(url.as_str()).spawn().map_err(err)?;
+    Ok(())
+}
+
+pub fn binary(names: &[&str], extra: Vec<PathBuf>) -> Option<PathBuf> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    extra
+        .into_iter()
+        .chain(env::split_paths(&path))
+        .filter(|p| p.is_absolute())
+        .flat_map(|dir| {
+            names
+                .iter()
+                .map(move |n| dir.join(format!("{}{}", n, env::consts::EXE_SUFFIX)))
+        })
+        .find(|p| p.is_file())
+}
+pub fn llama(embedding: bool) -> Option<Command> {
+    let mut paths: Vec<PathBuf> = env::var_os("STASH_LLAMA_DIR")
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
+    paths.push(root().join("bin"));
+    #[cfg(unix)]
+    paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+    binary(
+        &[if embedding {
+            "llama-embedding"
+        } else {
+            "llama-completion"
+        }],
+        paths,
+    )
+    .map(command)
+}
+
+pub fn origins() -> Vec<String> {
+    #[allow(unused_mut)]
+    let mut allowed = vec![format!(
+        "chrome-extension://{}/",
+        include_str!("../../extension-id").trim()
+    )];
+    // Search assigns a per-install ID. Match the installed manifest to our public key.
+    #[cfg(target_os = "macos")]
+    {
+        let dir = dirs::data_dir().unwrap().join("Search/Extensions");
+        let entries = fs::read(dir.join("installed.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<V>>(&b).ok())
+            .unwrap_or_default();
+        let manifest: V =
+            serde_json::from_str(include_str!("../../extension/manifest.json")).unwrap();
+        for entry in entries {
+            let id = s(&entry, "id");
+            if id.len() != 32
+                || !id.bytes().all(|c| (b'a'..=b'p').contains(&c))
+                || s(&entry, "name") != "Save to Stash"
+                || entry["enabled"] != true
+            {
+                continue;
+            }
+            let m = fs::read(dir.join(id).join("manifest.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<V>(&b).ok());
+            if m.is_some_and(|m| m["key"] == manifest["key"]) {
+                allowed.push(format!("chrome-extension://{id}/"));
+            }
+        }
+    }
+    allowed
+}
+
+pub fn connect() -> R<()> {
+    #[cfg(target_os = "macos")]
+    let dir = dirs::data_dir()
+        .ok_or("Missing data directory")?
+        .join("Google/Chrome/NativeMessagingHosts");
+    #[cfg(target_os = "linux")]
+    let dir = dirs::config_dir()
+        .ok_or("Missing configuration directory")?
+        .join("google-chrome/NativeMessagingHosts");
+    #[cfg(windows)]
+    let dir = root().join("NativeMessagingHosts");
+    fs::create_dir_all(&dir).map_err(err)?;
+    let file = dir.join(format!("{HOST}.json"));
+    let exe = env::current_exe().map_err(err)?;
+    fs::write(&file,json!({"name":HOST,"description":"Stash bookmark capture","path":exe,"type":"stdio","allowed_origins":origins()}).to_string()).map_err(err)?;
+    #[cfg(windows)]
+    {
+        let key = format!(r"HKCU\Software\Google\Chrome\NativeMessagingHosts\{HOST}");
+        let status = command("reg.exe")
+            .args(["add", &key, "/ve", "/t", "REG_SZ", "/d"])
+            .arg(&file)
+            .arg("/f")
+            .status()
+            .map_err(err)?;
+        if !status.success() {
+            return Err("Chrome registration failed".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_origin_and_storage() {
+        assert!(root().is_absolute() && root().ends_with(HOST));
+        let o = origins();
+        assert_eq!(o[0].len(), "chrome-extension://".len() + 33);
+        assert!(o
+            .iter()
+            .all(|v| v.starts_with("chrome-extension://") && v.ends_with('/')));
+    }
+}
