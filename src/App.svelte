@@ -33,6 +33,7 @@
     AtSign,
     FolderOpen,
     Command,
+    Activity,
   } from "@lucide/svelte";
   import Windowed from "./Windowed.svelte";
   import Picture from "./Picture.svelte";
@@ -242,6 +243,28 @@
       clearTimeout(aiTimer);
     };
   });
+  const review = [
+    ["is:blocked", "Blocked or unavailable"],
+    ["is:offline", "Repeated connection failures"],
+    ["is:private", "Private addresses"],
+    ["is:retrying", "Waiting for retry"],
+    ["no:preview", "Missing previews"],
+    ["no:collection", "No collection"],
+    ["is:similar", "Repeated titles on the same site"],
+  ];
+  let report = $state.raw<Record<string, number> | null>(null);
+  let scan = 0;
+  async function reviewLibrary() {
+    const version = ++scan;
+    report = null;
+    await show("Library health");
+    try {
+      const result = await invoke<Record<string,number>>("library_health");
+      if (version === scan && mode === "Library health") report = result;
+    } catch (e) {
+      if (version === scan && mode === "Library health") error = String(e);
+    }
+  }
   type SavedSearch = { query: string; semantic: boolean };
   function readSearches(): SavedSearch[] {
     try {
@@ -700,6 +723,9 @@
     {:else}
       {#if query.trim()}
         <div class="actions search-summary">
+          {#if review.some(([key]) => query.trim() === key)}
+            <button class="ghost" onclick={reviewLibrary}><Activity />Library health</button>
+          {/if}
           <small>{combined ? "Keyword and meaning" : "Keyword and field filters"}</small>
           <button class="ghost" onclick={() => show("Search tips")}>Saved searches</button>
           {#if !isSaved}
@@ -945,6 +971,7 @@
     <button class="option" onclick={() => (dark = !dark)}>
       {#if dark}<Sun />Light theme{:else}<Moon />Dark theme{/if}
     </button>
+    <button class="option" onclick={reviewLibrary}><Activity />Library health</button>
     <button class="option" onclick={() => show("Import bookmarks")}>
       <Download />Import bookmarks
     </button>
@@ -1000,6 +1027,18 @@
     <button class="primary" onclick={() => act("connect")}>
       Connect Chrome
     </button>
+  {:else if mode === "Library health"}
+    {#if report}
+      <p>{(report.previewBytes / 1048576).toFixed(1)} MiB of previews in the active library. This local scan uses saved information only. Counts may overlap.</p>
+      {#each review as [key, label]}
+        <button class="option" disabled={!report[key]} onclick={() => runSearch({query:key,semantic:false})}>
+          <span style="flex:1">{label}</span><strong>{report[key]}</strong>
+        </button>
+      {/each}
+      <p>Repeated titles can point to different resources. Inspect each URL and its notes before using Select to organize or move items to Trash.</p>
+    {:else if !error}
+      <p role="status">Checking local records…</p>
+    {/if}
   {:else if mode === "Search tips"}
     {#if searches.length}
       <h3>Saved searches</h3>

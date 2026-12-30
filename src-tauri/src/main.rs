@@ -1272,6 +1272,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             library::page,
             library::retry_all,
+            library::library_health,
             add,
             edit,
             organize::organize,
