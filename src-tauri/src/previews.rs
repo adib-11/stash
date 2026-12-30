@@ -215,7 +215,7 @@ mod tests {
                 .to_string(),
         );
         store(&mut c, 1, &u, Ok(shot.unwrap()), 0).unwrap();
-        let row = list(&c, "", vec![]).unwrap().remove(0);
+        let row = list(&c, "").unwrap().remove(0);
         assert_eq!(s(&row, "title"), "Mine");
         assert_eq!(s(&row, "description"), "Visible words");
         assert!(row["previewSize"].as_i64().unwrap() > 40);
@@ -242,7 +242,7 @@ mod tests {
         let (mut c, u) = link("");
         store(&mut c, 1, &u, Ok(Shot::default()), 0).unwrap();
         c.execute("UPDATE links SET stage=4", []).unwrap();
-        assert_eq!(list(&c, "", vec![]).unwrap()[0]["state"], "text");
+        assert_eq!(list(&c, "").unwrap()[0]["state"], "text");
         // A retry that started meanwhile wins over an older render.
         super::super::requeue(&c, &[1]).unwrap();
         store(&mut c, 1, &u, Err(Fail::Final), 0).unwrap();

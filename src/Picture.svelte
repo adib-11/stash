@@ -3,7 +3,7 @@
   let { item } = $props();
   let pic = $state("");
   const id = $derived(item.id);
-  const size = $derived(item.previewSize);
+  const size = $derived(item.pictureRevision);
   $effect(() => {
     let live = true;
     void size;

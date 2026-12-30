@@ -5,6 +5,7 @@ mod bench;
 #[cfg(any(not(target_os = "macos"), test))]
 #[cfg_attr(test, allow(dead_code))]
 mod chromium;
+mod library;
 mod platform;
 use platform::{origins, root};
 mod previews;
@@ -31,14 +32,14 @@ fn db() -> R<Connection> {
 }
 fn init(mut c: Connection) -> R<Connection> {
     c.busy_timeout(Duration::from_secs(5)).map_err(err)?;
-    if schema_current(&c)? {
+    if schema_version(&c)? == 2 {
         return Ok(c);
     }
     let tx = c
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(err)?;
     // The native host and desktop workers may start at the same time.
-    if !schema_current(&tx)? {
+    if schema_version(&tx)? == 0 {
         tx.execute_batch("CREATE TABLE IF NOT EXISTS links(id INTEGER PRIMARY KEY AUTOINCREMENT,url TEXT UNIQUE,data TEXT,thumb TEXT DEFAULT '',vec TEXT DEFAULT '',stage INTEGER DEFAULT 0);
  CREATE VIRTUAL TABLE IF NOT EXISTS idx USING fts5(body,tokenize='unicode61 remove_diacritics 2');
  CREATE TRIGGER IF NOT EXISTS ins AFTER INSERT ON links BEGIN INSERT INTO idx(rowid,body) VALUES(new.id,new.data); END;
@@ -62,16 +63,18 @@ fn init(mut c: Connection) -> R<Connection> {
         ))
         .map_err(err)?;
     }
+    if schema_version(&tx)? == 1 {
+        tx.execute_batch(library::MIGRATE).map_err(err)?;
+    }
     tx.commit().map_err(err)?;
     Ok(c)
 }
-fn schema_current(c: &Connection) -> R<bool> {
+fn schema_version(c: &Connection) -> R<i64> {
     match c
         .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
         .map_err(err)?
     {
-        0 => Ok(false),
-        1 => Ok(true),
+        version @ 0..=2 => Ok(version),
         _ => Err("This library requires a newer version of Stash".into()),
     }
 }
@@ -467,66 +470,40 @@ fn embed(t: &str) -> Vec<f32> {
         .and_then(|mut a| a.pop())
         .unwrap_or_default()
 }
-fn list(c: &Connection, q: &str, vector: Vec<f32>) -> R<Vec<V>> {
-    let term = q
-        .split(|ch: char| !ch.is_alphanumeric())
+fn keyword(q: &str) -> String {
+    q.split(|ch: char| !ch.is_alphanumeric())
         .filter(|x| !x.is_empty())
         .map(|x| format!("\"{x}\"*"))
         .collect::<Vec<_>>()
-        .join(" AND ");
-    let mut st=c.prepare(if vector.is_empty()&&!term.is_empty(){"SELECT id,data,stage,'',length(thumb),due,note FROM idx JOIN links ON links.id=idx.rowid WHERE idx MATCH ?1 ORDER BY rank,id DESC"}else{"SELECT id,data,stage,CASE WHEN ?1='' THEN '' ELSE vec END,length(thumb),due,note FROM links ORDER BY id DESC"}).map_err(err)?;
+        .join(" AND ")
+}
+fn list(c: &Connection, q: &str) -> R<Vec<V>> {
+    let term = keyword(q);
+    let mut st=c.prepare(if term.is_empty(){
+        "SELECT id,data,stage,length(thumb),due,note FROM links WHERE ?1='' ORDER BY id DESC"
+    }else{
+        "SELECT id,data,stage,length(thumb),due,note FROM idx JOIN links ON links.id=idx.rowid WHERE idx MATCH ?1 ORDER BY rank,id DESC"
+    }).map_err(err)?;
     let mut rows = st.query([term]).map_err(err)?;
     let mut out = vec![];
     let ai = ai::ready("qwen");
     while let Some(r) = rows.next().map_err(err)? {
         let mut d: V = serde_json::from_str(&r.get::<_, String>(1).map_err(err)?).map_err(err)?;
         d["id"] = json!(r.get::<_, i64>(0).unwrap());
-        d["previewSize"] = json!(r.get::<_, i64>(4).unwrap());
+        d["previewSize"] = json!(r.get::<_, i64>(3).unwrap());
         let stage = r.get(2).map_err(err)?;
         d["stage"] = json!(stage);
         d["state"] = json!(state(
             &d,
             stage,
-            r.get::<_, i64>(4).unwrap() > 0,
-            r.get(5).map_err(err)?,
-            &r.get::<_, String>(6).map_err(err)?,
+            r.get::<_, i64>(3).unwrap() > 0,
+            r.get(4).map_err(err)?,
+            &r.get::<_, String>(5).map_err(err)?,
             ai
         ));
-        if !vector.is_empty() {
-            let a: Vec<f32> =
-                serde_json::from_str(&r.get::<_, String>(3).unwrap()).unwrap_or_default();
-            let sim: f32 = a.iter().zip(&vector).map(|(a, b)| a * b).sum();
-            d["score"] = json!(sim);
-        }
         out.push(d)
     }
-    if !vector.is_empty() {
-        out.sort_by(|a, b| {
-            b["score"]
-                .as_f64()
-                .partial_cmp(&a["score"].as_f64())
-                .unwrap()
-        });
-        out.truncate(30)
-    }
     Ok(out)
-}
-#[tauri::command]
-async fn search(query: String, semantic: bool) -> R<Vec<V>> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let v = if semantic && !query.is_empty() {
-            let a = embed(&query);
-            if a.is_empty() {
-                return Err("Local search model unavailable".into());
-            }
-            a
-        } else {
-            vec![]
-        };
-        with_reader(|c| list(c, &query, v))
-    })
-    .await
-    .map_err(err)?
 }
 fn public(ip: std::net::IpAddr) -> bool {
     // ponytail: IPv4 only, add strict IPv6 checks if IPv6-only networks matter
@@ -962,7 +939,7 @@ async fn transfer(export: bool) -> R<String> {
             else {
                 return Ok(String::new());
             };
-            let mut items = list(&c, "", vec![])?;
+            let mut items = list(&c, "")?;
             for item in &mut items {
                 let pic: String = c
                     .query_row(
@@ -1070,7 +1047,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            search,
+            library::page,
+            library::retry_all,
             add,
             edit,
             remove,
@@ -1201,7 +1179,7 @@ mod tests {
         .unwrap()
     }
     fn status_of(c: &Connection, id: i64) -> String {
-        let rows = list(c, "", vec![]).unwrap();
+        let rows = list(c, "").unwrap();
         s(rows.iter().find(|x| x["id"] == id).unwrap(), "state").into()
     }
     fn found(title: &str, description: &str) -> Result<(String, String, String), Fail> {
@@ -1369,9 +1347,9 @@ mod tests {
         for i in 0..100 {
             save(&tx, json!({"url":format!("example.com/{i}")})).unwrap();
         }
-        assert!(list(&reader, "", vec![]).unwrap().is_empty());
+        assert!(list(&reader, "").unwrap().is_empty());
         tx.commit().unwrap();
-        assert_eq!(list(&reader, "", vec![]).unwrap().len(), 100);
+        assert_eq!(list(&reader, "").unwrap().len(), 100);
     }
 
     #[test]
@@ -1382,7 +1360,7 @@ mod tests {
         c.execute_batch("CREATE TABLE pending_summary(x)").unwrap();
         assert!(init(c).is_err());
         let c = Connection::open(&file).unwrap();
-        assert!(!schema_current(&c).unwrap());
+        assert_eq!(schema_version(&c).unwrap(), 0);
         c.execute_batch("DROP TABLE pending_summary").unwrap();
         thread::scope(|scope| {
             for i in 0..5 {
@@ -1393,7 +1371,7 @@ mod tests {
                 });
             }
         });
-        assert_eq!(list(&init(c).unwrap(), "", vec![]).unwrap().len(), 5);
+        assert_eq!(list(&init(c).unwrap(), "").unwrap().len(), 5);
     }
 
     /// Libraries from 0.1 to 0.3 have no retry columns.
@@ -1464,13 +1442,13 @@ mod tests {
         let v = json!({"url":"https://github.com/example/repo","title":"A Rust toolkit","notes":"Wishlist for summer","collection":"Reading"});
         assert!(save(&c, v.clone()).unwrap());
         assert!(!save(&c, v).unwrap());
-        assert_eq!(list(&c, "wis sum", vec![]).unwrap().len(), 1);
-        assert_eq!(list(&c, "Rea", vec![]).unwrap()[0]["kind"], "Code");
+        assert_eq!(list(&c, "wis sum").unwrap().len(), 1);
+        assert_eq!(list(&c, "Rea").unwrap()[0]["kind"], "Code");
         process(&mut c, 1, 1).unwrap();
         assert_eq!(read(&c, 1).unwrap()["category"], "Development");
-        assert_eq!(list(&c, "development", vec![]).unwrap().len(), 1);
+        assert_eq!(list(&c, "development").unwrap().len(), 1);
         c.execute("DELETE FROM links", []).unwrap();
-        assert!(list(&c, "rust", vec![]).unwrap().is_empty());
+        assert!(list(&c, "rust").unwrap().is_empty());
     }
     #[test]
     fn captures() {
@@ -1481,7 +1459,7 @@ mod tests {
         );
         for (url, kind) in [("x.com/test/status/1", "Post"), ("youtu.be/test", "Video")] {
             assert!(save(&c, json!({"url":url,"capture":shot})).unwrap());
-            let row = list(&c, "", vec![]).unwrap().remove(0);
+            let row = list(&c, "").unwrap().remove(0);
             assert_eq!(row["kind"], kind);
             assert_eq!(row["stage"], 1);
         }

@@ -44,6 +44,7 @@ fn library_scale() {
             path.metadata().unwrap().len()
         );
         previous = size;
+        library::benchmark_patch(&c);
         measure("idle queue", || assert_eq!(next(&c, true, true, 0), None));
         measure("prior idle scan", || {
             let query = format!("SELECT id,CASE WHEN stage<2 THEN stage WHEN vec='' AND ?1 THEN 2 ELSE 3 END
@@ -53,7 +54,7 @@ fn library_scale() {
             assert!(matches!(result, Err(rusqlite::Error::QueryReturnedNoRows)));
         });
         measure("keyword (all matches)", || {
-            assert_eq!(list(&c, "needle", vec![]).unwrap().len(), size / 100)
+            assert_eq!(list(&c, "needle").unwrap().len(), size / 100)
         });
         measure("save + delete", || {
             let tx = c.transaction().unwrap();
@@ -76,10 +77,10 @@ fn committed_saves_survive_interruption() {
         .unwrap();
     assert_eq!(status.code(), Some(42));
     let c = init(Connection::open(dir.path().join("recovery.sqlite")).unwrap()).unwrap();
-    let saved = list(&c, "", vec![]).unwrap();
+    let saved = list(&c, "").unwrap();
     assert_eq!(saved.len(), 10);
-    assert_eq!(list(&c, "committed", vec![]).unwrap().len(), 10);
-    assert!(list(&c, "unfinished", vec![]).unwrap().is_empty());
+    assert_eq!(list(&c, "committed").unwrap().len(), 10);
+    assert!(list(&c, "unfinished").unwrap().is_empty());
     assert_eq!(
         c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
             .unwrap(),
