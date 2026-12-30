@@ -49,7 +49,7 @@
     date: number;
     stage: number;
     previewSize: number;
-    previewAttempt?: number;
+    state: string;
   };
   const modKey = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
   const tabs = [
@@ -231,7 +231,7 @@
         }
         say(report);
       }
-      if (cmd === "retry_preview") say("Refreshing preview…");
+      if (cmd === "retry") say("Trying again…");
       if (cmd === "transfer" || cmd === "connect") say(res);
       if (cmd !== "visit" && cmd !== "connect") {
         close();
@@ -259,6 +259,24 @@
       }
     }
   }
+  const states: Record<string, string> = {
+    working: "Getting the preview and summary…",
+    retry: "This site did not respond. Stash will try again by itself.",
+    offline: "This site did not respond after several tries.",
+    blocked:
+      "This page needs a sign-in, refuses apps like Stash or no longer exists. If you can open it in your browser, use Save to Stash there.",
+    private: "This is a private address, so Stash does not open it.",
+    text: "This page has no readable text to summarize.",
+    image: "No preview image is available for this page.",
+  };
+  const canRetry = (x: Partial<Item>) =>
+    !!x.state && x.state !== "working" && x.state !== "private";
+  // Posts without a picture are complete.
+  let incomplete = $derived(
+    all.filter(
+      (x) => canRetry(x) && !(x.state === "image" && x.kind === "Post"),
+    ),
+  );
   const date = (n: number) =>
     new Date(n * 1000).toLocaleDateString("en-US", {
       month: "short",
@@ -398,6 +416,14 @@
         <h1>{filter || tab}</h1>
         <small>{groupsView ? groups.length : items.length}</small>
       </div>
+      {#if !groupsView && incomplete.length > 1}<button
+          class="ghost"
+          title="Try again to get missing previews and summaries"
+          disabled={working}
+          onclick={() => act("retry", { ids: incomplete.map((x) => x.id) })}
+        >
+          Retry all ({incomplete.length})
+        </button>{/if}
       {#if !groupsView}<div class="filters">
           {#each kinds as k}<button
               class={kind === k ? "chosen" : ""}
@@ -455,7 +481,8 @@
                   {x.summary ||
                     x.description ||
                     x.notes ||
-                    (x.stage === 0 ? "Fetching preview…" : x.url)}
+                    states[x.state] ||
+                    x.url}
                 </p>
                 <div class="meta">
                   <span>{x.collection || x.category || x.kind}</span>{date(
@@ -567,24 +594,19 @@
     <h2>{current.title || current.domain}</h2>
     <small>{current.url}</small>
     {#if current.summary}<p><Sparkles /> {current.summary}</p>{/if}
-    <p>{current.description || ""}</p>
+    {#if current.description !== current.summary}<p>
+        {current.description || ""}
+      </p>{/if}
     <p>{current.notes || ""}</p>
-    {#if !current.previewSize}
-      {#if current.previewAttempt}
-        <p>
-          Image unavailable. For a signed-in page, use Save to Stash on the open
-          tab to capture its visible area.
-        </p>
-        <button
-          class="ghost"
-          disabled={working}
-          onclick={() => act("retry_preview", { id: current.id })}
-        >
-          Retry preview
-        </button>
-      {:else}
-        <p>Looking for a preview image…</p>
-      {/if}
+    {#if current.state}<p role="status">{states[current.state]}</p>{/if}
+    {#if canRetry(current)}
+      <button
+        class="ghost"
+        disabled={working}
+        onclick={() => act("retry", { ids: [current.id] })}
+      >
+        {current.state === "retry" ? "Retry now" : "Retry"}
+      </button>
     {/if}
     <div class="actions">
       {#each (current.tags || "")

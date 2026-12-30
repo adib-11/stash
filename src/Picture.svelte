@@ -31,7 +31,7 @@
         {item.description ||
           item.title ||
           item.notes ||
-          (item.stage === 0 ? "Fetching preview…" : item.url.split("?")[0])}
+          (item.state === "working" ? "Fetching preview…" : item.url.split("?")[0])}
       </span>
     </div>
   {/if}
