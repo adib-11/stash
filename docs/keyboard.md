@@ -14,3 +14,10 @@ Run with VoiceOver on macOS, NVDA on Windows and Orca on Linux. Repeat at 200% z
 - Use Space on a card to preview, then Escape to close. Copy the link and verify it in a local text editor.
 - Load a second page and scroll into it. Switch to Favorites, then use Alt+Left and Alt+Right or Cmd+[ and Cmd+] to check position and filter history.
 - With a test library, simulate a failed edit. The heart should change immediately, then revert and announce the error.
+
+## Organizing resources
+
+1. Choose Select. Press Enter on cards to toggle them. Use Shift-click for a range or Select loaded for every loaded page. Loading more keeps the selection. Escape or changing the search clears it.
+2. Choose Organize to set favorites, move to a collection, add comma-separated tags or move the selection to Trash. Check the count before confirming.
+3. Undo the latest batch using the notification or Settings during the session. An intervening edit to the same field blocks undo. The next batch or a restore replaces the undo history.
+4. Open Settings → Trash to restore individual resources after a restart. Trash retains previews locally indefinitely. It is excluded from library exports. Restores never replace an existing URL.

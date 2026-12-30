@@ -6,6 +6,7 @@ mod bench;
 #[cfg_attr(test, allow(dead_code))]
 mod chromium;
 mod library;
+mod organize;
 mod platform;
 use platform::{origins, root};
 mod previews;
@@ -415,13 +416,6 @@ fn edit(id: i64, input: V) -> R<()> {
     )
     .map_err(err)?;
     tx.commit().map_err(err)
-}
-#[tauri::command]
-fn remove(id: i64) -> R<()> {
-    db()?
-        .execute("DELETE FROM links WHERE id=?", [id])
-        .map_err(err)?;
-    Ok(())
 }
 #[tauri::command]
 async fn thumbnails(keys: Vec<(i64, i64)>) -> R<Vec<(i64, String)>> {
@@ -1267,7 +1261,8 @@ fn main() {
             library::retry_all,
             add,
             edit,
-            remove,
+            organize::organize,
+            organize::discarded,
             thumbnails,
             visit,
             transfer,
