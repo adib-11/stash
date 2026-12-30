@@ -3,7 +3,8 @@ import WebKit
 
 // Short-lived, isolated renderer. No access to the Stash webview or browser cookies.
 let app = NSApplication.shared
-app.setActivationPolicy(.prohibited)
+// No Dock icon and no focus. With .prohibited, macOS treats the page as hidden inside Stash.app.
+app.setActivationPolicy(.accessory)
 guard CommandLine.arguments.count == 2 else { exit(1) }
 let input = CommandLine.arguments[1]
 let post = !input.isEmpty && input.allSatisfy { $0.isNumber }
