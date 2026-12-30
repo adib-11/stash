@@ -2,6 +2,122 @@ use super::{ai, db, embed, err, json, keyword, requeue, state, with_reader, Conn
 use rusqlite::{params_from_iter, types::Value};
 use std::collections::HashMap;
 
+// The storage format is little-endian f32. A schema marker associates every
+// blob with the embedding model, so dimensions alone never establish identity.
+pub(super) fn vectors_current(c: &Connection, model: &str) -> R<bool> {
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM vector_format WHERE version=1 AND model=?)",
+        [model],
+        |r| r.get(0),
+    )
+    .map_err(err)
+}
+
+pub(super) fn pack(values: &[f32]) -> rusqlite::types::Value {
+    if values.is_empty() || !values.iter().all(|x| x.is_finite()) {
+        return Value::Text("[]".to_owned());
+    }
+    Value::Blob(values.iter().flat_map(|v| v.to_le_bytes()).collect())
+}
+
+pub(super) fn migrate_vectors(c: &Connection, model: &str) -> R<()> {
+    c.execute_batch("CREATE TABLE IF NOT EXISTS vector_format(version INTEGER,model TEXT);")
+        .map_err(err)?;
+    if vectors_current(c, model)? {
+        return Ok(());
+    }
+    let legacy: bool = c
+        .query_row("SELECT NOT EXISTS(SELECT 1 FROM vector_format)", [], |r| {
+            r.get(0)
+        })
+        .map_err(err)?;
+    if legacy && model == ai::LEGACY_BGE {
+        // Keep peak migration memory independent of library size.
+        let mut last = 0i64;
+        let mut batch=c.prepare("SELECT id,vec FROM links WHERE id>? AND typeof(vec)='text' AND vec NOT IN ('','[]') ORDER BY id LIMIT 128").map_err(err)?;
+        let mut update = c
+            .prepare("UPDATE links SET vec=? WHERE id=?")
+            .map_err(err)?;
+        loop {
+            let rows = batch
+                .query_map([last], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(err)?;
+            if rows.is_empty() {
+                break;
+            }
+            for (id, raw) in rows {
+                let values = serde_json::from_str::<Vec<f32>>(&raw).unwrap_or_default();
+                let data = if values.len() == 384 {
+                    pack(&values)
+                } else {
+                    Value::Text(String::new())
+                };
+                update.execute(rusqlite::params![data, id]).map_err(err)?;
+                last = id;
+            }
+        }
+    } else {
+        c.execute("UPDATE links SET vec='' WHERE vec<>''", [])
+            .map_err(err)?;
+    }
+    c.execute("DELETE FROM vector_format", []).map_err(err)?;
+    c.execute("INSERT INTO vector_format VALUES(1,?)", [model])
+        .map_err(err)?;
+    c.execute_batch("PRAGMA user_version=3;").map_err(err)
+}
+
+fn similarity(bytes: &[u8], query: &[f32]) -> Option<f32> {
+    if bytes.len() != query.len() * 4 || query.is_empty() {
+        return None;
+    }
+    let score = bytes
+        .chunks_exact(4)
+        .zip(query)
+        .map(|(chunk, q)| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) * q)
+        .sum::<f32>();
+    score.is_finite().then_some(score)
+}
+
+#[derive(Default)]
+struct QueryCache(std::collections::VecDeque<(String, String, Vec<f32>)>);
+impl QueryCache {
+    fn get(&mut self, model: &str, query: &str, run: impl FnOnce(&str) -> Vec<f32>) -> Vec<f32> {
+        let query = crate::short(query, 380);
+        if let Some(i) = self
+            .0
+            .iter()
+            .position(|(m, q, _)| m == model && q == &query)
+        {
+            let entry = self.0.remove(i).unwrap();
+            let result = entry.2.clone();
+            self.0.push_front(entry);
+            return result;
+        }
+        let result = run(&query);
+        if !result.is_empty() {
+            self.0.push_front((model.to_owned(), query, result.clone()));
+            self.0.truncate(16);
+        }
+        result
+    }
+}
+
+fn query_vector(query: &str) -> R<Vec<f32>> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<QueryCache>> =
+        std::sync::LazyLock::new(Default::default);
+    if !ai::ready("bge") {
+        return Err("Local search model unavailable".into());
+    }
+    Ok(CACHE
+        .lock()
+        .map_err(err)?
+        .get(ai::embedding_model(), query, embed))
+}
+
 const PAGE: usize = 48;
 
 // SQLite schema migration. The caller holds an immediate transaction.
@@ -216,14 +332,12 @@ impl Matches {
         let mut rows = sql.query(params_from_iter(self.args)).map_err(err)?;
         let mut hits = Vec::with_capacity(31);
         while let Some(r) = rows.next().map_err(err)? {
-            let raw: String = r.get(2).map_err(err)?;
-            let Ok(v) = serde_json::from_str::<Vec<f32>>(&raw) else {
+            let rusqlite::types::ValueRef::Blob(raw) = r.get_ref(2).map_err(err)? else {
                 continue;
             };
-            if v.len() != vector.len() {
+            let Some(score) = similarity(raw, vector) else {
                 continue;
-            }
-            let score: f32 = v.iter().zip(vector).map(|(x, y)| x * y).sum();
+            };
             let hit = Hit {
                 id: r.get(0).map_err(err)?,
                 revision: r.get(1).map_err(err)?,
@@ -339,7 +453,7 @@ pub async fn page(request: Request) -> R<V> {
     };
     tauri::async_runtime::spawn_blocking(move || {
         let vector = if request.semantic && !request.query.is_empty() {
-            let v = embed(&request.query);
+            let v = query_vector(&request.query)?;
             if v.is_empty() {
                 return Err("Local search model unavailable".into());
             }
@@ -394,15 +508,103 @@ mod tests {
         c.execute_batch(
             "DROP TRIGGER card_insert; DROP TRIGGER card_update;
             DROP TRIGGER picture_update; DROP TRIGGER card_delete;
-            DROP TABLE cards; DROP VIEW library_metadata;
+            DROP TABLE vector_format; DROP TABLE cards; DROP VIEW library_metadata;
             CREATE INDEX by_kind ON links(json_extract(data,'$.kind'),id DESC);
             CREATE INDEX favorites ON links(id DESC) WHERE json_extract(data,'$.favorite')=1;
             PRAGMA user_version=1;",
         )
         .unwrap();
         let c = init(init(c).unwrap()).unwrap();
-        assert_eq!(schema_version(&c).unwrap(), 2);
+        assert_eq!(schema_version(&c).unwrap(), 3);
         assert_eq!(load(&c, &Request::default())["ids"], json!([3, 2, 1]));
+    }
+
+    #[test]
+    fn filtered_semantic_results_survive_global_cutoff() {
+        let c = fixture(41);
+        c.execute_batch(
+            "UPDATE links SET vec=x'00000040';
+          UPDATE links SET data=json_set(data,'$.favorite',1), vec=x'0000803f' WHERE id=1;
+          UPDATE links SET vec=x'01' WHERE id=2;",
+        )
+        .unwrap();
+        let page = read_page(&c, &Request::default(), &[1.], false).unwrap();
+        assert_eq!(page["total"], 30);
+        assert_eq!(page["ids"][0], 41);
+        let only = read_page(
+            &c,
+            &Request {
+                favorites: true,
+                ..Default::default()
+            },
+            &[1.],
+            false,
+        )
+        .unwrap();
+        assert_eq!(only["ids"], json!([1]));
+        super::migrate_vectors(&c, "replacement").unwrap();
+        assert_eq!(
+            read_page(&c, &Request::default(), &[1.], false).unwrap()["total"],
+            0
+        );
+    }
+
+    #[test]
+    fn query_cache_is_model_specific() {
+        let mut cache = super::QueryCache::default();
+        cache.get("v1", "hello", |_| vec![1.]);
+        assert_eq!(cache.get("v1", "hello", |_| panic!("cache miss")), vec![1.]);
+        assert_eq!(cache.get("v2", "hello", |_| vec![2.]), vec![2.]);
+        for i in 0..20 {
+            cache.get("v2", &i.to_string(), |_| vec![1.]);
+        }
+        assert_eq!(cache.0.len(), 16);
+    }
+
+    #[test]
+    #[ignore = "synthetic vector timing"]
+    fn semantic_scan() {
+        let mut c = init(Connection::open_in_memory().unwrap()).unwrap();
+        let tx = c.transaction().unwrap();
+        let data = super::pack(&[0.1; 384]);
+        {
+            let mut insert = tx
+                .prepare("INSERT INTO links(data,stage,vec) VALUES('{}',4,?)")
+                .unwrap();
+            for _ in 0..10000 {
+                insert.execute([&data]).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        let mut samples = Vec::new();
+        for _ in 0..21 {
+            let start = std::time::Instant::now();
+            let p = read_page(&c, &Request::default(), &[0.1; 384], false).unwrap();
+            assert_eq!(p["total"], 30);
+            samples.push(start.elapsed());
+        }
+        samples.sort();
+        println!(
+            "10k x 384 floats, in-memory query, p50 {:?}, p95 {:?}",
+            samples[10], samples[19]
+        );
+    }
+
+    #[test]
+    fn migrate_legacy_vectors() {
+        let c = fixture(1);
+        c.execute_batch("DROP TABLE vector_format; PRAGMA user_version=2;")
+            .unwrap();
+        c.execute(
+            "UPDATE links SET vec=?",
+            [json!(vec![1f32; 384]).to_string()],
+        )
+        .unwrap();
+        let c = init(c).unwrap();
+        assert_eq!(
+            read_page(&c, &Request::default(), &[1.; 384], false).unwrap()["ids"],
+            json!([1])
+        );
     }
 
     #[test]
@@ -470,8 +672,8 @@ mod tests {
     #[test]
     fn filters_groups_and_retries() {
         let c = fixture(3);
-        c.execute_batch("UPDATE links SET data=json_set(data,'$.category','Shared','$.favorite',1,'$.previewAttempt',1),stage=4,vec='[1]' WHERE id=1;
-            UPDATE links SET data=json_set(data,'$.category','Other','$.previewAttempt',1),stage=3,vec='[2]' WHERE id=2;").unwrap();
+        c.execute_batch("UPDATE links SET data=json_set(data,'$.category','Shared','$.favorite',1,'$.previewAttempt',1),stage=4,vec=x'0000803f' WHERE id=1;
+            UPDATE links SET data=json_set(data,'$.category','Other','$.previewAttempt',1),stage=3,vec=x'00000040' WHERE id=2;").unwrap();
         let req = Request {
             favorites: true,
             kind: "Website".into(),
