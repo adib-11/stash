@@ -1,25 +1,17 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
+  import { subscribePicture } from "./thumbnails";
   let { item } = $props();
   let pic = $state("");
   const id = $derived(item.id);
-  const size = $derived(item.pictureRevision);
+  const revision = $derived(item.pictureRevision);
   $effect(() => {
-    let live = true;
-    void size;
-    invoke<string>("thumb", { id })
-      .then((v) => {
-        if (live) pic = v;
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
+    pic = "";
+    return subscribePicture(id, revision, (image) => (pic = image));
   });
 </script>
 
 <div class={"picture tone" + (item.id % 4) + (item.kind === "Post" ? " post" : "")}>
-  {#if pic}<img src={pic} alt="" loading="lazy" />
+  {#if pic}<img src={pic} alt="" loading="lazy" decoding="async" />
   {:else}
     <div class="excerpt">
       <small>
