@@ -48,7 +48,8 @@
     favorite: boolean;
     date: number;
     stage: number;
-    previewSize: number;
+    pictureRevision: number;
+    revision: number;
     state: string;
   };
   const modKey = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
@@ -60,15 +61,30 @@
   ];
   const kinds = ["All", "Website", "Video", "Post", "Code"];
 
-  let all = $state<Item[]>([]),
-    found = $state<Item[]>([]),
+  type Cursor = [string, number];
+  type Page = {
+    ids: number[];
+    changed: Item[];
+    selected: Item | null;
+    total: number;
+    size: number;
+    retry: number;
+    groups: [string, number][];
+    cursor: Cursor | null;
+  };
+  let items = $state.raw<Item[]>([]),
+    groups = $state.raw<[string, number][]>([]),
+    total = $state(0),
+    size = $state(0),
+    incomplete = $state(0),
+    pending = $state(false),
+    cursor = $state<Cursor | null>(null),
     tab = $state("Library"),
     kind = $state("All"),
     query = $state(""),
     semantic = $state(false),
     busy = $state(false),
     filter = $state(""),
-    limit = $state(48),
     seed = $state(Math.random()),
     dark = $state(localStorage.theme === "dark"),
     compact = $state(localStorage.view === "list"),
@@ -82,26 +98,6 @@
     searchBox: HTMLInputElement,
     timer: any,
     serial = 0;
-  let groups = $derived(
-    [
-      ...new Set(
-        all.flatMap((x) => [x.collection, x.category]).filter(Boolean),
-      ),
-    ].sort(),
-  );
-  const belongs = (x: Item, g: string) =>
-    x.category === g || x.collection === g;
-  let items = $derived.by(() => {
-    let a = (query.trim() ? found : all).filter(
-      (x) =>
-        (kind === "All" || x.kind === kind) &&
-        (tab !== "Favorites" || x.favorite) &&
-        (!filter || belongs(x, filter)),
-    );
-    if (tab === "Rediscover")
-      a.sort((x, y) => Math.sin(seed * x.id * 33) - Math.sin(seed * y.id * 33));
-    return a;
-  });
   let groupsView = $derived(tab === "Collections" && !filter && !query.trim());
   type AI = {
     ready: boolean;
@@ -131,15 +127,60 @@
     clearTimeout(timer);
     timer = setTimeout(() => (message = ""), 4600);
   }
-  async function refresh() {
+  let refreshTimer: ReturnType<typeof setTimeout>;
+  let dirty = false;
+  function scheduleRefresh() {
+    dirty = true;
+    if (pending) return;
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => refresh(), 100);
+  }
+  async function refresh(append = false) {
+    const version = ++serial;
+    pending = true;
+    dirty = false;
+    clearTimeout(refreshTimer);
+    const previous = new Map(items.map((item) => [item.id, item]));
     try {
-      all = await invoke<Item[]>("search", { query: "", semantic: false });
-      if (mode === "Resource")
-        current = all.find((x) => x.id === current.id) ?? current;
+      const result = await invoke<Page>("page", {
+        request: {
+          query: query.trim(),
+          semantic,
+          kind,
+          favorites: tab === "Favorites",
+          group: filter,
+          shuffle: tab === "Rediscover" ? Math.floor(seed * 2147483646) + 1 : null,
+          cursor: append ? cursor : null,
+          known: append ? [] : items.map((x) => [x.id, x.revision]),
+          selected: mode === "Resource" ? current.id : null,
+        },
+      });
+      if (version !== serial) return;
+      const next = append ? new Map(previous) : new Map<number, Item>();
+      for (const x of result.changed) previous.set(x.id, x);
+      for (const id of result.ids) {
+        const row = previous.get(id);
+        if (row) next.set(id, row);
+      }
+      items = [...next.values()];
+      cursor = result.cursor;
+      total = result.total;
+      size = result.size;
+      incomplete = result.retry;
+      groups = result.groups;
+      if (mode === "Resource" && current.id) {
+        const selected = result.selected?.id === current.id ? result.selected : next.get(current.id);
+        if (selected) current = { ...selected };
+      }
+      if (append && (!cursor || !result.ids.length) && items.length < total)
+        scheduleRefresh();
     } catch (e) {
-      say(String(e));
+      if (version === serial) say(String(e));
     } finally {
-      loading = false;
+      if (version === serial) {
+        pending = busy = loading = false;
+        if (dirty) scheduleRefresh();
+      }
     }
   }
   $effect(() => {
@@ -148,41 +189,27 @@
     localStorage.view = compact ? "list" : "grid";
   });
   $effect(() => {
-    const q = query.trim(),
-      meaning = semantic,
-      version = ++serial;
-    void all.length;
-    busy = !!q && !found.length;
-    if (!q) return;
-    const wait = setTimeout(
-      async () => {
-        try {
-          const results = await invoke<Item[]>("search", {
-            query: q,
-            semantic: meaning,
-          });
-          if (version === serial) found = results;
-        } catch (e) {
-          say(String(e));
-          found = [];
-        } finally {
-          if (version === serial) busy = false;
-        }
-      },
-      meaning ? 340 : 90,
-    );
+    const q = query.trim(), meaning = semantic;
+    void tab;
+    void filter;
+    void kind;
+    void seed;
+    ++serial;
+    clearTimeout(refreshTimer);
+    pending = busy = true;
+    items = [];
+    total = 0;
+    cursor = null;
+    const wait = setTimeout(() => refresh(), q ? (meaning ? 340 : 90) : 0);
     return () => clearTimeout(wait);
   });
-  $effect(() => {
-    void query;
-    limit = 48;
-  });
   onMount(() => {
-    refresh();
     checkAI();
-    let stop = listen("changed", refresh);
+    const stop = listen("changed", scheduleRefresh);
     return () => {
+      ++serial;
       stop.then((fn) => fn());
+      clearTimeout(refreshTimer);
       clearTimeout(aiTimer);
     };
   });
@@ -191,7 +218,6 @@
     filter = g;
     query = "";
     kind = "All";
-    limit = 48;
     seed = Math.random();
     window.scrollTo(0, 0);
   }
@@ -231,7 +257,7 @@
         }
         say(report);
       }
-      if (cmd === "retry") say("Trying again…");
+      if (cmd === "retry" || cmd === "retry_all") say("Trying again…");
       if (cmd === "transfer" || cmd === "connect") say(res);
       if (cmd !== "visit" && cmd !== "connect") {
         close();
@@ -271,12 +297,6 @@
   };
   const canRetry = (x: Partial<Item>) =>
     !!x.state && x.state !== "working" && x.state !== "private";
-  // Posts without a picture are complete.
-  let incomplete = $derived(
-    all.filter(
-      (x) => canRetry(x) && !(x.state === "image" && x.kind === "Post"),
-    ),
-  );
   const date = (n: number) =>
     new Date(n * 1000).toLocaleDateString("en-US", {
       month: "short",
@@ -369,7 +389,7 @@
       {/if}
     </section>
   {/if}
-  {#if !loading && !all.length && tab === "Library" && !query}
+  {#if !loading && !size && tab === "Library" && !query}
     <div class="welcome">
       <section class="intro">
         <div class="eyebrow"><b></b>Personal library</div>
@@ -414,22 +434,21 @@
             <ArrowLeft />
           </button>{/if}
         <h1>{filter || tab}</h1>
-        <small>{groupsView ? groups.length : items.length}</small>
+        <small>{groupsView ? groups.length : total}</small>
       </div>
-      {#if !groupsView && incomplete.length > 1}<button
+      {#if !groupsView && incomplete > 1}<button
           class="ghost"
           title="Try again to get missing previews and summaries"
           disabled={working}
-          onclick={() => act("retry", { ids: incomplete.map((x) => x.id) })}
+          onclick={() => act("retry_all")}
         >
-          Retry all ({incomplete.length})
+          Retry all ({incomplete})
         </button>{/if}
       {#if !groupsView}<div class="filters">
           {#each kinds as k}<button
               class={kind === k ? "chosen" : ""}
               onclick={() => {
                 kind = k;
-                limit = 48;
               }}
             >
               {k === "All" ? "All" : k + "s"}
@@ -446,7 +465,7 @@
     {#if busy || loading}<p>Searching…</p>
     {:else if groupsView}
       <div class="grid">
-        {#each groups as g, i}
+        {#each groups as [g, count], i}
           <button
             class={"group tone" + (i % 4)}
             onclick={() => go("Collections", g)}
@@ -454,7 +473,7 @@
             <span class="line"><Layers /><ArrowUpRight /></span><strong>
               {g}
             </strong><span>
-              {all.filter((x) => belongs(x, g)).length} saved
+              {count} saved
             </span>
           </button>
         {:else}<p>
@@ -465,7 +484,7 @@
     {:else}
       {#if query && semantic}<p>Closest matches by meaning</p>{/if}
       <div class={compact ? "grid compact" : "grid"}>
-        {#each items.slice(0, limit) as x (x.id)}
+        {#each items as x (x.id)}
           <article>
             <button class="card" onclick={() => show("Resource", x)}>
               <Picture item={x} />
@@ -513,9 +532,10 @@
               : "No matching resources. Try another search or filter."}
           </p>{/each}
       </div>
-      {#if items.length > limit}<button
+      {#if cursor && items.length < total}<button
           class="primary more"
-          onclick={() => (limit += 48)}
+          disabled={pending}
+          onclick={() => refresh(true)}
         >
           Show more
         </button>{/if}
@@ -568,7 +588,7 @@
           bind:value={current.collection}
         />
       </label><datalist id="topics">
-        {#each groups as g}<option value={g}></option>{/each}
+        {#each groups as [g]}<option value={g}></option>{/each}
       </datalist>
       <label>
         Tags<input
