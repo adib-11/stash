@@ -2,14 +2,20 @@ name: Desktop
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    paths-ignore: ['**.md']
   pull_request:
+    paths-ignore: ['**.md']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: desktop-${{ github.ref }}
   cancel-in-progress: true
+env:
+  # Tests and the app must use the same settings, or every step compiles all dependencies again.
+  # `tauri build` sets both of these itself.
+  MACOSX_DEPLOYMENT_TARGET: '13.3'
+  FEATURES: tauri/custom-protocol
 jobs:
   desktop:
     name: ${{ matrix.os }}
@@ -42,20 +48,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf xdg-utils xvfb dbus
-      - run: rustup update stable --no-self-update
-      - run: rustup default stable
-      - uses: actions/cache@v4
+      # Keeps compiled dependencies, also after a version bump. Pull requests read what main saved.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: desktop-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          workspaces: src-tauri
+          shared-key: ${{ matrix.os }}
+          save-if: ${{ github.event_name != 'pull_request' }}
       - run: npm ci
-      - run: npm run check
       - run: npm run build
-      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release
+      # The result does not depend on the platform.
+      - if: runner.os == 'Linux'
+        run: npm run check && cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features ${{ env.FEATURES }}
       - uses: actions/cache@v4
         id: engine
         with:
@@ -64,7 +68,8 @@ jobs:
       - if: steps.engine.outputs.cache-hit != 'true'
         shell: bash
         run: .github/engine.sh
-      - run: npm run tauri build -- --bundles ${{ matrix.bundles }} --config src-tauri/tauri.${{ matrix.config }}.conf.json
+      - shell: bash
+        run: npx tauri build --bundles ${{ matrix.bundles }} --config src-tauri/tauri.${{ matrix.config }}.conf.json --config '{"build":{"beforeBuildCommand":""}}'
       # Test what people download, not the build tree.
       - name: Install the package
         shell: bash
@@ -104,7 +109,7 @@ jobs:
             "$py" tests/launch.py "$APP" screen.png
           fi
       - name: Set up AI and summarize a link with the installed engine
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release setup_end_to_end -- --ignored --nocapture
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features ${{ env.FEATURES }} setup_end_to_end -- --ignored --nocapture
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -126,7 +131,6 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -143,7 +147,9 @@ jobs:
           mv in/Stash-Linux-X64/**/*.deb out/Stash-Linux.deb
           mv in/Stash-Linux-X64/**/*.AppImage out/Stash-Linux.AppImage
           cd out && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
-      - if: startsWith(github.ref, 'refs/tags/v')
+      # Merging a new version number publishes the files that this run tested.
+      - if: github.ref == 'refs/heads/main'
         run: |
-          test "v$(jq -r .version src-tauri/tauri.conf.json)" = "$TAG"
-          gh release create "$TAG" out/* --verify-tag --title "Stash ${TAG#v}" --notes-file docs/release-notes.md
+          tag=v$(jq -r .version src-tauri/tauri.conf.json)
+          if gh release view "$tag" >/dev/null 2>&1; then echo "$tag is already published"; exit; fi
+          gh release create "$tag" out/* --target "$GITHUB_SHA" --title "Stash $tag" --notes-file docs/release-notes.md
