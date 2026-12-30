@@ -64,7 +64,7 @@ fn init(mut c: Connection) -> R<Connection> {
         .map_err(err)?;
     }
     if schema_version(&tx)? == 1 {
-        tx.execute_batch(include_str!("library.sql")).map_err(err)?;
+        tx.execute_batch(library::MIGRATE).map_err(err)?;
     }
     tx.commit().map_err(err)?;
     Ok(c)
