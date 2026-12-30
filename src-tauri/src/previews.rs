@@ -181,6 +181,9 @@ pub fn worker() -> R<()> {
     let mut c = db()?;
     loop {
         let done = next(&c, now()).is_some_and(|(id, raw)| {
+            let Some(_permit) = network::permit() else {
+                return false;
+            };
             clean(&raw)
                 .and_then(|u| {
                     let shot = capture(&u);

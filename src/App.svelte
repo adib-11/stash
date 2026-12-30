@@ -33,6 +33,7 @@
     AtSign,
     FolderOpen,
     Command,
+    Activity,
   } from "@lucide/svelte";
   import Windowed from "./Windowed.svelte";
   import Picture from "./Picture.svelte";
@@ -124,6 +125,18 @@
     if (ai.running) aiTimer = setTimeout(checkAI, 1000);
     else if (was && ai.ready)
       say("On-device AI is ready. Summaries will appear as links are processed.");
+  }
+  let offline = $state(false), switching = $state(false);
+  async function networkMode(value: boolean | null = null) {
+    if (switching) return;
+    switching = true;
+    try {
+      offline = await invoke<boolean>("network_mode", { offline: value });
+      if (value !== null) say(offline ? "Offline mode is on" : "Network access resumed");
+    } catch (e) {
+      if (dialog.open) error = String(e);
+      else say(String(e));
+    } finally { switching = false; }
   }
   async function setupAI() {
     await invoke("ai_setup");
@@ -229,6 +242,7 @@
     return () => clearTimeout(wait);
   });
   onMount(() => {
+    networkMode();
     checkAI();
     const stop = listen("changed", scheduleRefresh);
     const stopQuick = listen("quick-search", () => { if (!dialog.open) launch(); });
@@ -245,6 +259,28 @@
       clearTimeout(aiTimer);
     };
   });
+  const review = [
+    ["is:blocked", "Blocked or unavailable"],
+    ["is:offline", "Repeated connection failures"],
+    ["is:private", "Private addresses"],
+    ["is:retrying", "Waiting for retry"],
+    ["no:preview", "Missing previews"],
+    ["no:collection", "No collection"],
+    ["is:similar", "Repeated titles on the same site"],
+  ];
+  let report = $state.raw<Record<string, number> | null>(null);
+  let scan = 0;
+  async function reviewLibrary() {
+    const version = ++scan;
+    report = null;
+    await show("Library health");
+    try {
+      const result = await invoke<Record<string,number>>("library_health");
+      if (version === scan && mode === "Library health") report = result;
+    } catch (e) {
+      if (version === scan && mode === "Library health") error = String(e);
+    }
+  }
   type SavedSearch = { query: string; semantic: boolean };
   function readSearches(): SavedSearch[] {
     try {
@@ -633,7 +669,13 @@
   </small>
 {/snippet}
 <main>
-  {#if ai && !ai.ready && (ai.running || !aiHidden)}
+  {#if offline || switching}
+    <section class="setup" role="status">
+      <strong>{switching ? "Checking network mode…" : "Offline mode"}</strong>
+      <span>{switching ? "Waiting for network activity to settle…" : "Previews and model downloads are paused."}</span>
+      <button class="ghost" disabled={switching} onclick={() => show("Network access")}>Manage</button>
+    </section>
+  {:else if ai && !ai.ready && (ai.running || !aiHidden)}
     <section class="setup" aria-label="On-device AI setup">
       <Sparkles />
       <div>
@@ -646,7 +688,7 @@
           </span>{/if}
       </div>
       {#if !ai.running}
-        <button class="primary" onclick={setupAI}>
+        <button class="primary" disabled={offline || switching} onclick={setupAI}>
           {ai.done ? "Resume" : `Set up · ${gb(ai.total)} GB`}
         </button>
         <button
@@ -770,6 +812,9 @@
     {:else}
       {#if query.trim()}
         <div class="actions search-summary">
+          {#if review.some(([key]) => query.trim() === key)}
+            <button class="ghost" onclick={reviewLibrary}><Activity />Library health</button>
+          {/if}
           <small>{combined ? "Keyword and meaning" : "Keyword and field filters"}</small>
           <button class="ghost" onclick={() => show("Search tips")}>Saved searches</button>
           {#if !isSaved}
@@ -1039,11 +1084,15 @@
     <button class="option" onclick={() => (dark = !dark)}>
       {#if dark}<Sun />Light theme{:else}<Moon />Dark theme{/if}
     </button>
+    <button class="option" onclick={reviewLibrary}><Activity />Library health</button>
     <button class="option" onclick={() => show("Import bookmarks")}>
       <Download />Import bookmarks
     </button>
     <button class="option" onclick={() => act("transfer", { export: true })}>
       <Upload />Export backup with previews
+    </button>
+    <button class="option" onclick={() => show("Network access")}>
+      <Globe />Network access · {offline ? "Offline" : "Online"}
     </button>
     <button class="option" onclick={() => show("On-device AI")}>
       <Sparkles />On-device AI
@@ -1054,6 +1103,12 @@
     <button class="option" onclick={launch}><Search />Quick search · {modKey}Shift+P</button>
     <button class="option" onclick={() => show("Search tips")}>
       <Command />Shortcuts and saved searches
+    </button>
+  {:else if mode === "Network access"}
+    <p>When online, Stash visits saved sites and image hosts for previews. Offline mode waits for active work to finish, blocks new previews, website launches and model downloads, and stays on after restart.</p>
+    <p>Local search, edits and backups still work. Browser extensions have separate screenshot settings. Resume to process queued links.</p>
+    <button class="primary" disabled={switching} onclick={() => networkMode(!offline)}>
+      {switching ? (offline ? "Resuming…" : "Pausing…") : offline ? "Resume network access" : "Work offline"}
     </button>
   {:else if mode === "On-device AI"}
     <p>
@@ -1070,7 +1125,7 @@
         from where it stopped.
       </p>
       {#if ai.error}<p role="alert">{ai.error}</p>{/if}
-      <button class="primary" onclick={setupAI}>
+      <button class="primary" disabled={offline || switching} onclick={setupAI}>
         <Download />{ai.done ? "Resume setup" : "Set up AI"}
       </button>
     {/if}
@@ -1095,6 +1150,18 @@
     <button class="primary" onclick={() => act("connect")}>
       Connect Chrome
     </button>
+  {:else if mode === "Library health"}
+    {#if report}
+      <p>{(report.previewBytes / 1048576).toFixed(1)} MiB of previews in the active library. This local scan uses saved information only. Counts may overlap.</p>
+      {#each review as [key, label]}
+        <button class="option" disabled={!report[key]} onclick={() => runSearch({query:key,semantic:false})}>
+          <span style="flex:1">{label}</span><strong>{report[key]}</strong>
+        </button>
+      {/each}
+      <p>Repeated titles can point to different resources. Inspect each URL and its notes before using Select to organize or move items to Trash.</p>
+    {:else if !error}
+      <p role="status">Checking local records…</p>
+    {/if}
   {:else if mode === "Search tips"}
     <h3>Global quick search</h3>
     <p>Bring Stash forward from another app while it is running. Choose Off to release the shortcut.</p>

@@ -178,6 +178,50 @@ struct Terms {
     conditions: Vec<&'static str>,
     params: Vec<Value>,
 }
+// Similar titles are candidates for human review only. Keep distinct URLs,
+// notes and captures intact, including parameters such as video ids.
+const REPEATED_TITLE: &str =
+    "(json_extract(links.data,'$.domain'),lower(trim(json_extract(links.data,'$.title')))) IN
+ (SELECT json_extract(data,'$.domain'),lower(trim(json_extract(data,'$.title')))
+ FROM links WHERE length(trim(json_extract(data,'$.title')))>=5 GROUP BY 1,2 HAVING count(*)>1)";
+
+const REVIEW: [(&str, &str); 7] = [
+    ("is:blocked", "links.note='blocked'"),
+    ("is:offline", "links.note='offline'"),
+    ("is:private", "links.note='private'"),
+    ("is:retrying", "links.due>0"),
+    ("no:preview", "links.thumb=''"),
+    (
+        "no:collection",
+        "coalesce(trim(json_extract(links.data,'$.collection')),'')=''",
+    ),
+    ("is:similar", REPEATED_TITLE),
+];
+
+fn health(c: &Connection) -> R<V> {
+    let counts = REVIEW
+        .iter()
+        .map(|(_, condition)| format!("count(*) FILTER (WHERE {condition})"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!("SELECT coalesce(sum(octet_length(thumb)),0),{counts} FROM links");
+    c.query_row(&sql, [], |row| {
+        let mut report = json!({"previewBytes":row.get::<_,i64>(0)?});
+        for (i, (name, _)) in REVIEW.iter().enumerate() {
+            report[*name] = json!(row.get::<_, i64>(i + 1)?);
+        }
+        Ok(report)
+    })
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn library_health() -> R<V> {
+    tauri::async_runtime::spawn_blocking(|| health(&db()?))
+        .await
+        .map_err(err)?
+}
+
 fn terms(query: &str) -> Terms {
     let mut out = Terms::default();
     let mut words = Vec::new();
@@ -185,11 +229,13 @@ fn terms(query: &str) -> Terms {
     for part in query.split_whitespace() {
         let condition = match part {
             "is:broken" => Some("links.note IN ('offline','blocked')"),
-            "is:private" => Some("links.note='private'"),
+
             "has:notes" => Some("coalesce(json_extract(links.data,'$.notes'),'')<>''"),
             "has:preview" => Some("links.thumb<>''"),
-            "no:preview" => Some("links.thumb=''"),
-            _ => None,
+            _ => REVIEW
+                .iter()
+                .find(|(key, _)| *key == part)
+                .map(|(_, clause)| *clause),
         };
         if let Some(condition) = condition {
             out.conditions.push(condition);
@@ -869,6 +915,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn review_counts_agree_with_filtered_cards() {
+        let c = fixture(4);
+        c.execute_batch("UPDATE links SET note='offline' WHERE id=1;
+        UPDATE links SET note='blocked',thumb='data' WHERE id=2;
+        UPDATE links SET note='private',data=json_set(data,'$.title','Other','$.collection','') WHERE id=3;
+        UPDATE links SET due=123 WHERE id=4;").unwrap();
+        let report = super::health(&c).unwrap();
+        assert_eq!(report["previewBytes"], 4);
+        assert_eq!(report["is:similar"], 3);
+        assert_eq!(report["no:collection"], 1);
+        for (filter, _) in super::REVIEW {
+            let page = load(
+                &c,
+                &Request {
+                    query: filter.into(),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(page["total"], report[filter], "{filter}");
+        }
+        assert_eq!(load(&c, &Request::default())["total"], 4);
+    }
     #[test]
     fn filter_dates_notes_type_and_suggest() {
         let c = fixture(2);
