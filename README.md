@@ -40,7 +40,7 @@ AI needs a processor with AVX2 on Windows, Linux and Intel Macs (most computers 
 - **⌘N / Ctrl+N** opens the save dialog. Separate links with spaces or new lines and press **⌘Return / Ctrl+Enter**. Apply notes, tags and a collection to the batch. Stash skips duplicate normalized URLs and leaves invalid entries for correction.
 - **⌘K / Ctrl+K** focuses search. Try two words from different parts of a title or note. The sparkle switches to optional semantic search.
 - **Open a card** to edit its details, retry a missing preview or visit the original. Favorite links for quick access or use Rediscover to shuffle older material.
-- **Import bookmarks** accepts browser HTML and Stash JSON. Export a JSON backup before moving computers. Restore into an empty library for the most predictable result.
+- **Import bookmarks** accepts browser HTML, .stash backups and older Stash JSON exports. Export a compressed .stash backup with previews before moving computers. Restore skips duplicate URLs and keeps existing previews. Stash checks the archive before committing changes. Backups are not encrypted. Keep them private.
 
 ### Capture the active tab
 

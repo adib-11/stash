@@ -128,6 +128,7 @@
     clearTimeout(timer);
     timer = setTimeout(() => (message = ""), 4600);
   }
+  let transferProgress = $state<[number, number] | null>(null);
   let refreshTimer: ReturnType<typeof setTimeout>;
   let dirty = false;
   function scheduleRefresh() {
@@ -207,9 +208,13 @@
   onMount(() => {
     checkAI();
     const stop = listen("changed", scheduleRefresh);
+    const stopProgress = listen<[number, number]>("transfer-progress", ({ payload }) => {
+      if (transferProgress) transferProgress = payload;
+    });
     return () => {
       ++serial;
       stop.then((fn) => fn());
+      stopProgress.then((fn) => fn());
       clearTimeout(refreshTimer);
       clearTimeout(aiTimer);
     };
@@ -245,6 +250,7 @@
     working = true;
     error = "";
     try {
+      if (cmd === "transfer") transferProgress = [0, 0];
       const res = await invoke<any>(cmd, args);
       if (cmd === "transfer" && !args.export && res) go("Library");
       if (cmd === "add") {
@@ -268,6 +274,7 @@
       if (dialog.open) error = String(e);
       else say(String(e));
     } finally {
+      transferProgress = null;
       working = false;
     }
   }
@@ -543,12 +550,17 @@
     {/if}
   {/if}
 </main>
-<dialog bind:this={dialog} oncancel={() => (mode = "")}>
+<dialog bind:this={dialog} oncancel={(event) => { if (transferProgress) event.preventDefault(); else mode = ""; }}>
   <div class="line">
     <h2>{mode}</h2>
-    <button title="Close" class="round" onclick={close}><X /></button>
+    <button disabled={!!transferProgress} title="Close" class="round" onclick={close}><X /></button>
   </div>
-  {#if mode === "Save links" || mode === "Edit resource"}
+  {#if transferProgress}
+    <p role="status">
+      {transferProgress[1] ? `${transferProgress[0]} of ${transferProgress[1]} links` : "Preparing transfer…"}
+    </p>
+    <button class="ghost" onclick={() => invoke("cancel_transfer")}>Cancel transfer</button>
+  {:else if mode === "Save links" || mode === "Edit resource"}
     <form
       onsubmit={(e) => {
         e.preventDefault();
@@ -738,7 +750,7 @@
       field to rank links by meaning using the local model.
     </p>
   {:else if mode === "Import bookmarks"}<p>
-      Choose an exported browser bookmarks HTML file or a Stash JSON backup.
+      Choose a browser bookmarks HTML file, a .stash backup or a legacy Stash JSON backup.
       Stash skips duplicate URLs and visits imported websites to fetch previews.
       Your browser bookmarks stay unchanged.
     </p>
