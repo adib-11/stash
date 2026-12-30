@@ -1,6 +1,7 @@
 """Keep the tested Rust executable for installed-engine checks after Tauri repackages."""
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -20,6 +21,9 @@ def test_binary(output):
 
 if __name__ == "__main__":
     binary = test_binary(sys.argv[1])
+    if sys.argv[2:3] == ["--stage"]:
+        shutil.copyfile(binary, sys.argv[3])
+        sys.exit(0)
     # A missing filter would otherwise succeed with zero tests.
     tests = subprocess.check_output([binary, "--ignored", "--list"], text=True)
     if "ai::tests::setup_end_to_end: test" not in tests.splitlines():
