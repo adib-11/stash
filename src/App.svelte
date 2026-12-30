@@ -17,7 +17,7 @@
     Moon,
     Download,
     Upload,
-    Chrome,
+    Puzzle,
     X,
     Sparkles,
     Bookmark,
@@ -395,7 +395,7 @@
         <div class="sheet top"><Bookmark fill="white" /></div>
         <div class="caption"><span>Stash</span><span>Local library</span></div>
       </section>
-      {#each [{ icon: Chrome, title: "Save from your browser", text: "Capture a preview of the tab you’re reading.", action: "Browser extension" }, { icon: Sparkles, title: "Find it by memory", text: "Describe what you remember with local search.", action: "Search tips" }, { icon: FolderOpen, title: "Bring your bookmarks", text: "Import an HTML file or restore a Stash backup.", action: "Import bookmarks" }] as f}
+      {#each [{ icon: Puzzle, title: "Save from your browser", text: "Capture a preview of the tab you’re reading.", action: "Browser extension" }, { icon: Sparkles, title: "Find it by memory", text: "Describe what you remember with local search.", action: "Search tips" }, { icon: FolderOpen, title: "Bring your bookmarks", text: "Import an HTML file or restore a Stash backup.", action: "Import bookmarks" }] as f}
         <button class="feature" onclick={() => show(f.action)}>
           <span class="line">
             <f.icon /><span class="round"><ArrowUpRight /></span>
@@ -664,7 +664,7 @@
       <Sparkles />On-device AI
     </button>
     <button class="option" onclick={() => show("Browser extension")}>
-      <Chrome />Browser extension
+      <Puzzle />Browser extension
     </button>
     <button class="option" onclick={() => show("Search tips")}>
       <Command />Keyboard and search
