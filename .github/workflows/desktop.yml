@@ -96,7 +96,7 @@ jobs:
           python -m venv "$RUNNER_TEMP/venv"
           py=$RUNNER_TEMP/venv/bin/python
           if [ "$RUNNER_OS" = Windows ]; then py=$RUNNER_TEMP/venv/Scripts/python.exe; fi
-          "$py" -m pip install --quiet --only-binary :all: pillow==12.0.0
+          "$py" -m pip install --quiet --only-binary :all: pillow==12.3.0
           if [ "$RUNNER_OS" = Linux ]; then
             xvfb-run -a -s "-screen 0 1440x960x24" dbus-run-session -- "$py" tests/launch.py "$APP" screen.png
             xvfb-run -a -s "-screen 0 1440x960x24" dbus-run-session -- env APPIMAGE_EXTRACT_AND_RUN=1 "$py" tests/launch.py "$(ls "$PWD"/src-tauri/target/release/bundle/appimage/*.AppImage)" screen-appimage.png
