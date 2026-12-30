@@ -803,3 +803,19 @@ dialog li {
     border: 2px solid ButtonText;
   }
 }
+.history {
+  display: flex;
+  gap: 2px;
+}
+.history button {
+  width: 30px;
+  height: 36px;
+  border-radius: 10px;
+}
+.history button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+@media (max-width: 1100px) {
+  header { flex-wrap: wrap; }
+}
