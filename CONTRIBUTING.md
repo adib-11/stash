@@ -32,3 +32,5 @@ Update the version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml
 ### CI scope
 
 Pull requests touching only the web UI run Svelte checks and a production build. Shared Rust changes also run rustfmt and the release-mode test suite on Apple Silicon using the main build's dependency cache. Platform code, dependencies, packaging, workflows and unrecognized paths trigger all four desktop builds. For a platform-specific change in shared code, run Desktop manually on the branch before merging. Main always runs the entire desktop matrix for code changes. Only main assembles release assets.
+
+For Intel Macs, the Apple Silicon job cross-compiles the Rust executable, Swift preview helper and test binary for x86_64. An Intel runner runs the tests, assembles the DMG with its native engine, verifies the installed binaries and launches the app. Publication waits for both the Intel verification and the other three platform jobs. Run `bash tests/pr-checks.sh` after changing CI routing.
