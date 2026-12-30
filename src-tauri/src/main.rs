@@ -10,6 +10,7 @@ mod library;
 mod organize;
 mod platform;
 use platform::{origins, root};
+mod network;
 mod previews;
 use base64::{engine::general_purpose::STANDARD as B, Engine};
 use rusqlite::{params, Connection};
@@ -447,6 +448,7 @@ fn picture_batch(c: &Connection, keys: &[(i64, i64)]) -> R<Vec<(i64, String)>> {
 }
 #[tauri::command]
 fn visit(url: String) -> R<()> {
+    let _permit = network::permit().ok_or("Resume network access before opening a website.")?;
     platform::visit(&clean(&url)?)
 }
 fn model(name: &str, prompt: &str) -> String {
@@ -903,13 +905,18 @@ fn dispatch_fetches(
     active: &mut Vec<String>,
     send: &std::sync::mpsc::SyncSender<FetchReply>,
     load: fn(&Url, bool) -> (PageMetadata, String),
+    dir: &std::path::Path,
 ) -> R<()> {
     while let Some(job) = pending_fetch(c, active, now())? {
+        let Some(permit) = network::permit_at(dir) else {
+            break;
+        };
         let reply = send.clone();
         let host = job.host.clone();
         thread::Builder::new()
             .name("stash-metadata".into())
             .spawn(move || {
+                let _permit = permit;
                 let (page, pic) = std::panic::catch_unwind(|| load(&job.url, job.video))
                     .unwrap_or((Err(Fail::Retry), String::new()));
                 let _ = reply.send((job, page, pic));
@@ -925,7 +932,7 @@ fn network_worker() -> R<()> {
     let mut active = Vec::new();
     let (send, receive) = std::sync::mpsc::sync_channel(MAX_FETCHES);
     loop {
-        if let Err(e) = dispatch_fetches(&c, &mut active, &send, load_page) {
+        if let Err(e) = dispatch_fetches(&c, &mut active, &send, load_page, &root()) {
             eprintln!("Could not dispatch preview: {e}");
         }
         if let Ok((job, page, pic)) = receive.recv_timeout(Duration::from_secs(2)) {
@@ -954,6 +961,7 @@ fn process(c: &mut Connection, id: i64, stage: i32) -> R<()> {
     let mut patch = json!({});
     let mut vector = None;
     if stage == 0 {
+        let _permit = network::permit().ok_or("Offline")?;
         let u = clean(s(&d, "url"))?;
         let (page, pic) = load_page(&u, s(&d, "kind") == "Video");
         return loaded(c, id, &u, page, &pic, now(), None);
@@ -1315,6 +1323,7 @@ fn main() {
             connect,
             retry,
             ai::ai_status,
+            network::network_mode,
             ai::ai_setup
         ])
         .run(tauri::generate_context!())
@@ -1656,7 +1665,8 @@ mod tests {
         }
         let (tx, rx) = std::sync::mpsc::sync_channel(MAX_FETCHES);
         let mut active = Vec::new();
-        dispatch_fetches(&c, &mut active, &tx, mock).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        dispatch_fetches(&c, &mut active, &tx, mock, dir.path()).unwrap();
         assert_eq!(active.len(), MAX_FETCHES);
         assert_eq!(active[0], "slow.example.org");
         for _ in 1..MAX_FETCHES {
