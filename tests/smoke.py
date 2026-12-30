@@ -1,6 +1,7 @@
 """Exercise native messaging, deduplication and persistence in a disposable CI account."""
 import base64
 import json
+import os
 import sqlite3
 import struct
 import subprocess
@@ -8,12 +9,16 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-from models import data_dir
+if sys.platform == "darwin":
+    base = Path.home() / "Library/Application Support"
+elif sys.platform == "win32":
+    base = Path(os.environ["LOCALAPPDATA"])
+else:
+    base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
 
 binary = Path(sys.argv[1]).resolve()
 origin = "chrome-extension://" + (ROOT / "extension-id").read_text().strip() + "/"
-db = data_dir() / "library.sqlite"
+db = base / "local.adib.stash/library.sqlite"
 if db.exists():
     raise RuntimeError("Use a fresh CI account or an isolated home directory")
 icon = base64.b64encode((ROOT / "extension/icon.png").read_bytes()).decode()

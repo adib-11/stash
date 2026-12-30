@@ -9,17 +9,31 @@ A local bookmark library for the links you remember by sight. Paste a list of UR
 
 ![Stash welcome screen on macOS, with save, import and search options](docs/welcome.png)
 
-## Get started
+## Install
 
-The [Desktop workflow](https://github.com/adib-11/stash/actions/workflows/desktop.yml) builds installers from source. Sign in to GitHub, open a successful **main** run and download the artifact for your platform. Unzip it before installation. These are development builds without commercial code signing or notarization. You can also [build locally](CONTRIBUTING.md).
+| Your computer | Download |
+| --- | --- |
+| Mac with Apple Silicon (M1 or newer) | [**Stash-Mac-Apple-Silicon.dmg**](https://github.com/adib-11/stash/releases/latest/download/Stash-Mac-Apple-Silicon.dmg) |
+| Mac with an Intel processor | [**Stash-Mac-Intel.dmg**](https://github.com/adib-11/stash/releases/latest/download/Stash-Mac-Intel.dmg) |
+| Windows 10 or 11 | [**Stash-Windows-Setup.exe**](https://github.com/adib-11/stash/releases/latest/download/Stash-Windows-Setup.exe) |
+| Ubuntu 22.04+, Debian 12+ | [**Stash-Linux.deb**](https://github.com/adib-11/stash/releases/latest/download/Stash-Linux.deb) |
+| Other Linux | [**Stash-Linux.AppImage**](https://github.com/adib-11/stash/releases/latest/download/Stash-Linux.AppImage) |
 
-| Desktop | Package | Automatic screenshot fallback |
-| --- | --- | --- |
-| macOS | DMG | Bundled WebKit helper |
-| Windows | NSIS setup EXE | Installed Edge or Chrome |
-| Linux | Debian package | Chrome or Chromium on PATH |
+Macs need macOS 13.3 or newer. All downloads and checksums are on the [releases page](https://github.com/adib-11/stash/releases/latest).
 
-Use a build that matches your CPU architecture. The Linux package targets Ubuntu 24.04 and compatible systems with WebKitGTK 4.1. Windows needs WebView2. Mobile platforms are outside this project.
+### Open it the first time
+
+Stash is free and has no paid Apple or Microsoft signing certificate, so your computer asks you to confirm once.
+
+- **Mac:** open the DMG and drag Stash to Applications. Open Stash and dismiss the warning. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+- **Windows:** run the setup file. If SmartScreen appears, click **More info → Run anyway**.
+- **Linux:** open the `.deb` with your software installer. For the AppImage, allow it to run as a program in its file properties, then open it.
+
+### Turn on AI
+
+Click **Set up** on the AI card in Stash. It downloads 1.14 GB once, then writes summaries, picks topics and lets you search by meaning. An interrupted download continues where it stopped. There is no account, API key or fee, and everything runs on your computer. Links you saved earlier are processed too.
+
+AI needs a processor with AVX2 on Windows, Linux and Intel Macs (most computers since 2013) and works best with English text. Saving, previews and keyword search work without it.
 
 ## Save and find links
 
@@ -30,15 +44,11 @@ Use a build that matches your CPU architecture. The Linux package targets Ubuntu
 
 ### Capture the active tab
 
-1. Keep the [extension](extension) folder on disk. Open `chrome://extensions`, enable Developer mode, choose **Load unpacked** and select that folder. Search on macOS also supports loading the folder from its Extensions settings.
-2. Install Stash in its permanent location. In **Settings → Browser extension**, click **Connect browsers**. Repeat after moving the app. This registers the current user's Chrome native messaging host. On Windows it also creates the corresponding HKCU registry entry.
-3. Click **Save to Stash** on a page. The extension sends its URL, title, excerpt and a screenshot of the visible viewport to the local app. Check the screenshot area for sensitive information first. Capturing an existing URL updates its image.
+1. In Stash, open **Settings → Browser extension** and click **Connect Chrome**. A window opens with the **Stash Extension** folder.
+2. In Chrome, open `chrome://extensions` and turn on **Developer mode**.
+3. Drag the folder onto that page, or choose **Load unpacked** and select it.
 
-### Optional on-device AI
-
-Keyword search and previews work without models. For English embeddings and summaries, install [llama.cpp](https://github.com/ggml-org/llama.cpp) with the `llama-embedding` and `llama-completion` executables. Put them on PATH, in the library's `bin` subdirectory or set `STASH_LLAMA_DIR` to their absolute directory. Run `python3 models.py` (Windows `py models.py`) with Python 3.10+ and restart Stash.
-
-The installer downloads about 1.15 GB and checks SHA-256 before installing [BGE small English](https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf) and [Qwen3 1.7B](https://huggingface.co/unsloth/Qwen3-1.7B-GGUF). Their respective licenses apply. No model weights, paid API or subscription are required to use the library.
+Click **Save to Stash** on any page to save its URL, title, excerpt and a screenshot of the visible area. Check that area for sensitive information first. Capturing an existing URL updates its image. If you move the app, click **Connect Chrome** again. Search on macOS can load the same folder from its Extensions settings.
 
 ## Privacy and storage
 
@@ -54,6 +64,6 @@ Saving or importing links contacts their source sites and image hosts. X and You
 
 ## Inside Stash
 
-The Svelte interface calls a Rust core through Tauri. SQLite FTS5 indexes saved metadata. Background workers enrich links and cache thumbnails without blocking the save dialog. The optional model processes run locally.
+The Svelte interface calls a Rust core through Tauri. SQLite FTS5 indexes saved metadata. Background workers enrich links and cache thumbnails without blocking the save dialog. Installers include [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). AI setup downloads [BGE small English](https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf) and [Qwen3 1.7B](https://huggingface.co/unsloth/Qwen3-1.7B-GGUF) from Hugging Face and checks their SHA-256 before use. Their respective licenses apply.
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)

@@ -1,11 +1,7 @@
 {
   "bundle": {
-    "targets": [
-      "app",
-      "dmg"
-    ],
-    "externalBin": [
-      "stash-preview"
-    ]
+    "targets": ["app", "dmg"],
+    "externalBin": ["stash-preview"],
+    "macOS": { "minimumSystemVersion": "13.3", "signingIdentity": "-" }
   }
 }

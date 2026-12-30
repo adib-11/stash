@@ -103,6 +103,29 @@
     return a;
   });
   let groupsView = $derived(tab === "Collections" && !filter && !query.trim());
+  type AI = {
+    ready: boolean;
+    running: boolean;
+    done: number;
+    total: number;
+    error: string;
+  };
+  let ai = $state<AI | null>(null),
+    aiHidden = $state(localStorage.aiHidden === "1"),
+    aiTimer: any;
+  const gb = (n: number) => (n / 1e9).toFixed(2);
+  async function checkAI() {
+    clearTimeout(aiTimer);
+    const was = ai?.running;
+    ai = await invoke<AI>("ai_status");
+    if (ai.running) aiTimer = setTimeout(checkAI, 1000);
+    else if (was && ai.ready)
+      say("On-device AI is ready. Summaries will appear as links are processed.");
+  }
+  async function setupAI() {
+    await invoke("ai_setup");
+    await checkAI();
+  }
   function say(m: string) {
     message = m;
     clearTimeout(timer);
@@ -156,9 +179,11 @@
   });
   onMount(() => {
     refresh();
+    checkAI();
     let stop = listen("changed", refresh);
     return () => {
       stop.then((fn) => fn());
+      clearTimeout(aiTimer);
     };
   });
   function go(t: string, g = "") {
@@ -208,7 +233,7 @@
       }
       if (cmd === "retry_preview") say("Refreshing preview…");
       if (cmd === "transfer" || cmd === "connect") say(res);
-      if (cmd !== "visit") {
+      if (cmd !== "visit" && cmd !== "connect") {
         close();
         await refresh();
       }
@@ -265,7 +290,10 @@
       class={semantic ? "on" : ""}
       aria-pressed={semantic}
       title={semantic ? "Return to keyword search" : "Search by meaning"}
-      onclick={() => (semantic = !semantic)}
+      onclick={() =>
+        ai && !ai.ready && !semantic
+          ? show("On-device AI")
+          : (semantic = !semantic)}
     >
       <Sparkles />
     </button>
@@ -285,7 +313,44 @@
     <Menu />
   </button>
 </header>
+{#snippet progress(a: AI)}
+  <progress aria-label="AI download" max={a.total} value={a.done}></progress>
+  <small>
+    {a.done >= a.total
+      ? "Checking the models…"
+      : `${gb(a.done)} of ${gb(a.total)} GB`}
+  </small>
+{/snippet}
 <main>
+  {#if ai && !ai.ready && (ai.running || !aiHidden)}
+    <section class="setup" aria-label="On-device AI setup">
+      <Sparkles />
+      <div>
+        <strong>
+          {ai.running ? "Setting up on-device AI" : "Turn on AI summaries"}
+        </strong>
+        {#if ai.running}{@render progress(ai)}{:else}<span>
+            {ai.error ||
+              "Automatic summaries, topics and search by meaning. Free, and everything runs on this computer."}
+          </span>{/if}
+      </div>
+      {#if !ai.running}
+        <button class="primary" onclick={setupAI}>
+          {ai.done ? "Resume" : `Set up · ${gb(ai.total)} GB`}
+        </button>
+        <button
+          class="round"
+          title="Hide. You can set up AI later in Settings."
+          onclick={() => {
+            aiHidden = true;
+            localStorage.aiHidden = "1";
+          }}
+        >
+          <X />
+        </button>
+      {/if}
+    </section>
+  {/if}
   {#if !loading && !all.length && tab === "Library" && !query}
     <div class="welcome">
       <section class="intro">
@@ -573,21 +638,54 @@
     <button class="option" onclick={() => act("transfer", { export: true })}>
       <Upload />Export backup with previews
     </button>
+    <button class="option" onclick={() => show("On-device AI")}>
+      <Sparkles />On-device AI
+    </button>
     <button class="option" onclick={() => show("Browser extension")}>
       <Chrome />Browser extension
     </button>
     <button class="option" onclick={() => show("Search tips")}>
       <Command />Keyboard and search
     </button>
-  {:else if mode === "Browser extension"}<p>
-      Load the extension folder in Chrome’s developer mode, then connect here. On macOS, Search also supports unpacked extensions.
+  {:else if mode === "On-device AI"}
+    <p>
+      Writes short summaries, picks topics and finds links by meaning. It is
+      free, needs no account and runs on this computer. Works best with English
+      text.
     </p>
+    {#if ai?.ready}<p><Check /> Ready</p>
+    {:else if ai?.running}{@render progress(ai)}
+      <p>You can close this and keep using Stash while it downloads.</p>
+    {:else if ai}
+      <p>
+        Downloads {gb(ai.total)} GB once. If the connection drops, setup continues
+        from where it stopped.
+      </p>
+      {#if ai.error}<p role="alert">{ai.error}</p>{/if}
+      <button class="primary" onclick={setupAI}>
+        <Download />{ai.done ? "Resume setup" : "Set up AI"}
+      </button>
+    {/if}
+  {:else if mode === "Browser extension"}
+    <ol>
+      <li>
+        Click <b>Connect Chrome</b>. Stash opens a window with the
+        <b>Stash Extension</b> folder.
+      </li>
+      <li>
+        In Chrome, open <code>chrome://extensions</code> and turn on
+        <b>Developer mode</b>.
+      </li>
+      <li>
+        Drag the folder onto that page, or choose <b>Load unpacked</b> and select it.
+      </li>
+    </ol>
     <p>
       Click the extension on a website to save its URL and a screenshot of the
       visible tab locally. This may include private information.
     </p>
     <button class="primary" onclick={() => act("connect")}>
-      Connect browsers
+      Connect Chrome
     </button>
   {:else if mode === "Search tips"}<p>
       {modKey}N saves one or more links. {modKey}K focuses search.

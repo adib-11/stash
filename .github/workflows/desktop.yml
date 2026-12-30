@@ -2,6 +2,7 @@ name: Desktop
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -18,15 +19,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
-            bundles: deb
-            binary: stash
+          - os: ubuntu-22.04
+            bundles: deb,appimage
+            config: engine
           - os: windows-latest
             bundles: nsis
-            binary: stash.exe
+            config: engine
           - os: macos-latest
             bundles: dmg
-            binary: stash
+            config: engine.macos
+          - os: macos-15-intel
+            bundles: dmg
+            config: engine.macos
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -37,7 +41,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf xdg-utils
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf xdg-utils xvfb
       - run: rustup update stable --no-self-update
       - run: rustup default stable
       - uses: actions/cache@v4
@@ -52,13 +56,89 @@ jobs:
       - run: npm run build
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release
-      - run: npm run tauri build -- --bundles ${{ matrix.bundles }}
-      - run: python tests/smoke.py src-tauri/target/release/${{ matrix.binary }}
+      - uses: actions/cache@v4
+        id: engine
+        with:
+          path: src-tauri/engine
+          key: engine-${{ matrix.os }}-${{ hashFiles('.github/engine.sh') }}
+      - if: steps.engine.outputs.cache-hit != 'true'
+        shell: bash
+        run: .github/engine.sh
+      - run: npm run tauri build -- --bundles ${{ matrix.bundles }} --config src-tauri/tauri.${{ matrix.config }}.conf.json
+      # Test what people download, not the build tree.
+      - name: Install the package
+        shell: bash
+        run: |
+          cd src-tauri/target/release/bundle
+          case "$RUNNER_OS" in
+            Linux)
+              sudo apt-get install -y ./deb/*.deb
+              dir=/usr/bin; app=$dir/stash ;;
+            Windows)
+              powershell -Command "Start-Process -Wait (Get-Item nsis/*-setup.exe) /S"
+              dir=$(cygpath -m "$LOCALAPPDATA/Stash"); app=$dir/stash.exe ;;
+            macOS)
+              hdiutil attach -nobrowse -mountpoint /tmp/stash-dmg dmg/*.dmg
+              cp -R /tmp/stash-dmg/Stash.app /Applications/
+              hdiutil detach /tmp/stash-dmg
+              codesign --verify --deep --strict /Applications/Stash.app
+              dir=/Applications/Stash.app/Contents/MacOS; app=$dir/stash ;;
+          esac
+          ls -l "$dir"/stash*
+          echo "APP=$app" >> "$GITHUB_ENV"
+          echo "STASH_LLAMA_DIR=$dir" >> "$GITHUB_ENV"
+      - run: python tests/smoke.py "$APP"
+        shell: bash
+      - name: Launch the app
+        shell: bash
+        run: |
+          python -m pip install --quiet --break-system-packages pillow || python -m pip install --quiet pillow
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a -s "-screen 0 1440x960x24" python tests/launch.py "$APP" screen.png
+            xvfb-run -a -s "-screen 0 1440x960x24" env APPIMAGE_EXTRACT_AND_RUN=1 python tests/launch.py "$(ls "$PWD"/src-tauri/target/release/bundle/appimage/*.AppImage)" screen-appimage.png
+          else
+            python tests/launch.py "$APP" screen.png
+          fi
+      - name: Set up AI and summarize a link with the installed engine
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release setup_end_to_end -- --ignored --nocapture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshot-${{ matrix.os }}
+          path: screen*.png
       - uses: actions/upload-artifact@v4
         with:
           name: Stash-${{ runner.os }}-${{ runner.arch }}
           if-no-files-found: error
           path: |
             src-tauri/target/release/bundle/**/*.deb
+            src-tauri/target/release/bundle/**/*.AppImage
             src-tauri/target/release/bundle/**/*.dmg
             src-tauri/target/release/bundle/**/*-setup.exe
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: desktop
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Stash-*
+          path: in
+      - run: |
+          test "v$(jq -r .version src-tauri/tauri.conf.json)" = "$TAG"
+          shopt -s globstar
+          mkdir out
+          # Names without versions keep the README download links permanent.
+          mv in/Stash-macOS-ARM64/**/*.dmg out/Stash-Mac-Apple-Silicon.dmg
+          mv in/Stash-macOS-X64/**/*.dmg out/Stash-Mac-Intel.dmg
+          mv in/Stash-Windows-X64/**/*-setup.exe out/Stash-Windows-Setup.exe
+          mv in/Stash-Linux-X64/**/*.deb out/Stash-Linux.deb
+          mv in/Stash-Linux-X64/**/*.AppImage out/Stash-Linux.AppImage
+          cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
+          gh release create "$TAG" out/* --verify-tag --title "Stash ${TAG#v}" --notes-file docs/release-notes.md
