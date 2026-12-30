@@ -880,7 +880,7 @@
     </p>
   {:else if mode === "Import bookmarks"}<p>
       Choose a browser bookmarks HTML file, a .stash backup or a legacy Stash JSON backup.
-      Stash skips duplicate URLs and visits imported websites to fetch previews.
+      Browser folders become collection paths such as Work / Reading. Existing URLs keep their collection. Stash visits new websites to fetch previews.
       Your browser bookmarks stay unchanged.
     </p>
     <button
