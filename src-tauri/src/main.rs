@@ -465,6 +465,9 @@ fn model(name: &str, prompt: &str) -> String {
         .args(["-c", if embedding { "512" } else { "2048" }, "-t", "3"]);
     if embedding {
         cmd.args([
+            "--no-escape",
+            "--embd-separator",
+            "\n",
             "--embd-output-format",
             "array",
             "--pooling",
@@ -478,6 +481,7 @@ fn model(name: &str, prompt: &str) -> String {
     cmd.args(["-p", prompt])
         .output()
         .ok()
+        .filter(|o| !embedding || o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
         .unwrap_or_default()
 }
@@ -487,6 +491,45 @@ fn embed(t: &str) -> Vec<f32> {
         .and_then(|mut a| a.pop())
         .unwrap_or_default()
 }
+// No transaction or query-cache lock is held across inference.
+fn batch_embeddings(c: &mut Connection, run: impl Fn(&str) -> String) -> R<()> {
+    let jobs = {
+        let mut st = c.prepare_cached("SELECT id,data FROM links INDEXED BY pending_embedding WHERE stage>=2 AND vec='' ORDER BY id DESC LIMIT 8").map_err(err)?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(err)?
+    };
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let prompts = jobs
+        .iter()
+        .map(|(_, data)| {
+            let d: V = serde_json::from_str(data).map_err(err)?;
+            Ok(short(&body(&d), 380).replace('\0', " "))
+        })
+        .collect::<R<Vec<_>>>()?;
+    let result = serde_json::from_str::<Vec<Vec<f32>>>(&run(&prompts.join("\n")))
+        .ok()
+        .filter(|v| {
+            v.len() == jobs.len()
+                && v.iter()
+                    .all(|row| row.len() == 384 && row.iter().all(|x| x.is_finite()))
+        });
+    let vectors = match result {
+        Some(v) => v,
+        // Retry only the first item. Return to the scheduler before taking more work.
+        None if jobs.len() > 1 => return process(c, jobs[0].0, 2),
+        None => vec![vec![]],
+    };
+    let tx = c.transaction().map_err(err)?;
+    for ((id, data), v) in jobs.into_iter().zip(vectors) {
+        tx.execute("UPDATE links SET vec=?1,stage=CASE WHEN stage=2 THEN 3 ELSE stage END WHERE id=?2 AND data=?3 AND stage>=2 AND vec=''",params![library::pack(&v),id,data]).map_err(err)?;
+    }
+    tx.commit().map_err(err)
+}
+
 fn keyword(q: &str) -> String {
     q.split(|ch: char| !ch.is_alphanumeric())
         .filter(|x| !x.is_empty())
@@ -1068,7 +1111,16 @@ fn worker(app: tauri::AppHandle) -> R<()> {
             let _ = app.emit("changed", ());
         }
         if let Some((id, stage)) = next_job(&c, ai::ready("bge"), ai::ready("qwen"), now(), false) {
-            if process(&mut c, id, stage).is_ok() {
+            if stage >= 2 && library::querying() {
+                thread::sleep(Duration::from_millis(80));
+                continue;
+            }
+            let result = if stage == 2 {
+                batch_embeddings(&mut c, |p| model("bge", p))
+            } else {
+                process(&mut c, id, stage)
+            };
+            if result.is_ok() {
                 dirty = true;
             }
             if dirty && last.elapsed() >= Duration::from_millis(550) {
@@ -1336,6 +1388,28 @@ mod tests {
         }
         c
     }
+    #[test]
+    fn bounded_embeddings_preserve_order_and_completed_stages() {
+        let mut c=library(&(1..=9).map(|i|json!({"url":format!("https://example.org/{i}"),"title":format!("item {i}\nline")})).collect::<Vec<_>>());
+        c.execute_batch("UPDATE links SET stage=2; UPDATE links SET stage=4 WHERE id=8")
+            .unwrap();
+        batch_embeddings(&mut c, |prompt| {
+            assert_eq!(prompt.lines().count(), 8);
+            assert!(prompt.starts_with("item 9 line"));
+            json!((1..=8).map(|i| vec![i; 384]).collect::<Vec<_>>()).to_string()
+        })
+        .unwrap();
+        assert_eq!(field::<i32>(&c, 9, "stage"), 3);
+        assert_eq!(field::<i32>(&c, 8, "stage"), 4);
+        assert_eq!(
+            field::<rusqlite::types::Value>(&c, 8, "vec"),
+            library::pack(&[2.; 384])
+        );
+        assert_eq!(next(&c, true, false, 0), Some((1, 2)));
+        batch_embeddings(&mut c, |_| "[[1]]".into()).unwrap();
+        assert_eq!(field::<String>(&c, 1, "vec"), "[]");
+    }
+
     fn field<T: rusqlite::types::FromSql>(c: &Connection, id: i64, k: &str) -> T {
         c.query_row(&format!("SELECT {k} FROM links WHERE id=?"), [id], |r| {
             r.get(0)
@@ -1767,7 +1841,31 @@ mod tests {
         if ai::ready("bge") {
             let v = embed("local search");
             assert_eq!(v.len(), 384);
-            assert!(v.iter().any(|x| *x > 0.01))
+            assert!(v.iter().any(|x| *x > 0.01));
+            let prompts = [
+                "local search",
+                "blue sky",
+                "plants",
+                "solar",
+                "orchids",
+                "sea",
+                "garden",
+                "computer",
+            ];
+            let start = std::time::Instant::now();
+            let batch: Vec<Vec<f32>> =
+                serde_json::from_str(&model("bge", &prompts.join("\n"))).unwrap();
+            assert_eq!(batch.len(), prompts.len());
+            let elapsed = start.elapsed();
+            let start = std::time::Instant::now();
+            for (row, p) in batch.iter().zip(prompts) {
+                assert_eq!(row.len(), 384);
+                assert!(row.iter().zip(embed(p)).map(|(x, y)| x * y).sum::<f32>() > 0.99);
+            }
+            println!(
+                "Eight embeddings in batch {elapsed:?}, separately {:?}",
+                start.elapsed()
+            );
         }
     }
     #[test]
