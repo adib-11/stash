@@ -32,7 +32,7 @@ fn db() -> R<Connection> {
 }
 fn init(mut c: Connection) -> R<Connection> {
     c.busy_timeout(Duration::from_secs(5)).map_err(err)?;
-    if schema_version(&c)? == 2 {
+    if schema_version(&c)? == 3 && library::vectors_current(&c, ai::embedding_model())? {
         return Ok(c);
     }
     let tx = c
@@ -66,6 +66,7 @@ fn init(mut c: Connection) -> R<Connection> {
     if schema_version(&tx)? == 1 {
         tx.execute_batch(library::MIGRATE).map_err(err)?;
     }
+    library::migrate_vectors(&tx, ai::embedding_model())?;
     tx.commit().map_err(err)?;
     Ok(c)
 }
@@ -74,7 +75,7 @@ fn schema_version(c: &Connection) -> R<i64> {
         .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
         .map_err(err)?
     {
-        version @ 0..=2 => Ok(version),
+        version @ 0..=3 => Ok(version),
         _ => Err("This library requires a newer version of Stash".into()),
     }
 }
@@ -393,6 +394,7 @@ fn edit(id: i64, input: V) -> R<()> {
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(err)?;
     let mut d = read(&tx, id)?;
+    let before = short(&body(&d), 380);
     for k in [
         "favorite",
         "collection",
@@ -409,7 +411,7 @@ fn edit(id: i64, input: V) -> R<()> {
     }
     tx.execute(
         "UPDATE links SET data=?1,vec=CASE WHEN ?3 THEN vec ELSE '' END WHERE id=?2",
-        params![d.to_string(), id, input.get("notes").is_none()],
+        params![d.to_string(), id, before == short(&body(&d), 380)],
     )
     .map_err(err)?;
     tx.commit().map_err(err)
@@ -908,7 +910,7 @@ fn process(c: &mut Connection, id: i64, stage: i32) -> R<()> {
         .query_row("SELECT stage FROM links WHERE id=?", [id], |r| r.get(0))
         .map_err(err)?;
     let mut patch = json!({});
-    let mut vec = String::new();
+    let mut vector = None;
     if stage == 0 {
         let u = clean(s(&d, "url"))?;
         let (page, pic) = load_page(&u, s(&d, "kind") == "Video");
@@ -916,16 +918,11 @@ fn process(c: &mut Connection, id: i64, stage: i32) -> R<()> {
     } else if stage == 1 {
         patch["category"] = json!(topic(&d));
     } else if stage == 2 {
-        let a = embed(&body(&d));
-        vec = if a.is_empty() {
-            "[]".into()
-        } else {
-            json!(a).to_string()
-        };
+        vector = Some(library::pack(&embed(&body(&d))));
     } else if s(&d, "summary").is_empty() {
         patch = summarize(&d, |p| model("qwen", p));
     }
-    finish(c, id, was, stage, &d, patch, &vec)
+    finish(c, id, was, stage, &d, patch, vector)
 }
 /// Stores the result of loading a page, or schedules another attempt.
 fn loaded(
@@ -977,7 +974,15 @@ fn loaded(
     tx.commit().map_err(err)
 }
 /// Stores a stage's result. `d` and `was` are the link as it was when the work started.
-fn finish(c: &mut Connection, id: i64, was: i32, stage: i32, d: &V, patch: V, vec: &str) -> R<()> {
+fn finish(
+    c: &mut Connection,
+    id: i64,
+    was: i32,
+    stage: i32,
+    d: &V,
+    patch: V,
+    vector: Option<rusqlite::types::Value>,
+) -> R<()> {
     let tx = c
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(err)?;
@@ -993,7 +998,12 @@ fn finish(c: &mut Connection, id: i64, was: i32, stage: i32, d: &V, patch: V, ve
             now[k] = v.clone()
         }
     }
-    tx.execute("UPDATE links SET data=?1,stage=CASE WHEN stage=?2 AND stage<4 THEN ?3 ELSE stage END,vec=CASE WHEN ?4='' THEN vec ELSE ?4 END WHERE id=?5",params![now.to_string(),was,stage+1,vec,id]).map_err(err)?;
+    let vector = if short(&body(d), 380) != short(&body(&now), 380) {
+        Some(rusqlite::types::Value::Text(String::new()))
+    } else {
+        vector
+    };
+    tx.execute("UPDATE links SET data=?1,stage=CASE WHEN stage=?2 AND stage<4 THEN ?3 ELSE stage END,vec=coalesce(?4,vec) WHERE id=?5",params![now.to_string(),was,stage+1,vector,id]).map_err(err)?;
     tx.commit().map_err(err)
 }
 /// The next link to work on. Waiting links never hold up the others.
@@ -1411,12 +1421,25 @@ mod tests {
         let before = read(&c, 1).unwrap();
         c.execute("UPDATE links SET stage=3,data=json_set(data,'$.category','Cooking','$.summary','Mine','$.favorite',json('true'))",[]).unwrap();
         let patch = json!({"category":"AI","summary":"Model"});
-        finish(&mut c, 1, 3, 3, &before, patch, "").unwrap();
+        finish(&mut c, 1, 3, 3, &before, patch, None).unwrap();
         let d = read(&c, 1).unwrap();
         assert_eq!((s(&d, "category"), s(&d, "summary")), ("Cooking", "Mine"));
         assert_eq!(d["favorite"], true);
         assert_eq!(field::<i64>(&c, 1, "stage"), 4);
     }
+    #[test]
+    fn new_tags_invalidate_embeddings() {
+        let mut c = library(&[json!({"url":"a.com","title":"Draft"})]);
+        c.execute(
+            "UPDATE links SET stage=3,vec=?",
+            [library::pack(&[1.; 384])],
+        )
+        .unwrap();
+        let before = read(&c, 1).unwrap();
+        finish(&mut c, 1, 3, 3, &before, json!({"tags":"rust"}), None).unwrap();
+        assert_eq!(next(&c, true, true, 0), Some((1, 2)));
+    }
+
     #[test]
     fn stale_results_are_dropped() {
         let mut c = library(&[json!({"url":"a.com","title":"T"})]);
@@ -1424,7 +1447,7 @@ mod tests {
         let before = read(&c, 1).unwrap();
         // The browser render finds text while the model is still working.
         fill(&c, 1, "", "Real text").unwrap();
-        finish(&mut c, 1, 3, 3, &before, json!({"summary":"Old"}), "").unwrap();
+        finish(&mut c, 1, 3, 3, &before, json!({"summary":"Old"}), None).unwrap();
         assert_eq!(field::<i64>(&c, 1, "stage"), 1);
         assert_eq!(s(&read(&c, 1).unwrap(), "summary"), "");
     }
@@ -1650,6 +1673,13 @@ mod tests {
         c.execute(
             "INSERT INTO links(url,data,thumb,vec,stage) VALUES('d','{\"title\":\"T\",\"description\":\"D\",\"summary\":\"S\",\"previewAttempt\":1}',?,'[1]',4)",
             [format!("data:image/jpeg;base64,{}", B.encode(white))],
+        )
+        .unwrap();
+        // Use the actual BGE dimension so this fixture tests repair, not
+        // requeueing malformed legacy embeddings.
+        c.execute(
+            "UPDATE links SET vec=?",
+            [json!(vec![0.25; 384]).to_string()],
         )
         .unwrap();
         let c = init(c).unwrap();

@@ -15,13 +15,18 @@ struct Model {
     size: u64,
     sha256: &'static str,
 }
+pub(super) const LEGACY_BGE: &str =
+    "ec38e8da142596baa913124ae50550de284b6916bf59577ef2f0cb9660c2f514";
+pub(super) fn embedding_model() -> &'static str {
+    MODELS[0].sha256
+}
 // Smallest first, so search by meaning works while the summary model downloads.
 const MODELS: [Model; 2] = [
     Model {
         name: "bge",
         url: "https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf/resolve/d32f8c040ea3b516330eeb75b72bcc2d3a780ab7/bge-small-en-v1.5-q8_0.gguf",
         size: 36806944,
-        sha256: "ec38e8da142596baa913124ae50550de284b6916bf59577ef2f0cb9660c2f514",
+        sha256: LEGACY_BGE,
     },
     Model {
         name: "qwen",
