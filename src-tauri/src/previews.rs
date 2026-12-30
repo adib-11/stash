@@ -9,20 +9,23 @@ pub fn status(u: &Url) -> Option<String> {
         return None;
     }
     let mut path = u.path_segments()?;
-    path.find(|p| matches!(*p, "status" | "statuses"))?;
+    path.find(|p| matches!(*p, "status" | "statuses" | "article"))?;
     let id = path.next()?;
     (!id.is_empty() && id.len() <= 22 && id.bytes().all(|b| b.is_ascii_digit()))
         .then(|| id.to_owned())
 }
 
-pub fn post(id: &str) -> Option<(String, String, String)> {
+pub fn post(id: &str) -> Result<(String, String, String), Fail> {
     let api = Url::parse(&format!(
         "https://publish.twitter.com/oembed?url=https://twitter.com/i/status/{id}"
     ))
-    .ok()?;
-    let v: V = serde_json::from_slice(&fetch(api, 100000).ok()?).ok()?;
+    .map_err(|_| Fail::Final)?;
+    let v: V = serde_json::from_slice(&fetch(api, 100000)?).map_err(|_| Fail::Retry)?;
     let html = Html::parse_fragment(s(&v, "html"));
-    let p = html.select(&Selector::parse("blockquote p").ok()?).next()?;
+    let p = html
+        .select(&Selector::parse("blockquote p").unwrap())
+        .next()
+        .ok_or(Fail::Final)?;
     let body = short(
         &p.text()
             .filter(|x| !x.starts_with("pic.twitter.com/"))
@@ -30,12 +33,16 @@ pub fn post(id: &str) -> Option<(String, String, String)> {
             .join(" "),
         600,
     );
+    // Articles and media-only posts contain nothing but a shortened link.
+    let bare = body.starts_with("https://t.co/") && !body.contains(char::is_whitespace);
+    let body = if bare { String::new() } else { body };
     let name = short(s(&v, "author_name"), 100);
     let handle = s(&v, "author_url")
         .trim_end_matches('/')
         .rsplit('/')
-        .next()?;
-    Some((format!("{name} (@{handle})"), body, String::new()))
+        .next()
+        .unwrap_or_default();
+    Ok((format!("{name} (@{handle})"), body, String::new()))
 }
 
 #[cfg(not(target_os = "macos"))]
