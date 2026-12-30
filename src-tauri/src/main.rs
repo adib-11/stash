@@ -422,13 +422,28 @@ fn remove(id: i64) -> R<()> {
     Ok(())
 }
 #[tauri::command]
-fn thumb(id: i64) -> R<String> {
-    with_reader(|c| {
-        c.prepare_cached("SELECT thumb FROM links WHERE id=?")
-            .map_err(err)?
-            .query_row([id], |r| r.get(0))
-            .map_err(err)
-    })
+async fn thumbnails(keys: Vec<(i64, i64)>) -> R<Vec<(i64, String)>> {
+    tauri::async_runtime::spawn_blocking(move || with_reader(|c| picture_batch(c, &keys)))
+        .await
+        .map_err(err)?
+}
+
+fn picture_batch(c: &Connection, keys: &[(i64, i64)]) -> R<Vec<(i64, String)>> {
+    if keys.len() > 12 {
+        return Err("Too many thumbnails requested".into());
+    }
+    let mut st = c
+        .prepare_cached(
+            "SELECT requested.key,links.thumb FROM json_each(?1) AS requested
+            JOIN cards ON cards.id=json_extract(requested.value,'$[0]')
+            JOIN links ON links.id=cards.id
+         WHERE cards.picture_revision=json_extract(requested.value,'$[1]') AND links.thumb<>''",
+        )
+        .map_err(err)?;
+    let rows = st
+        .query_map([json!(keys).to_string()], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
 }
 #[tauri::command]
 fn visit(url: String) -> R<()> {
@@ -1052,7 +1067,7 @@ fn main() {
             add,
             edit,
             remove,
-            thumb,
+            thumbnails,
             visit,
             transfer,
             connect,
@@ -1306,6 +1321,25 @@ mod tests {
         assert_eq!((s(&d, "title"), s(&d, "notes")), ("Inbox", "N"));
         assert_eq!(next(&c, true, true, 0), Some((1, 1)));
     }
+    #[test]
+    fn picture_batches_reject_stale_revisions() {
+        let c = init(Connection::open_in_memory().unwrap()).unwrap();
+        c.execute_batch(
+            "INSERT INTO links(data,thumb) VALUES('{}','abc'),('{}','def'),('{}','');
+            UPDATE links SET thumb='xyz' WHERE id=1",
+        )
+        .unwrap();
+        assert_eq!(
+            picture_batch(&c, &[(1, 1), (2, 1), (3, 1), (4, 1)]).unwrap(),
+            vec![(1, "def".to_string())]
+        );
+        assert_eq!(
+            picture_batch(&c, &[(1, 2)]).unwrap(),
+            vec![(0, "xyz".to_string())]
+        );
+        assert!(picture_batch(&c, &[(1, 2); 13]).is_err());
+    }
+
     #[test]
     fn queue_plan_and_priority() {
         let c = init(Connection::open_in_memory().unwrap()).unwrap();

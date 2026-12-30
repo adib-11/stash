@@ -276,7 +276,7 @@ fn card(c: &Connection, id: i64, ai: bool) -> R<Option<V>> {
     d["stage"] = json!(stage);
     d["id"] = json!(id);
     d["revision"] = json!(revision * 2 + i64::from(ai));
-    d["pictureRevision"] = json!(picture);
+    d["pictureRevision"] = json!(if pic { picture } else { 0 });
     Ok(Some(d))
 }
 
