@@ -130,7 +130,7 @@ jobs:
           python tests/find_binary.py cargo-output.txt >> "$GITHUB_ENV"
           if [[ -n "${engine_pid:-}" ]]; then wait "$engine_pid"; fi
       - shell: bash
-        run: npx tauri build --bundles ${{ matrix.bundles }} --config src-tauri/tauri.${{ matrix.config }}.conf.json --config '{"build":{"beforeBuildCommand":""}}'
+        run: npm run tauri -- build --bundles ${{ matrix.bundles }} --config src-tauri/tauri.${{ matrix.config }}.conf.json --config '{"build":{"beforeBuildCommand":""}}'
       - uses: ./.github/actions/verify
 
   intel-build:
@@ -163,7 +163,7 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --target "$TARGET" --locked --release --features "$FEATURES" --no-run --message-format=json-render-diagnostics | tee cargo-output.txt
           mkdir intel
           python tests/find_binary.py cargo-output.txt --stage intel/suite
-          npx tauri build --no-bundle --target "$TARGET" --config '{"build":{"beforeBuildCommand":""}}'
+          npm run tauri -- build --no-bundle --target "$TARGET" --config '{"build":{"beforeBuildCommand":""}}'
           cp "src-tauri/target/$TARGET/release/stash" "src-tauri/stash-preview-$TARGET" intel/
           for binary in intel/*; do lipo -verify_arch x86_64 "$binary"; done
       - uses: actions/upload-artifact@v7
@@ -212,7 +212,7 @@ jobs:
           echo "TEST_BINARY=$PWD/intel/suite" >> "$GITHUB_ENV"
           wait "$npm_pid"
           if [[ -n "${engine_pid:-}" ]]; then wait "$engine_pid"; fi
-      - run: npx tauri bundle --bundles dmg --config src-tauri/tauri.engine.macos.conf.json
+      - run: npm run tauri -- bundle --bundles dmg --config src-tauri/tauri.engine.macos.conf.json
       - uses: ./.github/actions/verify
 
   release:
