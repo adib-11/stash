@@ -780,32 +780,139 @@ fn summarize(d: &V, ask: impl Fn(&str) -> String) -> V {
     }
     patch
 }
+// One coordinator owns the SQLite connection. Network tasks never hold a
+// transaction, and a crash leaves their links at stage zero for the next run.
+const MAX_FETCHES: usize = 4;
+
+struct FetchJob {
+    id: i64,
+    revision: i64,
+    host: String,
+    url: Url,
+    video: bool,
+}
+
+type PageMetadata = Result<(String, String, String), Fail>;
+
+fn pending_fetch(c: &Connection, active: &[String], at: i64) -> R<Option<FetchJob>> {
+    if active.len() >= MAX_FETCHES {
+        return Ok(None);
+    }
+    let mut stmt = c
+        .prepare_cached(
+            "SELECT links.id,revision,url,coalesce(json_extract(data,'$.domain'),''),kind
+        FROM links INDEXED BY pending_fetch JOIN cards USING(id)
+        WHERE stage=0 AND due<=?1 AND coalesce(json_extract(data,'$.domain'),'')
+          NOT IN (SELECT value FROM json_each(?2))
+        ORDER BY links.id DESC",
+        )
+        .map_err(err)?;
+    let mut rows = stmt
+        .query(params![at, json!(active).to_string()])
+        .map_err(err)?;
+    while let Some(row) = rows.next().map_err(err)? {
+        let Ok(url) = clean(&row.get::<_, String>(2).map_err(err)?) else {
+            continue;
+        };
+        return Ok(Some(FetchJob {
+            id: row.get(0).map_err(err)?,
+            revision: row.get(1).map_err(err)?,
+            url,
+            host: row.get(3).map_err(err)?,
+            video: row.get::<_, Option<String>>(4).map_err(err)?.as_deref() == Some("Video"),
+        }));
+    }
+    Ok(None)
+}
+
+fn load_page(url: &Url, video: bool) -> (PageMetadata, String) {
+    // Large decoded buffers can dwarf the compressed response. Serialize this
+    // step across the network workers, while allowing downloads to overlap.
+    static DECODE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let decode = |bytes: Vec<u8>| {
+        let _guard = DECODE.lock().unwrap_or_else(|e| e.into_inner());
+        preview(&bytes)
+    };
+    let page = metadata(url, video);
+    let mut pic = page
+        .as_ref()
+        .ok()
+        .filter(|p| !p.2.is_empty())
+        .and_then(|p| url.join(&p.2).ok())
+        .and_then(|v| fetch(v, 5_000_000).ok())
+        .map(decode)
+        .unwrap_or_default();
+    if let Some(id) = video_id(url).filter(|_| pic.is_empty()) {
+        if let Some(bytes) = Url::parse(&format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))
+            .ok()
+            .and_then(|v| fetch(v, 3_000_000).ok())
+        {
+            pic = decode(bytes);
+        }
+    }
+    (page, pic)
+}
+
+type FetchReply = (FetchJob, PageMetadata, String);
+fn dispatch_fetches(
+    c: &Connection,
+    active: &mut Vec<String>,
+    send: &std::sync::mpsc::SyncSender<FetchReply>,
+    load: fn(&Url, bool) -> (PageMetadata, String),
+) -> R<()> {
+    while let Some(job) = pending_fetch(c, active, now())? {
+        let reply = send.clone();
+        let host = job.host.clone();
+        thread::Builder::new()
+            .name("stash-metadata".into())
+            .spawn(move || {
+                let (page, pic) = std::panic::catch_unwind(|| load(&job.url, job.video))
+                    .unwrap_or((Err(Fail::Retry), String::new()));
+                let _ = reply.send((job, page, pic));
+            })
+            .map_err(err)?;
+        active.push(host);
+    }
+    Ok(())
+}
+
+fn network_worker() -> R<()> {
+    let mut c = db()?;
+    let mut active = Vec::new();
+    let (send, receive) = std::sync::mpsc::sync_channel(MAX_FETCHES);
+    loop {
+        if let Err(e) = dispatch_fetches(&c, &mut active, &send, load_page) {
+            eprintln!("Could not dispatch preview: {e}");
+        }
+        if let Ok((job, page, pic)) = receive.recv_timeout(Duration::from_secs(2)) {
+            active.retain(|host| host != &job.host);
+            if let Err(e) = loaded(
+                &mut c,
+                job.id,
+                &job.url,
+                page,
+                &pic,
+                now(),
+                Some(job.revision),
+            ) {
+                eprintln!("Could not store link {}: {e}", job.id);
+                thread::sleep(Duration::from_millis(250));
+            }
+        }
+    }
+}
+
 fn process(c: &mut Connection, id: i64, stage: i32) -> R<()> {
     let d = read(c, id)?;
     let was: i32 = c
         .query_row("SELECT stage FROM links WHERE id=?", [id], |r| r.get(0))
         .map_err(err)?;
-    let mut pic = String::new();
     let mut patch = json!({});
     let mut vec = String::new();
     if stage == 0 {
         let u = clean(s(&d, "url"))?;
-        let page = metadata(&u, s(&d, "kind") == "Video");
-        let img = page.as_ref().map(|p| p.2.as_str()).unwrap_or_default();
-        if !img.is_empty() {
-            if let Some(b) = u.join(img).ok().and_then(|v| fetch(v, 5000000).ok()) {
-                pic = preview(&b)
-            }
-        }
-        if let Some(id) = video_id(&u).filter(|_| pic.is_empty()) {
-            if let Ok(bytes) = fetch(
-                Url::parse(&format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")).map_err(err)?,
-                3000000,
-            ) {
-                pic = preview(&bytes)
-            }
-        }
-        return loaded(c, id, &u, page, &pic, now());
+        let (page, pic) = load_page(&u, s(&d, "kind") == "Video");
+        return loaded(c, id, &u, page, &pic, now(), None);
     } else if stage == 1 {
         patch["category"] = json!(topic(&d));
     } else if stage == 2 {
@@ -825,13 +932,27 @@ fn loaded(
     c: &mut Connection,
     id: i64,
     u: &Url,
-    page: Result<(String, String, String), Fail>,
+    page: PageMetadata,
     pic: &str,
     now: i64,
+    expected: Option<i64>,
 ) -> R<()> {
     let tx = c
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(err)?;
+    if let Some(revision) = expected {
+        let current: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM cards JOIN links USING(id)
+            WHERE id=? AND revision=? AND stage=0)",
+                params![id, revision],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if !current {
+            return Ok(());
+        }
+    }
     tx.execute(
         "UPDATE links SET thumb=?1 WHERE id=?2 AND thumb=''",
         params![pic, id],
@@ -880,16 +1001,28 @@ fn finish(c: &mut Connection, id: i64, was: i32, stage: i32, d: &V, patch: V, ve
 // models can work on the same link, embedding precedes summarization.
 fn next_sql() -> String {
     format!("SELECT id,job FROM (
-        SELECT * FROM (SELECT id,0 AS job FROM links INDEXED BY pending_fetch WHERE stage=0 AND due<=?3 ORDER BY id DESC LIMIT 1)
+        SELECT * FROM (SELECT id,0 AS job FROM links INDEXED BY pending_fetch WHERE ?4 AND stage=0 AND due<=?3 ORDER BY id DESC LIMIT 1)
         UNION ALL SELECT * FROM (SELECT id,1 FROM links INDEXED BY pending_preview WHERE stage=1 ORDER BY id DESC LIMIT 1)
         UNION ALL SELECT * FROM (SELECT id,2 FROM links INDEXED BY pending_embedding WHERE ?1 AND stage>=2 AND vec='' ORDER BY id DESC LIMIT 1)
         UNION ALL SELECT * FROM (SELECT id,3 FROM links INDEXED BY pending_summary WHERE ?2 AND stage IN (2,3) AND NOT {NEEDS_TEXT} ORDER BY id DESC LIMIT 1)
     ) ORDER BY id DESC,job LIMIT 1")
 }
+#[cfg(test)]
 fn next(c: &Connection, bge: bool, qwen: bool, now: i64) -> Option<(i64, i32)> {
+    next_job(c, bge, qwen, now, true)
+}
+fn next_job(
+    c: &Connection,
+    bge: bool,
+    qwen: bool,
+    now: i64,
+    include_fetch: bool,
+) -> Option<(i64, i32)> {
     c.prepare_cached(&next_sql())
         .ok()?
-        .query_row(params![bge, qwen, now], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row(params![bge, qwen, now, include_fetch], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
         .ok()
 }
 /// Loads again whatever is missing from these links.
@@ -924,7 +1057,7 @@ fn worker(app: tauri::AppHandle) -> R<()> {
             count = n;
             let _ = app.emit("changed", ());
         }
-        if let Some((id, stage)) = next(&c, ai::ready("bge"), ai::ready("qwen"), now()) {
+        if let Some((id, stage)) = next_job(&c, ai::ready("bge"), ai::ready("qwen"), now(), false) {
             if process(&mut c, id, stage).is_ok() {
                 dirty = true;
             }
@@ -1052,6 +1185,12 @@ fn main() {
                 if let Err(e) = previews::worker() {
                     eprintln!("{e}")
                 }
+            });
+            thread::spawn(|| loop {
+                if let Err(e) = network_worker() {
+                    eprintln!("Fetch queue: {e}")
+                }
+                thread::sleep(Duration::from_secs(5));
             });
             let handle = a.handle().clone();
             thread::spawn(move || {
@@ -1207,13 +1346,13 @@ mod tests {
         let mut at = 1000;
         for wait in BACKOFF {
             assert_eq!(next(&c, true, true, at), Some((2, 0)));
-            loaded(&mut c, 2, &u, Err(Fail::Retry), "", at).unwrap();
+            loaded(&mut c, 2, &u, Err(Fail::Retry), "", at, None).unwrap();
             assert_eq!(status_of(&c, 2), "retry");
             // The other link is worked on while this one waits.
             assert_eq!(next(&c, true, true, at + wait - 1), Some((1, 0)));
             at += wait;
         }
-        loaded(&mut c, 2, &u, Err(Fail::Retry), "", at).unwrap();
+        loaded(&mut c, 2, &u, Err(Fail::Retry), "", at, None).unwrap();
         assert_eq!(field::<i64>(&c, 2, "stage"), 1);
         assert_eq!(field::<String>(&c, 2, "note"), "offline");
     }
@@ -1221,8 +1360,8 @@ mod tests {
     fn success_after_a_failure_clears_the_wait() {
         let mut c = library(&[json!({"url":"a.com","title":"Mine"})]);
         let u = clean("a.com").unwrap();
-        loaded(&mut c, 1, &u, Err(Fail::Retry), "", 0).unwrap();
-        loaded(&mut c, 1, &u, found("Theirs", "Words"), "", 60).unwrap();
+        loaded(&mut c, 1, &u, Err(Fail::Retry), "", 0, None).unwrap();
+        loaded(&mut c, 1, &u, found("Theirs", "Words"), "", 60, None).unwrap();
         let d = read(&c, 1).unwrap();
         assert_eq!((s(&d, "title"), s(&d, "description")), ("Mine", "Words"));
         assert_eq!(field::<i64>(&c, 1, "stage+tries+due"), 1);
@@ -1232,7 +1371,7 @@ mod tests {
         for (url, note) in [("http://192.168.1.1/", "private"), ("a.com", "blocked")] {
             let mut c = library(&[json!({"url":url})]);
             let u = clean(url).unwrap();
-            loaded(&mut c, 1, &u, Err(Fail::Final), "", 0).unwrap();
+            loaded(&mut c, 1, &u, Err(Fail::Final), "", 0, None).unwrap();
             assert_eq!(field::<i64>(&c, 1, "stage+tries+due"), 1);
             c.execute(
                 "UPDATE links SET stage=4,data=json_set(data,'$.previewAttempt',1)",
@@ -1322,6 +1461,91 @@ mod tests {
         assert_eq!(next(&c, true, true, 0), Some((1, 1)));
     }
     #[test]
+    fn blocked_fetch_does_not_serialize_other_hosts() {
+        use std::sync::{Condvar, Mutex};
+        static GATE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+        fn mock(url: &Url, _: bool) -> (PageMetadata, String) {
+            if url.host_str() == Some("slow.example.org") {
+                let _wait = GATE
+                    .1
+                    .wait_timeout_while(GATE.0.lock().unwrap(), Duration::from_secs(5), |open| {
+                        !*open
+                    })
+                    .unwrap();
+            }
+            (Err(Fail::Retry), String::new())
+        }
+        let c = init(Connection::open_in_memory().unwrap()).unwrap();
+        for host in ["extra", "a", "b", "c", "slow"] {
+            save(&c, json!({"url":format!("{host}.example.org")})).unwrap();
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(MAX_FETCHES);
+        let mut active = Vec::new();
+        dispatch_fetches(&c, &mut active, &tx, mock).unwrap();
+        assert_eq!(active.len(), MAX_FETCHES);
+        assert_eq!(active[0], "slow.example.org");
+        for _ in 1..MAX_FETCHES {
+            let (job, _, _) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_ne!(job.host, "slow.example.org");
+            assert_ne!(job.host, "extra.example.org");
+        }
+        *GATE.0.lock().unwrap() = true;
+        GATE.1.notify_all();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap().0.host,
+            "slow.example.org"
+        );
+    }
+
+    #[test]
+    fn fetches_skip_busy_hosts_and_discard_late_results() {
+        let mut c = init(Connection::open_in_memory().unwrap()).unwrap();
+        for url in ["other.org", "example.org/1", "www.example.org/2"] {
+            save(&c, json!({"url":url})).unwrap();
+        }
+        let job = pending_fetch(&c, &[], 0).unwrap().unwrap();
+        assert_eq!(job.id, 3);
+        assert_eq!(
+            pending_fetch(&c, std::slice::from_ref(&job.host), 0)
+                .unwrap()
+                .unwrap()
+                .id,
+            1
+        );
+        assert!(pending_fetch(&c, &vec!["busy".into(); MAX_FETCHES], 0)
+            .unwrap()
+            .is_none());
+        assert!(next_job(&c, true, true, 0, false).is_none());
+        c.execute_batch("UPDATE links SET data=json_set(data,'$.title','Manual') WHERE id=3")
+            .unwrap();
+        loaded(
+            &mut c,
+            job.id,
+            &job.url,
+            found("Stale", "Old"),
+            "old",
+            0,
+            Some(job.revision),
+        )
+        .unwrap();
+        assert_eq!(field::<String>(&c, 3, "thumb"), "");
+        assert_eq!(read(&c, 3).unwrap()["title"], "Manual");
+        let fresh = pending_fetch(&c, &[], 0).unwrap().unwrap();
+        loaded(
+            &mut c,
+            3,
+            &fresh.url,
+            Err(Fail::Retry),
+            "",
+            0,
+            Some(fresh.revision),
+        )
+        .unwrap();
+        assert_eq!(pending_fetch(&c, &[], 0).unwrap().unwrap().id, 2);
+        assert_eq!(pending_fetch(&c, &[], 60).unwrap().unwrap().id, 3);
+    }
+
+    #[test]
     fn picture_batches_reject_stale_revisions() {
         let c = init(Connection::open_in_memory().unwrap()).unwrap();
         c.execute_batch(
@@ -1356,7 +1580,7 @@ mod tests {
             .prepare(&format!("EXPLAIN QUERY PLAN {}", next_sql()))
             .unwrap();
         let details = plan
-            .query_map(params![true, true, 100], |r| r.get::<_, String>(3))
+            .query_map(params![true, true, 100, true], |r| r.get::<_, String>(3))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap()
