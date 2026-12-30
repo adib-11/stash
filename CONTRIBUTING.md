@@ -27,4 +27,4 @@ Describe the change, desktop OS and test results. Include screenshots with synth
 
 ## Release
 
-Update the version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` and `src-tauri/tauri.conf.json`, edit `docs/release-notes.md`, then push a matching tag such as `v0.3.0`. CI publishes the installers after every platform passes.
+Update the version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` and `src-tauri/tauri.conf.json`, edit `docs/release-notes.md`, then merge to `main`. CI creates the tag and publishes the installers after every platform passes.
