@@ -51,6 +51,11 @@ fn render(input: &str) -> Option<String> {
     }
     String::from_utf8(output.stdout).ok()
 }
+/// The screenshot in a render result, if there is a usable one.
+fn picture(page: &V) -> Option<String> {
+    let bytes = B.decode(page["image"].as_str()?).ok()?;
+    Some(preview(&bytes)).filter(|p| !p.is_empty())
+}
 fn capture(u: &Url) -> Option<String> {
     if let Some(id) = status(u) {
         let result: V = serde_json::from_str(&render(&id)?).ok()?;
@@ -68,7 +73,8 @@ fn capture(u: &Url) -> Option<String> {
                 }
             }
         }
-        return None;
+        // A post without media still has its own card.
+        return picture(&result);
     }
     // Only render reachable public documents, using the same destination checks as metadata.
     let bytes = fetch(u.clone(), 65536)?;
@@ -81,8 +87,8 @@ fn capture(u: &Url) -> Option<String> {
     {
         return None;
     }
-    let out = render(u.as_str())?;
-    Some(preview(&B.decode(out.trim()).ok()?))
+    let page: V = serde_json::from_str(&render(u.as_str())?).ok()?;
+    picture(&page)
 }
 
 #[tauri::command]
