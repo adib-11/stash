@@ -32,6 +32,7 @@
     FolderOpen,
     Command,
   } from "@lucide/svelte";
+  import Windowed from "./Windowed.svelte";
   import Picture from "./Picture.svelte";
   type Item = {
     id: number;
@@ -483,9 +484,9 @@
       </div>
     {:else}
       {#if query && semantic}<p>Closest matches by meaning</p>{/if}
-      <div class={compact ? "grid compact" : "grid"}>
-        {#each items as x (x.id)}
-          <article>
+      {#if items.length}
+        <Windowed {items} {compact}>
+          {#snippet children(x)}
             <button class="card" onclick={() => show("Resource", x)}>
               <Picture item={x} />
               <div class="body">
@@ -525,13 +526,13 @@
                 <ArrowUpRight />
               </button>
             </div>
-          </article>
-        {:else}<p>
+          {/snippet}
+        </Windowed>
+      {:else}<p>
             {tab === "Favorites" && !query
               ? "Use the heart on a resource to keep it here."
               : "No matching resources. Try another search or filter."}
-          </p>{/each}
-      </div>
+          </p>{/if}
       {#if cursor && items.length < total}<button
           class="primary more"
           disabled={pending}
