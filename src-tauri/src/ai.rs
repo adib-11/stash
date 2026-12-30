@@ -125,12 +125,18 @@ fn download(m: &Model) -> R<()> {
         .map_err(err)?;
     let mut failures = 0;
     while size(&part) != m.size {
+        let Some(_permit) = network::permit() else {
+            return Err("Model download paused while offline.".into());
+        };
         let before = size(&part);
         if before > m.size {
             fs::remove_file(&part).map_err(err)?;
             continue;
         }
         if let Err(e) = fetch_rest(&client, m, &part, before) {
+            if network::blocked() {
+                return Err(e);
+            }
             failures = if size(&part) > before {
                 1
             } else {
@@ -169,7 +175,20 @@ fn fetch_rest(
         .open(part)
         .map_err(err)?;
     let left = m.size - if resumed { start } else { 0 };
-    let copied = std::io::copy(&mut res.take(left), &mut out).map_err(err)?;
+    let mut input = res.take(left);
+    let mut copied = 0;
+    let mut buf = vec![0; 65536];
+    while copied < left {
+        if network::blocked() {
+            return Err("Model download paused while offline.".into());
+        }
+        let n = input.read(&mut buf).map_err(err)?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).map_err(err)?;
+        copied += n as u64;
+    }
     if copied < left {
         return Err("the connection closed early".into());
     }

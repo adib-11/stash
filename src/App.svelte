@@ -121,6 +121,18 @@
     else if (was && ai.ready)
       say("On-device AI is ready. Summaries will appear as links are processed.");
   }
+  let offline = $state(false), switching = $state(false);
+  async function networkMode(value: boolean | null = null) {
+    if (switching) return;
+    switching = true;
+    try {
+      offline = await invoke<boolean>("network_mode", { offline: value });
+      if (value !== null) say(offline ? "Offline mode is on" : "Network access resumed");
+    } catch (e) {
+      if (dialog.open) error = String(e);
+      else say(String(e));
+    } finally { switching = false; }
+  }
   async function setupAI() {
     await invoke("ai_setup");
     await checkAI();
@@ -221,6 +233,7 @@
     return () => clearTimeout(wait);
   });
   onMount(() => {
+    networkMode();
     checkAI();
     const stop = listen("changed", scheduleRefresh);
     return () => {
@@ -478,7 +491,13 @@
   </small>
 {/snippet}
 <main>
-  {#if ai && !ai.ready && (ai.running || !aiHidden)}
+  {#if offline || switching}
+    <section class="setup" role="status">
+      <strong>{switching ? "Checking network mode…" : "Offline mode"}</strong>
+      <span>{switching ? "Waiting for network activity to settle…" : "Previews and model downloads are paused."}</span>
+      <button class="ghost" disabled={switching} onclick={() => show("Network access")}>Manage</button>
+    </section>
+  {:else if ai && !ai.ready && (ai.running || !aiHidden)}
     <section class="setup" aria-label="On-device AI setup">
       <Sparkles />
       <div>
@@ -491,7 +510,7 @@
           </span>{/if}
       </div>
       {#if !ai.running}
-        <button class="primary" onclick={setupAI}>
+        <button class="primary" disabled={offline || switching} onclick={setupAI}>
           {ai.done ? "Resume" : `Set up · ${gb(ai.total)} GB`}
         </button>
         <button
@@ -810,6 +829,9 @@
     <button class="option" onclick={() => act("transfer", { export: true })}>
       <Upload />Export backup with previews
     </button>
+    <button class="option" onclick={() => show("Network access")}>
+      <Globe />Network access · {offline ? "Offline" : "Online"}
+    </button>
     <button class="option" onclick={() => show("On-device AI")}>
       <Sparkles />On-device AI
     </button>
@@ -818,6 +840,12 @@
     </button>
     <button class="option" onclick={() => show("Search tips")}>
       <Command />Keyboard and search
+    </button>
+  {:else if mode === "Network access"}
+    <p>When online, Stash visits saved sites and image hosts for previews. Offline mode waits for active work to finish, blocks new previews, website launches and model downloads, and stays on after restart.</p>
+    <p>Local search, edits and backups still work. Browser extensions have separate screenshot settings. Resume to process queued links.</p>
+    <button class="primary" disabled={switching} onclick={() => networkMode(!offline)}>
+      {switching ? (offline ? "Resuming…" : "Pausing…") : offline ? "Resume network access" : "Work offline"}
     </button>
   {:else if mode === "On-device AI"}
     <p>
@@ -834,7 +862,7 @@
         from where it stopped.
       </p>
       {#if ai.error}<p role="alert">{ai.error}</p>{/if}
-      <button class="primary" onclick={setupAI}>
+      <button class="primary" disabled={offline || switching} onclick={setupAI}>
         <Download />{ai.done ? "Resume setup" : "Set up AI"}
       </button>
     {/if}
