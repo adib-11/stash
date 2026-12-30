@@ -865,3 +865,18 @@ aside button { text-decoration: underline; }
 .search-summary { margin: 0 0 18px; }
 .search-summary small { margin-right: auto; }
 .saved-query { flex: 1; overflow-wrap: anywhere; }
+#quick-results {
+  max-height: 36vh;
+  overflow: auto;
+  margin: 14px 0;
+}
+.quick-result {
+  overflow-wrap: anywhere;
+  text-align: left;
+  padding: 10px 14px;
+}
+.quick-result small { margin-left: auto; }
+.quick-result[aria-selected="true"] {
+  background: var(--soft);
+  box-shadow: inset 3px 0 var(--orange);
+}

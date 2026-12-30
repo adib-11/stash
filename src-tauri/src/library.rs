@@ -604,6 +604,39 @@ fn card(c: &Connection, id: i64, ai: bool) -> R<Option<V>> {
     Ok(Some(d))
 }
 
+// The launcher does not issue total/group scans or interrupt the library view.
+fn quick_hits(c: &Connection, query: &str) -> R<Vec<V>> {
+    let parts = Matches::new(&Request {
+        query: query.into(),
+        ..Default::default()
+    });
+    let order = if parts.order == "0.0" {
+        "cards.id DESC"
+    } else {
+        "idx.rank,cards.id DESC"
+    };
+    let sql = format!("SELECT cards.id {} ORDER BY {order} LIMIT 8", parts.from);
+    let mut st = c.prepare_cached(&sql).map_err(err)?;
+    let ids = st
+        .query_map(params_from_iter(parts.args), |row| row.get(0))
+        .map_err(err)?;
+    let mut hits = vec![];
+    let ready = ai::ready("qwen");
+    for id in ids {
+        if let Some(item) = card(c, id.map_err(err)?, ready)? {
+            hits.push(item)
+        }
+    }
+    Ok(hits)
+}
+
+#[tauri::command]
+pub async fn quick_search(query: String) -> R<Vec<V>> {
+    tauri::async_runtime::spawn_blocking(move || with_reader(|c| quick_hits(c, &query)))
+        .await
+        .map_err(err)?
+}
+
 fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
     let tx = c.unchecked_transaction().map_err(err)?;
     let matches = Matches::new(req);
@@ -943,6 +976,18 @@ mod tests {
         assert_eq!(query("tag:design"), json!([]));
     }
 
+    #[test]
+    fn quick_results_are_bounded() {
+        let c = fixture(90);
+        assert_eq!(super::quick_hits(&c, "").unwrap()[0]["id"], 90);
+        assert_eq!(
+            super::quick_hits(&c, "site:example.org test")
+                .unwrap()
+                .len(),
+            8
+        );
+        assert!(super::quick_hits(&c, "unmatched").unwrap().is_empty());
+    }
     #[test]
     fn stable_cursors() {
         let c = fixture(113);
