@@ -33,7 +33,7 @@ fn db() -> R<Connection> {
 }
 fn init(mut c: Connection) -> R<Connection> {
     c.busy_timeout(Duration::from_secs(5)).map_err(err)?;
-    if schema_version(&c)? == 3 && library::vectors_current(&c, ai::embedding_model())? {
+    if schema_version(&c)? == 4 && library::vectors_current(&c, ai::embedding_model())? {
         return Ok(c);
     }
     let tx = c
@@ -68,6 +68,9 @@ fn init(mut c: Connection) -> R<Connection> {
         tx.execute_batch(library::MIGRATE).map_err(err)?;
     }
     library::migrate_vectors(&tx, ai::embedding_model())?;
+    if schema_version(&tx)? < 4 {
+        library::index_fields(&tx)?;
+    }
     tx.commit().map_err(err)?;
     Ok(c)
 }
@@ -76,7 +79,7 @@ fn schema_version(c: &Connection) -> R<i64> {
         .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
         .map_err(err)?
     {
-        version @ 0..=3 => Ok(version),
+        version @ 0..=4 => Ok(version),
         _ => Err("This library requires a newer version of Stash".into()),
     }
 }

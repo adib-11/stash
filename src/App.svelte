@@ -609,7 +609,7 @@
           </p>{/each}
       </div>
     {:else}
-      {#if query && semantic}<p>Closest matches by meaning</p>{/if}
+      {#if query && semantic}<p>Matches by keyword and meaning</p>{/if}
       {#if items.length}
         <Windowed {items} {compact} {total} {pinned} more={async () => { if (!pending && cursor) await refresh(true); }}>
           {#snippet children(x)}
@@ -875,8 +875,8 @@
       {modKey}N saves one or more links. {modKey}K focuses search.
     </p>
     <p>
-      Search titles, tags, URLs and notes. Select the sparkle in the search
-      field to rank links by meaning using the local model.
+      Filter with site:example.org, tag:design, type:video, topic:art, collection:work or note:idea. Combine filters with search words. Select the sparkle in the search
+      field to combine keyword matches with local similarity. Keyword search still works when the model is unavailable.
     </p>
   {:else if mode === "Import bookmarks"}<p>
       Choose a browser bookmarks HTML file, a .stash backup or a legacy Stash JSON backup.
