@@ -24,6 +24,8 @@
     Trash2,
     Pencil,
     ArrowLeft,
+    ArrowRight,
+    Copy,
     Check,
     Globe,
     Play,
@@ -174,10 +176,23 @@
         const selected = result.selected?.id === current.id ? result.selected : next.get(current.id);
         if (selected) current = { ...selected };
       }
+      if (restoreY !== null) {
+        busy = loading = false;
+        await tick();
+        await new Promise(requestAnimationFrame);
+        if (version !== serial || restoreY === null) return;
+        if (cursor && items.length < total && result.ids.length &&
+            document.documentElement.scrollHeight < restoreY + innerHeight && !groupsView) {
+          await refresh(true);
+          return;
+        }
+        window.scrollTo(0, restoreY);
+        restoreY = null;
+      }
       if (append && (!cursor || !result.ids.length) && items.length < total)
         scheduleRefresh();
     } catch (e) {
-      if (version === serial) say(String(e));
+      if (version === serial) { restoreY = null; say(String(e)); }
     } finally {
       if (version === serial) {
         pending = busy = loading = false;
@@ -196,6 +211,7 @@
     void filter;
     void kind;
     void seed;
+    void navigation;
     ++serial;
     clearTimeout(refreshTimer);
     pending = busy = true;
@@ -219,7 +235,39 @@
       clearTimeout(aiTimer);
     };
   });
+  type View = ReturnType<typeof snapshot>;
+  let back = $state.raw<View[]>([]), forward = $state.raw<View[]>([]);
+  let restoreY: number | null = null;
+  let typing = false;
+  function snapshot() {
+    return { tab, filter, query, kind, semantic, seed, y: window.scrollY };
+  }
+  function remember() {
+    back = [...back.slice(-49), snapshot()];
+    forward = [];
+    restoreY = null;
+    typing = false;
+  }
+  function travel(next: boolean) {
+    const stack = next ? forward : back;
+    const view = stack.at(-1);
+    if (!view || dialog.open) return;
+    if (next) {
+      back = [...back, snapshot()];
+      forward = stack.slice(0,-1);
+    } else {
+      forward = [...forward, snapshot()];
+      back = stack.slice(0,-1);
+    }
+    typing = false;
+    restoreY = view.y;
+    ({ tab, filter, query, kind, semantic, seed } = view);
+    // A repeated view can have the same filters but a different scroll position.
+    navigation++;
+  }
+  let navigation = $state(0);
   function go(t: string, g = "") {
+    remember();
     tab = t;
     filter = g;
     query = "";
@@ -230,12 +278,28 @@
   const linkCount = $derived(
     current.url?.trim().split(/\s+/).filter(Boolean).length ?? 0,
   );
+  let opener: HTMLElement | null = null;
+  let pinned = $state<number | null>(null);
+  function restoreFocus() {
+    if (dialog.open) return;
+    if (opener) (opener.isConnected ? opener : searchBox).focus({preventScroll:true});
+    opener = null;
+    pinned = null;
+  }
   async function show(name: string, x: Partial<Item> = {}) {
+    if (!dialog.open) {
+      opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      pinned = x.id ?? null;
+    }
+    copied = false;
     mode = name;
+    dialog.setAttribute("aria-label", name);
+    dialog.addEventListener("close", restoreFocus, { once: true });
     error = "";
     current = { ...x };
     await tick();
-    dialog.showModal();
+    if (!dialog.open) dialog.showModal();
+    else dialog.querySelector("button")?.focus();
     dialog
       .querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea")
       ?.focus();
@@ -278,10 +342,55 @@
       working = false;
     }
   }
-  function favorite(x: Item) {
-    act("edit", { id: x.id, input: { favorite: !x.favorite } });
+  let saving = $state<Record<number, boolean>>({});
+  const liked = (x: Item) => saving[x.id] ?? !!x.favorite;
+  async function favorite(x: Item) {
+    if (saving[x.id] !== undefined) return;
+    const value = !x.favorite;
+    saving[x.id] = value;
+    try {
+      await invoke("edit", { id: x.id, input: { favorite: value } });
+      items = items.map(row => row.id === x.id ? {...row, favorite: value} : row);
+      if (!busy) await refresh();
+      else scheduleRefresh();
+    } catch (e) {
+      say(`Could not update favorite. ${e}`);
+    } finally {
+      delete saving[x.id];
+    }
+  }
+  let copied = $state(false);
+  async function copyLink() {
+    const url = current.url;
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      if (current.url === url) copied = true;
+    } catch {
+      if (current.url === url) error = "Copy failed. Select the URL above and copy it manually.";
+    }
   }
   function keys(e: KeyboardEvent) {
+    if (e.isComposing || e.defaultPrevented) return;
+    if (e.key === " " && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+      if (mode === "Resource" && document.activeElement === dialog.querySelector("button")) {
+        e.preventDefault();
+        if (!e.repeat) close();
+        return;
+      }
+      if (!dialog.open && e.target instanceof HTMLElement && e.target.matches(".card")) {
+        e.preventDefault();
+        if (!e.repeat) e.target.click();
+        return;
+      }
+    }
+    if (!dialog.open && !(e.target instanceof HTMLInputElement) &&
+        ((e.altKey && ["ArrowLeft","ArrowRight"].includes(e.key)) ||
+         (e.metaKey && ["[","]"].includes(e.key)))) {
+      e.preventDefault();
+      travel(e.key === "ArrowRight" || e.key === "]");
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && !dialog.open) {
       if (e.key === "k") {
         e.preventDefault();
@@ -314,10 +423,16 @@
 </script>
 
 <svelte:window onkeydown={keys} />
+<span class="sr-only" role="status">{!groupsView ? `${items.length} of ${total} resources loaded` : ""}</span>
 <header>
   <button class="brand" onclick={() => go("Library")}><i></i>Stash</button>
+  <div class="history">
+    <button title="Back" disabled={!back.length} onclick={() => travel(false)}><ArrowLeft /></button>
+    <button title="Forward" disabled={!forward.length} onclick={() => travel(true)}><ArrowRight /></button>
+  </div>
   <nav>
     {#each tabs as t}<button
+        aria-current={tab === t.label ? "page" : undefined}
         class={tab === t.label ? "active" : ""}
         onclick={() => go(t.label)}
       >
@@ -329,8 +444,10 @@
       aria-label="Search library"
       bind:this={searchBox}
       placeholder={semantic ? "Describe a resource…" : "Search your library…"}
-      bind:value={query}
-    />{#if query}<button title="Clear search" onclick={() => (query = "")}>
+      oninput={(event) => { if (!typing) remember(); typing = true; query = event.currentTarget.value; }}
+      onblur={() => (typing = false)}
+      value={query}
+    />{#if query}<button title="Clear search" onclick={() => { remember(); query = ""; }}>
         <X />
       </button>{/if}<button
       class={semantic ? "on" : ""}
@@ -339,7 +456,7 @@
       onclick={() =>
         ai && !ai.ready && !semantic
           ? show("On-device AI")
-          : (semantic = !semantic)}
+          : (remember(), semantic = !semantic)}
     >
       <Sparkles />
     </button>
@@ -454,8 +571,10 @@
         </button>{/if}
       {#if !groupsView}<div class="filters">
           {#each kinds as k}<button
+              aria-pressed={kind === k}
               class={kind === k ? "chosen" : ""}
               onclick={() => {
+                if (kind !== k) remember();
                 kind = k;
               }}
             >
@@ -492,9 +611,9 @@
     {:else}
       {#if query && semantic}<p>Closest matches by meaning</p>{/if}
       {#if items.length}
-        <Windowed {items} {compact}>
+        <Windowed {items} {compact} {total} {pinned} more={async () => { if (!pending && cursor) await refresh(true); }}>
           {#snippet children(x)}
-            <button class="card" onclick={() => show("Resource", x)}>
+            <button class="card" aria-label={`Inspect ${x.title || x.url}, ${x.domain}`} onclick={() => show("Resource", x)}>
               <Picture item={x} />
               <div class="body">
                 <div class="source">
@@ -521,12 +640,16 @@
             <div class="tools">
               <button
                 class="round"
-                title={x.favorite ? "Remove favorite" : "Favorite"}
+                aria-pressed={liked(x)}
+                aria-disabled={saving[x.id] !== undefined}
+                aria-label={`Favorite ${x.title || x.url}`}
+                title={liked(x) ? "Remove favorite" : "Favorite"}
                 onclick={() => favorite(x)}
               >
-                <Heart fill={x.favorite ? "#ff641c" : "none"} />
+                <Heart fill={liked(x) ? "#ff641c" : "none"} />
               </button><button
                 class="round"
+                aria-label={`Open original ${x.title || x.url}`}
                 title="Open original"
                 onclick={() => act("visit", { url: x.url })}
               >
@@ -664,6 +787,12 @@
       >
         Open original<ArrowUpRight />
       </button><button
+        class="round"
+        title={copied ? "Copied" : "Copy link"}
+        onclick={copyLink}
+      >
+        {#if copied}<Check />{:else}<Copy />{/if}
+      </button><span class="sr-only" role="status">{copied ? "Link copied" : ""}</span><button
         class="round"
         title="Edit"
         onclick={() => show("Edit resource", current)}

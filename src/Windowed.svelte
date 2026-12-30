@@ -1,9 +1,12 @@
 <script lang="ts" generics="T extends { id: number }">
   import { onMount, tick, untrack, type Snippet } from "svelte";
 
-  let { items, compact, children }: {
+  let { items, compact, children, more, total, pinned }: {
     items: T[];
     compact: boolean;
+    more: () => Promise<void>;
+    total: number;
+    pinned: number | null;
     children: Snippet<[T]>;
   } = $props();
 
@@ -34,7 +37,8 @@
   const rows = $derived(Math.ceil(items.length / layout.columns));
   const first = $derived(Math.max(0, Math.floor(-top / layout.stride) - 2));
   const last = $derived(Math.min(rows, Math.ceil((height - top) / layout.stride) + 2));
-  const focusIndex = $derived(focused === null ? -1 : items.findIndex((x) => x.id === focused));
+  const focusIndex = $derived((pinned ?? focused) === null ? -1 : items.findIndex((x) => x.id === (pinned ?? focused)));
+  let destination = $state(-1);
   const visible = $derived.by(() => {
     const start = first * layout.columns;
     const end = Math.min(items.length, last * layout.columns);
@@ -42,8 +46,39 @@
     if (focusIndex >= 0 && focusIndex < start) indexes.push(focusIndex);
     for (let i = start; i < end; i++) indexes.push(i);
     if (focusIndex >= start && focusIndex >= end) indexes.push(focusIndex);
+    if (destination >= 0 && destination < items.length && !indexes.includes(destination)) {
+      indexes.push(destination);
+      indexes.sort((a,b) => a-b);
+    }
     return indexes;
   });
+
+  async function navigate(event: KeyboardEvent) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
+    const source = event.target;
+    if (!(source instanceof HTMLElement) || !container.contains(source) || focusIndex < 0) return;
+    const steps: Record<string, number> = {
+      ArrowLeft: -1, ArrowRight: 1, ArrowUp: -layout.columns, ArrowDown: layout.columns,
+      Home: -focusIndex, End: items.length - 1 - focusIndex,
+    };
+    if (!Object.hasOwn(steps, event.key)) return;
+    event.preventDefault();
+    const target = focusIndex + steps[event.key];
+    if (target >= items.length && items.length < total) {
+      await more();
+      await tick();
+      if (document.activeElement !== source) return;
+    }
+    const index = Math.max(0, Math.min(items.length - 1, target));
+    if (index === focusIndex || !items[index]) return;
+    destination = index;
+    await tick();
+    destination = -1;
+    if (document.activeElement !== source) return;
+    const button = container.querySelector<HTMLButtonElement>(`[aria-posinset="${index + 1}"] .card`);
+    button?.focus({preventScroll:true});
+    button?.scrollIntoView({block:"nearest"});
+  }
 
   // Keep the first visible resource in place across reflow and background edits.
   let previous: { items: T[]; columns: number; stride: number } | undefined;
@@ -71,7 +106,7 @@
   });
 </script>
 
-<svelte:window onscroll={measure} onresize={measure} />
+<svelte:window onkeydown={navigate} onscroll={measure} onresize={measure} />
 <div
   bind:this={container}
   bind:clientWidth={width}
@@ -81,7 +116,7 @@
   {#each visible as i (items[i].id)}
     <article
       aria-posinset={i + 1}
-      aria-setsize={items.length}
+      aria-setsize={total}
       style:width={layout.cell + "px"}
       style:height={layout.row + "px"}
       style:top={Math.floor(i / layout.columns) * layout.stride + "px"}
