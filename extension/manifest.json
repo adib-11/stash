@@ -6,10 +6,12 @@
   "permissions": [
     "activeTab",
     "scripting",
+    "contextMenus",
+    "storage",
     "nativeMessaging"
   ],
   "action": {
-    "default_title": "Save to Stash"
+    "default_title": "Save page and visible screenshot to Stash. Right-click for options."
   },
   "background": {
     "service_worker": "save.js"

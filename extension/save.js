@@ -1,41 +1,79 @@
-chrome.action.onClicked.addListener(async (tab) => {
-  const badge = async (text, title) => {
-    await chrome.action.setBadgeText({ tabId: tab.id, text });
-    await chrome.action.setTitle({ tabId: tab.id, title });
-  };
-  try {
-    if (!/^https?:/.test(tab.url)) throw Error("Open a website first");
-    const [{ result: description }] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: () =>
-        (
-          document.querySelector('[data-testid="tweetText"]')?.innerText ||
-          document.querySelector(
-            'meta[name=description],meta[property="og:description"]',
-          )?.content ||
-          document.querySelector("article p")?.textContent ||
-          ""
-        ).slice(0, 900),
+const defaults = { screenshots: true };
+const tip = (enabled) => enabled
+  ? "Save page and visible screenshot to Stash. Right-click for options."
+  : "Save page without a screenshot. Right-click for options.";
+
+chrome.runtime.onInstalled.addListener(async () => {
+  const { screenshots } = await chrome.storage.local.get(defaults);
+  await chrome.action.setTitle({ title: tip(screenshots) });
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "url", title: "Save URL only to Stash", contexts: ["action", "page"],
     });
-    const capture = await chrome.tabs.captureVisibleTab(tab.windowId, {
-      format: "jpeg",
-      quality: 66,
+    chrome.contextMenus.create({
+      id: "selection", title: "Save selected text to Stash", contexts: ["selection"],
     });
-    if (
-      (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0]
-        ?.id !== tab.id
-    )
-      throw Error("Tab changed. Try again.");
-    const res = await chrome.runtime.sendNativeMessage("local.adib.stash", {
-      url: tab.url,
-      title: tab.title,
-      description,
-      capture,
+    chrome.contextMenus.create({
+      id: "screenshots", title: "Include visible screenshot on toolbar save",
+      contexts: ["action"], type: "checkbox", checked: screenshots,
     });
-    if (res.error) throw Error(res.error);
-    await badge("✓", "Saved in Stash");
-    setTimeout(() => badge("", "Save to Stash"), 2300);
-  } catch (e) {
-    await badge("!", e.message);
+  });
+});
+
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId === "screenshots") {
+    await chrome.storage.local.set({ screenshots: info.checked });
+    await chrome.action.setTitle({ title: tip(info.checked) });
+  } else if (tab && (!info.pageUrl || info.pageUrl === tab.url)) {
+    await save(tab, info.menuItemId, info.selectionText);
   }
 });
+chrome.action.onClicked.addListener((tab) => save(tab, "page"));
+
+async function requireSameTab(tab) {
+  const [active] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+  if (active?.id !== tab.id || active.url !== tab.url || active.pendingUrl)
+    throw Error("Tab changed. Try again.");
+}
+
+async function save(tab, mode, selection) {
+  const badge = (text) => chrome.action.setBadgeText({ tabId: tab.id, text });
+  try {
+    if (!/^https?:\/\//.test(tab.url)) throw Error("Open a website first");
+    const item = { url: tab.url };
+    if (mode === "selection") {
+      if (!selection?.trim()) throw Error("Select some text first");
+      item.title = tab.title;
+      if (selection.length > 12000) throw Error("Select up to 12,000 characters.");
+      item.notes = selection.trim();
+    } else if (mode === "page") {
+      const { screenshots } = await chrome.storage.local.get(defaults);
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => (
+          document.querySelector('[data-testid="tweetText"]')?.innerText ||
+          document.querySelector('meta[name=description],meta[property="og:description"]')?.content ||
+          document.querySelector("article p")?.textContent || ""
+        ).slice(0, 900),
+      });
+      item.title = tab.title;
+      item.description = result;
+      if (screenshots) {
+        await requireSameTab(tab);
+        item.capture = await chrome.tabs.captureVisibleTab(tab.windowId, {
+          format: "jpeg", quality: 66,
+        });
+        if (item.capture.length > 11000000) throw Error("Image too large. Try Save URL only.");
+      }
+    }
+    await requireSameTab(tab);
+    const res = await chrome.runtime.sendNativeMessage("local.adib.stash", item);
+    if (res.error) throw Error(res.error);
+    await badge("✓");
+    await chrome.action.setTitle({ tabId: tab.id, title: "" });
+    setTimeout(() => badge(""), 2300);
+  } catch (e) {
+    await badge("!");
+    await chrome.action.setTitle({ tabId: tab.id, title: e.message });
+  }
+}

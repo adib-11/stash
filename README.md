@@ -48,7 +48,11 @@ AI needs a processor with AVX2 on Windows, Linux and Intel Macs (most computers 
 2. In Chrome, open `chrome://extensions` and turn on **Developer mode**.
 3. Drag the folder onto that page, or choose **Load unpacked** and select it.
 
-Click **Save to Stash** on any page to save its URL, title, excerpt and a screenshot of the visible area. Check that area for sensitive information first. Capturing an existing URL updates its image. If you move the app, click **Connect Chrome** again. Search on macOS can load the same folder from its Extensions settings.
+Click **Save to Stash** on any page to save its URL, title, excerpt and a screenshot of the visible area. Check that area for sensitive information first. Capturing an existing URL updates its image.
+
+Right-click the toolbar icon to turn off screenshots or save just the URL. Right-click selected text to add it to the page’s notes. Both context actions omit the screenshot. The desktop app may still fetch public metadata and previews. Run `node tests/capture.mjs` to check the extension with simulated browser APIs.
+
+If you move the app, click **Connect Chrome** again. Search on macOS can load the same folder from its Extensions settings.
 
 ## Privacy and storage
 

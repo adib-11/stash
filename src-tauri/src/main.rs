@@ -1217,8 +1217,40 @@ fn native() -> R<()> {
     }
     let mut bytes = vec![0; len];
     input.read_exact(&mut bytes).map_err(err)?;
-    save(&db()?, serde_json::from_slice(&bytes).map_err(err)?)?;
-    Ok(())
+    browser_save(&mut db()?, serde_json::from_slice(&bytes).map_err(err)?)
+}
+
+fn browser_save(c: &mut Connection, item: V) -> R<()> {
+    let note = s(&item, "notes").trim().to_owned();
+    if note.is_empty() {
+        return save(c, item).map(|_| ());
+    }
+    let url = clean(s(&item, "url"))?;
+    let tx = c
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(err)?;
+    if !save(&tx, item)? {
+        let id = tx
+            .query_row("SELECT id FROM links WHERE url=?", [url.as_str()], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(err)?;
+        let mut data = read(&tx, id)?;
+        let previous = s(&data, "notes");
+        if !previous.split("\n\n").any(|text| text == note) {
+            data["notes"] = json!(if previous.is_empty() {
+                note
+            } else {
+                format!("{previous}\n\n{note}")
+            });
+            tx.execute(
+                "UPDATE links SET data=?,vec='' WHERE id=?",
+                params![data.to_string(), id],
+            )
+            .map_err(err)?;
+        }
+    }
+    tx.commit().map_err(err)
 }
 #[tauri::command]
 fn connect() -> R<String> {
@@ -1282,6 +1314,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selections_keep_existing_notes() {
+        let mut c = library(&[json!({"url":"example.org","notes":"mine"})]);
+        for _ in 0..2 {
+            browser_save(
+                &mut c,
+                json!({"url":"https://example.org","notes":"highlight"}),
+            )
+            .unwrap();
+        }
+        assert_eq!(read(&c, 1).unwrap()["notes"], "mine\n\nhighlight");
+    }
     #[test]
     fn fetch_rules() {
         for ip in [
