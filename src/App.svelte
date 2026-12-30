@@ -225,12 +225,27 @@
   const linkCount = $derived(
     current.url?.trim().split(/\s+/).filter(Boolean).length ?? 0,
   );
+  let opener: HTMLElement | null = null;
+  let pinned = $state<number | null>(null);
+  function restoreFocus() {
+    if (dialog.open) return;
+    if (opener) (opener.isConnected ? opener : searchBox).focus({preventScroll:true});
+    opener = null;
+    pinned = null;
+  }
   async function show(name: string, x: Partial<Item> = {}) {
+    if (!dialog.open) {
+      opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      pinned = x.id ?? null;
+    }
     mode = name;
+    dialog.setAttribute("aria-label", name);
+    dialog.addEventListener("close", restoreFocus, { once: true });
     error = "";
     current = { ...x };
     await tick();
-    dialog.showModal();
+    if (!dialog.open) dialog.showModal();
+    else dialog.querySelector("button")?.focus();
     dialog
       .querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea")
       ?.focus();
@@ -307,10 +322,12 @@
 </script>
 
 <svelte:window onkeydown={keys} />
+<span class="sr-only" role="status">{!groupsView ? `${items.length} of ${total} resources loaded` : ""}</span>
 <header>
   <button class="brand" onclick={() => go("Library")}><i></i>Stash</button>
   <nav>
     {#each tabs as t}<button
+        aria-current={tab === t.label ? "page" : undefined}
         class={tab === t.label ? "active" : ""}
         onclick={() => go(t.label)}
       >
@@ -447,6 +464,7 @@
         </button>{/if}
       {#if !groupsView}<div class="filters">
           {#each kinds as k}<button
+              aria-pressed={kind === k}
               class={kind === k ? "chosen" : ""}
               onclick={() => {
                 kind = k;
@@ -485,9 +503,9 @@
     {:else}
       {#if query && semantic}<p>Closest matches by meaning</p>{/if}
       {#if items.length}
-        <Windowed {items} {compact}>
+        <Windowed {items} {compact} {total} {pinned} more={async () => { if (!pending && cursor) await refresh(true); }}>
           {#snippet children(x)}
-            <button class="card" onclick={() => show("Resource", x)}>
+            <button class="card" aria-label={`Inspect ${x.title || x.url}, ${x.domain}`} onclick={() => show("Resource", x)}>
               <Picture item={x} />
               <div class="body">
                 <div class="source">
@@ -514,12 +532,15 @@
             <div class="tools">
               <button
                 class="round"
+                aria-pressed={!!x.favorite}
+                aria-label={`Favorite ${x.title || x.url}`}
                 title={x.favorite ? "Remove favorite" : "Favorite"}
                 onclick={() => favorite(x)}
               >
                 <Heart fill={x.favorite ? "#ff641c" : "none"} />
               </button><button
                 class="round"
+                aria-label={`Open original ${x.title || x.url}`}
                 title="Open original"
                 onclick={() => act("visit", { url: x.url })}
               >
