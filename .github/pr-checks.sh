@@ -8,7 +8,7 @@ mode=web
 while IFS= read -r -d '' file; do
   case "$file" in
     src/*|index.html|*.md) ;;
-    src-tauri/src/main.rs|src-tauri/src/ai.rs|src-tauri/src/previews.rs|src-tauri/src/chromium.rs)
+    src-tauri/src/bench.rs|src-tauri/src/library.rs|src-tauri/src/main.rs|src-tauri/src/ai.rs|src-tauri/src/previews.rs|src-tauri/src/chromium.rs)
       mode=native ;;
     *) mode=package; break ;;
   esac

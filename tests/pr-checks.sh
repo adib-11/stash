@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Supply the same null-delimited names as git diff --no-renames.
+check_route() {
+  local expected=$1
+  shift
+  local paths=("$@")
+  git() { printf '%s\0' "${paths[@]}"; }
+  local actual
+  actual=$(source .github/pr-checks.sh)
+  [[ "$actual" == "mode=$expected" ]] || {
+    echo "Expected $expected, got $actual for $*" >&2
+    exit 1
+  }
+}
+check_route web src/App.svelte 'src/components/My UI.svelte' README.md
+check_route native src/App.svelte src-tauri/src/library.rs
+check_route native src-tauri/src/bench.rs docs/performance.md
+check_route package src-tauri/src/main.rs src-tauri/src/platform.rs
+check_route package .github/workflows/desktop.yml
+check_route package src-tauri/Cargo.lock src/App.svelte
+check_route package unknown
