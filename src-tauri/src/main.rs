@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod ai;
+mod backup;
 #[cfg(test)]
 mod bench;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -537,6 +538,7 @@ fn keyword(q: &str) -> String {
         .collect::<Vec<_>>()
         .join(" AND ")
 }
+#[cfg(test)]
 fn list(c: &Connection, q: &str) -> R<Vec<V>> {
     let term = keyword(q);
     let mut st=c.prepare(if term.is_empty(){
@@ -1139,36 +1141,29 @@ fn worker(app: tauri::AppHandle) -> R<()> {
     }
 }
 #[tauri::command]
-async fn transfer(export: bool) -> R<String> {
+async fn transfer(app: tauri::AppHandle, export: bool) -> R<String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _transfer = backup::Transfer::begin()?;
+        let progress = |n, total| backup::progress(&app, n, total);
         let mut c = db()?;
         if export {
             let Some(p) = rfd::FileDialog::new()
-                .set_file_name("Stash.json")
+                .set_file_name("Stash.stash")
                 .save_file()
             else {
                 return Ok(String::new());
             };
-            let mut items = list(&c, "")?;
-            for item in &mut items {
-                let pic: String = c
-                    .query_row(
-                        "SELECT thumb FROM links WHERE id=?",
-                        [item["id"].as_i64().unwrap()],
-                        |r| r.get(0),
-                    )
-                    .map_err(err)?;
-                item["capture"] = json!(pic)
-            }
-            fs::write(p, json!(items).to_string()).map_err(err)?;
-            return Ok("Backup saved".into());
+            return backup::export(&c, &p, &progress);
         }
         let Some(p) = rfd::FileDialog::new()
-            .add_filter("Bookmarks", &["html", "htm", "json"])
+            .add_filter("Bookmarks", &["html", "htm", "json", "stash"])
             .pick_file()
         else {
             return Ok(String::new());
         };
+        if p.extension().and_then(|x| x.to_str()) == Some("stash") {
+            return backup::restore(&mut c, &p, &progress);
+        }
         let raw = fs::read_to_string(p).map_err(err)?;
         let backup = raw.trim_start().starts_with('[');
         let items: Vec<V> = if backup {
@@ -1179,30 +1174,18 @@ async fn transfer(export: bool) -> R<String> {
                 .map(|a| json!({"title":a.text().collect::<String>(),"url":a.value().attr("href")}))
                 .collect()
         };
-        let mut n = 0;
+        let mut report = backup::Report::default();
         let total = items.len();
-        let tx = c.transaction().map_err(err)?;
-        for item in items {
-            if let Ok(true) = save(&tx, item.clone()) {
-                n += 1;
-                if backup {
-                    let id = tx.last_insert_rowid();
-                    let mut d = read(&tx, id)?;
-                    for k in ["favorite", "date", "category", "summary"] {
-                        if !item[k].is_null() {
-                            d[k] = item[k].clone()
-                        }
-                    }
-                    tx.execute(
-                        "UPDATE links SET data=?,stage=4 WHERE id=?",
-                        params![d.to_string(), id],
-                    )
-                    .map_err(err)?;
-                }
-            }
+        let tx = c
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        for (i, item) in items.into_iter().enumerate() {
+            progress(i, total)?;
+            report.add(&tx, item, backup)?;
         }
+        progress(total, total)?;
         tx.commit().map_err(err)?;
-        Ok(format!("Saved {n} of {total} links"))
+        Ok(report.message())
     })
     .await
     .map_err(err)?
@@ -1271,6 +1254,7 @@ fn main() {
             thumbnails,
             visit,
             transfer,
+            backup::cancel_transfer,
             connect,
             retry,
             ai::ai_status,
