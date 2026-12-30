@@ -1,0 +1,9 @@
+name: Linux desktop dependencies
+description: Install shared Tauri build and test prerequisites
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf xdg-utils xvfb dbus
