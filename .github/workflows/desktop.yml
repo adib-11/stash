@@ -19,7 +19,58 @@ env:
   MACOSX_DEPLOYMENT_TARGET: '13.3'
   FEATURES: tauri/custom-protocol
 jobs:
+  web:
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.changes.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: changes
+        if: github.event_name == 'pull_request'
+        run: bash .github/pr-checks.sh >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: |
+          npm run check &
+          check=$!
+          npm run build
+          wait "$check"
+      - if: steps.changes.outputs.mode != 'web'
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend
+          path: dist
+          if-no-files-found: error
+          retention-days: 1
+
+  native:
+    needs: web
+    if: needs.web.outputs.mode == 'native'
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+          shared-key: macos-latest
+          save-if: 'false'
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend
+          path: dist
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features ${{ env.FEATURES }}
+
   desktop:
+    needs: web
+    if: needs.web.outputs.mode != 'native' && needs.web.outputs.mode != 'web'
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -56,20 +107,30 @@ jobs:
           workspaces: src-tauri
           shared-key: ${{ matrix.os }}
           save-if: ${{ github.event_name != 'pull_request' }}
-      - run: npm ci
-      - run: npm run build
-      # The result does not depend on the platform.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend
+          path: dist
       - if: runner.os == 'Linux'
-        run: npm run check && cargo fmt --manifest-path src-tauri/Cargo.toml --check
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features ${{ env.FEATURES }}
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - uses: actions/cache@v6
         id: engine
         with:
           path: src-tauri/engine
           key: engine-${{ matrix.os }}-${{ hashFiles('.github/engine.sh') }}
-      - if: steps.engine.outputs.cache-hit != 'true'
+      - name: Run Rust tests alongside any engine build
         shell: bash
-        run: .github/engine.sh
+        env:
+          ENGINE_HIT: ${{ steps.engine.outputs.cache-hit }}
+        run: |
+          if [[ "$ENGINE_HIT" != true ]]; then
+            .github/engine.sh &
+            engine_pid=$!
+          fi
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features "$FEATURES" --message-format=json-render-diagnostics | tee cargo-output.txt
+          python tests/find_binary.py cargo-output.txt >> "$GITHUB_ENV"
+          if [[ -n "${engine_pid:-}" ]]; then wait "$engine_pid"; fi
       - shell: bash
         run: npx tauri build --bundles ${{ matrix.bundles }} --config src-tauri/tauri.${{ matrix.config }}.conf.json --config '{"build":{"beforeBuildCommand":""}}'
       # Test what people download, not the build tree.
@@ -111,7 +172,8 @@ jobs:
             "$py" tests/launch.py "$APP" screen.png
           fi
       - name: Set up AI and summarize a link with the installed engine
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features ${{ env.FEATURES }} setup_end_to_end -- --ignored --nocapture
+        shell: bash
+        run: '"$TEST_BINARY" --ignored --exact ai::tests::setup_end_to_end --nocapture'
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -127,6 +189,7 @@ jobs:
             src-tauri/target/release/bundle/*/*.dmg
             src-tauri/target/release/bundle/*/*-setup.exe
   release:
+    if: github.ref == 'refs/heads/main'
     needs: desktop
     runs-on: ubuntu-latest
     concurrency: release
