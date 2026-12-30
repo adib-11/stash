@@ -239,6 +239,8 @@
       pinned = x.id ?? null;
     }
     mode = name;
+    dialog.setAttribute("aria-label", name);
+    dialog.addEventListener("close", restoreFocus, { once: true });
     error = "";
     current = { ...x };
     await tick();
@@ -562,7 +564,7 @@
     {/if}
   {/if}
 </main>
-<dialog aria-label={mode} onclose={restoreFocus} bind:this={dialog} oncancel={() => (mode = "")}>
+<dialog bind:this={dialog} oncancel={() => (mode = "")}>
   <div class="line">
     <h2>{mode}</h2>
     <button title="Close" class="round" onclick={close}><X /></button>
