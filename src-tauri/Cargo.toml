@@ -21,6 +21,7 @@ base64="0.22"
 url="2"
 rfd="0.15"
 sha2="0.11"
+flate2="1"
 [profile.release]
 strip=true
 opt-level=2

@@ -298,35 +298,118 @@ async fn search(query: String, semantic: bool) -> R<Vec<V>> {
     .await
     .map_err(err)?
 }
-fn fetch(mut u: Url, limit: u64) -> Option<Vec<u8>> {
-    use std::net::{IpAddr, ToSocketAddrs};
-    for _ in 0..5 {
-        let host = u.host_str()?;
-        if !matches!(u.scheme(), "http" | "https") || u.port().is_some() {
-            return None;
+/// Whether another attempt can help.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Fail {
+    Retry,
+    Final,
+}
+fn public(ip: std::net::IpAddr) -> bool {
+    // ponytail: IPv4 only, add strict IPv6 checks if IPv6-only networks matter
+    matches!(ip, std::net::IpAddr::V4(ip) if !ip.is_private()&&!ip.is_loopback()&&!ip.is_link_local()&&!ip.is_multicast()&&ip.octets()[0]!=0&&ip.octets()[0]<224&&!(ip.octets()[0]==100&&(64..128).contains(&ip.octets()[1])))
+}
+fn failure(status: u16, challenge: bool) -> Fail {
+    // A bot challenge often uses 429 or 503, but waiting does not solve it.
+    if !challenge && (matches!(status, 408 | 425 | 429) || status >= 500) {
+        Fail::Retry
+    } else {
+        Fail::Final
+    }
+}
+/// Reads up to `limit` bytes. Slow HTML is still useful once its head has arrived.
+fn body(mut res: impl Read, limit: usize, html: bool, time: Duration) -> Result<Vec<u8>, Fail> {
+    let start = std::time::Instant::now();
+    let (mut b, mut buf) = (vec![], [0; 16384]);
+    let complete = loop {
+        if b.len() >= limit {
+            break true;
         }
-        let addr=(host,u.port_or_known_default()?).to_socket_addrs().ok()?.find(|a|matches!(a.ip(),IpAddr::V4(ip) if !ip.is_private()&&!ip.is_loopback()&&!ip.is_link_local()&&!ip.is_multicast()&&ip.octets()[0]!=0&&ip.octets()[0]<224&&!(ip.octets()[0]==100&&(64..128).contains(&ip.octets()[1]))))?;
+        if start.elapsed() > time {
+            break false;
+        }
+        match res.read(&mut buf) {
+            Ok(0) => break true,
+            Ok(n) => b.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break false,
+        }
+    };
+    b.truncate(limit);
+    if complete || html && b.windows(7).any(|w| w.eq_ignore_ascii_case(b"</head>")) {
+        Ok(b)
+    } else {
+        Err(Fail::Retry)
+    }
+}
+fn fetch(mut u: Url, limit: u64) -> Result<Vec<u8>, Fail> {
+    use std::net::ToSocketAddrs;
+    for _ in 0..5 {
+        let host = u.host_str().ok_or(Fail::Final)?;
+        if !matches!(u.scheme(), "http" | "https") || u.port().is_some() {
+            return Err(Fail::Final);
+        }
+        let addrs: Vec<_> = (host, u.port_or_known_default().ok_or(Fail::Final)?)
+            .to_socket_addrs()
+            .map_err(|_| Fail::Retry)?
+            .filter(|a| public(a.ip()))
+            .collect();
+        if addrs.is_empty() {
+            return Err(Fail::Final);
+        }
         let client = reqwest::blocking::Client::builder()
             .no_proxy()
-            .resolve(host, addr)
-            .timeout(Duration::from_secs(9))
+            .resolve_to_addrs(host, &addrs)
+            .connect_timeout(Duration::from_secs(10))
+            // Applies to the response headers and to each read, not to the whole page.
+            .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent("Mozilla/5.0 Stash/0.2")
+            .user_agent(concat!("Mozilla/5.0 Stash/", env!("CARGO_PKG_VERSION")))
             .build()
-            .ok()?;
-        let res = client.get(u.clone()).send().ok()?;
+            .map_err(|_| Fail::Retry)?;
+        let res = client
+            .get(u.clone())
+            .header("accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+            .header("accept-language", "en,*;q=0.5")
+            .header("accept-encoding", "gzip")
+            .send()
+            .map_err(|_| Fail::Retry)?;
+        let header = |k| res.headers().get(k).and_then(|v| v.to_str().ok());
         if res.status().is_redirection() {
-            u = u.join(res.headers().get("location")?.to_str().ok()?).ok()?;
+            u = header("location")
+                .and_then(|l| u.join(l).ok())
+                .ok_or(Fail::Final)?;
             continue;
         }
         if !res.status().is_success() {
-            return None;
+            let challenge = ["cf-mitigated", "x-vercel-mitigated"]
+                .iter()
+                .any(|k| header(k) == Some("challenge"));
+            return Err(failure(res.status().as_u16(), challenge));
         }
-        let mut b = vec![];
-        res.take(limit).read_to_end(&mut b).ok()?;
-        return Some(b);
+        let html = header("content-type").is_some_and(|v| v.contains("html"));
+        let gzip = header("content-encoding").is_some_and(|v| v.eq_ignore_ascii_case("gzip"));
+        let (limit, time) = (limit as usize, Duration::from_secs(25));
+        return if gzip {
+            body(flate2::read::MultiGzDecoder::new(res), limit, html, time)
+        } else {
+            body(res, limit, html, time)
+        };
     }
-    None
+    Err(Fail::Final)
+}
+/// Titles of sign-in and bot-check pages say nothing about the link.
+fn shell(title: &str) -> bool {
+    matches!(
+        title.trim().to_lowercase().as_str(),
+        "x" | "box"
+            | "just a moment..."
+            | "attention required! | cloudflare"
+            | "vercel security checkpoint"
+            | "access denied"
+            | "log in"
+            | "login"
+            | "sign in"
+    )
 }
 fn video_id(u: &Url) -> Option<String> {
     let id = match u.host_str()?.trim_start_matches("www.") {
@@ -348,35 +431,37 @@ fn video_id(u: &Url) -> Option<String> {
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
     .then_some(id)
 }
-fn metadata(u: &Url, video: bool) -> (String, String, String) {
+fn metadata(u: &Url, video: bool) -> Result<(String, String, String), Fail> {
     if let Some(id) = previews::status(u) {
-        return previews::post(&id)
-            .unwrap_or_else(|| (String::new(), String::new(), String::new()));
+        return previews::post(&id);
     }
     if video {
         let mut api = Url::parse("https://www.youtube.com/oembed").unwrap();
         api.query_pairs_mut()
             .append_pair("url", u.as_str())
             .append_pair("format", "json");
-        if let Some(v) = fetch(api, 50000).and_then(|b| serde_json::from_slice::<V>(&b).ok()) {
-            return (
+        if let Some(v) = fetch(api, 50000)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<V>(&b).ok())
+        {
+            return Ok((
                 s(&v, "title").into(),
                 format!("Video by {}", s(&v, "author_name")),
                 s(&v, "thumbnail_url").into(),
-            );
+            ));
         }
     }
-    let bytes = fetch(u.clone(), 1500000).unwrap_or_default();
+    let bytes = fetch(u.clone(), 1500000)?;
     if bytes.starts_with(b"\x89PNG")
         || bytes.starts_with(b"\xff\xd8")
         || bytes.starts_with(b"GIF8")
         || bytes.get(8..12) == Some(b"WEBP")
     {
-        return (
+        return Ok((
             u.path().rsplit('/').next().unwrap_or_default().into(),
             String::new(),
             u.to_string(),
-        );
+        ));
     }
     let page = Html::parse_document(&String::from_utf8_lossy(&bytes));
     let get = |sel: &str| {
@@ -398,8 +483,9 @@ fn metadata(u: &Url, video: bool) -> (String, String, String) {
             .find(|v| !v.trim().is_empty())
             .unwrap_or_default()
     };
-    (
-        short(&first(&["meta[property='og:title']", "title", "h1"]), 220),
+    let title = short(&first(&["meta[property='og:title']", "title", "h1"]), 220);
+    Ok((
+        if shell(&title) { String::new() } else { title },
         short(
             &first(&[
                 "meta[name=description]",
@@ -421,7 +507,7 @@ fn metadata(u: &Url, video: bool) -> (String, String, String) {
             "article figure img[src]",
             "main figure img[src]",
         ]),
-    )
+    ))
 }
 fn process(c: &mut Connection, id: i64, stage: i32) -> R<()> {
     let d = read(c, id)?;
@@ -438,15 +524,15 @@ fn process(c: &mut Connection, id: i64, stage: i32) -> R<()> {
     );
     if stage == 0 {
         let u = clean(s(&d, "url"))?;
-        let (title, desc, img) = metadata(&u, s(&d, "kind") == "Video");
+        let (title, desc, img) = metadata(&u, s(&d, "kind") == "Video").unwrap_or_default();
         if !img.is_empty() {
-            if let Some(b) = u.join(&img).ok().and_then(|v| fetch(v, 5000000)) {
+            if let Some(b) = u.join(&img).ok().and_then(|v| fetch(v, 5000000).ok()) {
                 pic = preview(&b)
             }
         }
         if pic.is_empty() && video_id(&u).is_some() {
             let id = video_id(&u).unwrap();
-            if let Some(bytes) = fetch(
+            if let Ok(bytes) = fetch(
                 Url::parse(&format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")).map_err(err)?,
                 3000000,
             ) {
@@ -679,6 +765,63 @@ fn main() {
 mod tests {
     use super::*;
     #[test]
+    fn fetch_rules() {
+        for ip in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "192.168.1.1",
+            "169.254.1.1",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(!public(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(public("93.184.216.34".parse().unwrap()));
+        assert_eq!(
+            fetch(clean("http://192.168.1.1/#").unwrap(), 10),
+            Err(Fail::Final)
+        );
+        for s in [408, 425, 429, 500, 503] {
+            assert_eq!(failure(s, false), Fail::Retry);
+            assert_eq!(failure(s, true), Fail::Final);
+        }
+        for s in [401, 403, 404, 410] {
+            assert_eq!(failure(s, false), Fail::Final);
+        }
+        assert!(shell("Just a moment...") && shell("X") && !shell("X marks the spot"));
+    }
+    #[test]
+    fn slow_pages_keep_their_head() {
+        struct Stall(&'static [u8]);
+        impl Read for Stall {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                match self.0.read(b)? {
+                    0 => Err(std::io::ErrorKind::TimedOut.into()),
+                    n => Ok(n),
+                }
+            }
+        }
+        let t = Duration::from_secs(5);
+        let page = b"<html><head><title>A</title></HEAD><p>";
+        assert_eq!(body(Stall(page), 99, true, t).unwrap(), page);
+        assert_eq!(body(Stall(page), 99, false, t), Err(Fail::Retry));
+        assert_eq!(body(Stall(b"<html><head>"), 99, true, t), Err(Fail::Retry));
+        assert_eq!(body(&page[..], 6, false, t).unwrap(), b"<html>");
+        let mut z = flate2::write::GzEncoder::new(vec![], Default::default());
+        z.write_all(&[0; 100000]).unwrap();
+        let z = z.finish().unwrap();
+        assert_eq!(
+            body(flate2::read::MultiGzDecoder::new(&z[..]), 5000, false, t)
+                .unwrap()
+                .len(),
+            5000
+        );
+    }
+    #[test]
     fn preview_routes() {
         assert_eq!(
             previews::status(&clean("mobile.twitter.com/i/web/status/123?foo=1").unwrap())
@@ -687,6 +830,10 @@ mod tests {
         );
         assert_eq!(
             previews::status(&clean("x.com/person/status/123/video/1").unwrap()).as_deref(),
+            Some("123")
+        );
+        assert_eq!(
+            previews::status(&clean("x.com/person/article/123").unwrap()).as_deref(),
             Some("123")
         );
         assert!(previews::status(&clean("notx.com/a/status/123").unwrap()).is_none());
