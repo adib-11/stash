@@ -68,6 +68,8 @@
   type Page = {
     ids: number[];
     changed: Item[];
+    suggest: string | null;
+    combined: boolean;
     selected: Item | null;
     total: number;
     size: number;
@@ -86,6 +88,8 @@
     kind = $state("All"),
     query = $state(""),
     semantic = $state(false),
+    suggestion = $state<string | null>(null),
+    combined = $state(false),
     busy = $state(false),
     filter = $state(""),
     seed = $state(Math.random()),
@@ -169,6 +173,8 @@
       items = [...next.values()];
       cursor = result.cursor;
       total = result.total;
+      suggestion = result.suggest;
+      combined = result.combined;
       size = result.size;
       incomplete = result.retry;
       groups = result.groups;
@@ -236,6 +242,27 @@
       clearTimeout(aiTimer);
     };
   });
+  type SavedSearch = { query: string; semantic: boolean };
+  function readSearches(): SavedSearch[] {
+    try {
+      const stored = JSON.parse(localStorage.savedSearches ?? "[]");
+      return Array.isArray(stored) ? stored.filter(x => x && typeof x.query === "string" && typeof x.semantic === "boolean") : [];
+    } catch { return []; }
+  }
+  let searches = $state.raw<SavedSearch[]>(readSearches());
+  function setSearches(rows: SavedSearch[]) {
+    try {
+      localStorage.savedSearches = JSON.stringify(rows);
+      searches = rows;
+    } catch { say("Could not store saved searches on this device."); }
+  }
+  function runSearch(saved: SavedSearch) {
+    close();
+    go("Library");
+    semantic = saved.semantic;
+    query = saved.query;
+  }
+  const isSaved = $derived(searches.some(x => x.query === query.trim() && x.semantic === semantic));
   type View = ReturnType<typeof snapshot>;
   let back = $state.raw<View[]>([]), forward = $state.raw<View[]>([]);
   let restoreY: number | null = null;
@@ -671,7 +698,20 @@
           </p>{/each}
       </div>
     {:else}
-      {#if query && semantic}<p>Closest matches by meaning</p>{/if}
+      {#if query.trim()}
+        <div class="actions search-summary">
+          <small>{combined ? "Keyword and meaning" : "Keyword and field filters"}</small>
+          <button class="ghost" onclick={() => show("Search tips")}>Saved searches</button>
+          {#if !isSaved}
+            <button class="ghost" onclick={() => setSearches([{query: query.trim(),semantic}, ...searches])}>
+              <Bookmark />Save query
+            </button>
+          {/if}
+        </div>
+      {/if}
+      {#if !items.length && suggestion}
+        <button class="ghost" onclick={() => {remember(); query = suggestion ?? "";}}>Search for “{suggestion}” instead</button>
+      {/if}
       {#if items.length}
         <Windowed {items} {compact} {total} {pinned} more={async () => { if (!pending && cursor) await refresh(true); }}>
           {#snippet children(x)}
@@ -918,7 +958,7 @@
       <Puzzle />Browser extension
     </button>
     <button class="option" onclick={() => show("Search tips")}>
-      <Command />Keyboard and search
+      <Command />Shortcuts and saved searches
     </button>
   {:else if mode === "On-device AI"}
     <p>
@@ -960,12 +1000,24 @@
     <button class="primary" onclick={() => act("connect")}>
       Connect Chrome
     </button>
-  {:else if mode === "Search tips"}<p>
+  {:else if mode === "Search tips"}
+    {#if searches.length}
+      <h3>Saved searches</h3>
+      {#each searches as saved}
+        <div class="line">
+          <button class="option saved-query" onclick={() => runSearch(saved)}>
+            {#if saved.semantic}<Sparkles />{/if}{saved.query}
+          </button>
+          <button class="round" aria-label={`Forget query ${saved.query}`} onclick={() => setSearches(searches.filter(x => x !== saved))}><X /></button>
+        </div>
+      {/each}
+    {/if}
+    <p>
       {modKey}N saves one or more links. {modKey}K focuses search.
     </p>
     <p>
-      Search titles, tags, URLs and notes. Select the sparkle in the search
-      field to rank links by meaning using the local model.
+      Filter with site:example.org, tag:design, type:video, topic:art, collection:work or note:idea. Combine these with is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
+      field to combine keyword matches with local similarity. Keyword search still works when the model is unavailable.
     </p>
   {:else if mode === "Import bookmarks"}<p>
       Choose a browser bookmarks HTML file, a .stash backup or a legacy Stash JSON backup.

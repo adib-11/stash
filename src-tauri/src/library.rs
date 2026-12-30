@@ -67,7 +67,7 @@ pub(super) fn migrate_vectors(c: &Connection, model: &str) -> R<()> {
     c.execute("DELETE FROM vector_format", []).map_err(err)?;
     c.execute("INSERT INTO vector_format VALUES(1,?)", [model])
         .map_err(err)?;
-    c.execute_batch("PRAGMA user_version=3;").map_err(err)
+    Ok(())
 }
 
 fn similarity(bytes: &[u8], query: &[f32]) -> Option<f32> {
@@ -119,6 +119,191 @@ fn query_vector(query: &str) -> R<Vec<f32>> {
         .lock()
         .map_err(err)?
         .get(ai::embedding_model(), query, embed))
+}
+
+// Rebuild inside init's immediate transaction. Query and trigger projections
+// share the same fields and weights. Only these trusted names enter the SQL.
+pub(super) fn index_fields(c: &Connection) -> R<()> {
+    let fields = [
+        "title",
+        "tags",
+        "collection",
+        "category",
+        "domain",
+        "url",
+        "notes",
+        "description",
+        "summary",
+        "kind",
+    ];
+    let columns = fields.join(",");
+    let projection = |source: &str| {
+        fields
+            .iter()
+            .map(|key| format!("json_extract({source},'$.{key}')"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let existing = projection("data");
+    let new = projection("new.data");
+    c.execute_batch(&format!(
+        "
+      DROP TRIGGER IF EXISTS ins;
+      DROP TRIGGER IF EXISTS upd;
+      DROP TRIGGER IF EXISTS del;
+      DROP TABLE IF EXISTS search_terms;
+      DROP TABLE IF EXISTS idx;
+      CREATE VIRTUAL TABLE idx USING fts5({columns},tokenize='unicode61 remove_diacritics 2');
+      CREATE VIRTUAL TABLE search_terms USING fts5vocab(idx,'row');
+      INSERT INTO idx(idx,rank) VALUES('rank','bm25(8,6,4,4,3,2,4,1,2,1)');
+      INSERT INTO idx(rowid,{columns}) SELECT id,{existing} FROM links;
+      CREATE TRIGGER ins AFTER INSERT ON links BEGIN
+        INSERT INTO idx(rowid,{columns}) VALUES(new.id,{new});
+      END;
+      CREATE TRIGGER upd AFTER UPDATE OF data ON links WHEN new.data IS NOT old.data BEGIN
+        INSERT OR REPLACE INTO idx(rowid,{columns}) VALUES(new.id,{new});
+      END;
+      CREATE TRIGGER del AFTER DELETE ON links BEGIN DELETE FROM idx WHERE rowid=old.id; END;
+      PRAGMA user_version=4;"
+    ))
+    .map_err(err)
+}
+
+// Keep filter values out of embedding prompts. Use the same constraints for
+// lexical and vector candidates, including when the model is unavailable.
+#[derive(Default)]
+struct Terms {
+    text: String,
+    fields: String,
+    conditions: Vec<&'static str>,
+    params: Vec<Value>,
+}
+fn terms(query: &str) -> Terms {
+    let mut out = Terms::default();
+    let mut words = Vec::new();
+    let mut filters = Vec::new();
+    for part in query.split_whitespace() {
+        let condition = match part {
+            "is:broken" => Some("links.note IN ('offline','blocked')"),
+            "is:private" => Some("links.note='private'"),
+            "has:notes" => Some("coalesce(json_extract(links.data,'$.notes'),'')<>''"),
+            "has:preview" => Some("links.thumb<>''"),
+            "no:preview" => Some("links.thumb=''"),
+            _ => None,
+        };
+        if let Some(condition) = condition {
+            out.conditions.push(condition);
+            continue;
+        }
+        if let Some((name, value)) = part.split_once(':') {
+            if matches!(name, "before" | "after")
+                && value.len() == 10
+                && value.bytes().enumerate().all(|(i, c)| {
+                    if i == 4 || i == 7 {
+                        c == b'-'
+                    } else {
+                        c.is_ascii_digit()
+                    }
+                })
+            {
+                out.conditions.push(if name == "before" {
+                    "json_extract(links.data,'$.date')<unixepoch(?)"
+                } else {
+                    "json_extract(links.data,'$.date')>=unixepoch(?)"
+                });
+                out.params.push(Value::Text(value.into()));
+                continue;
+            }
+            let column = match name {
+                "tag" => "tags",
+                "site" => "domain",
+                "type" => "kind",
+                "note" => "notes",
+                "collection" => "collection",
+                "topic" => "category",
+                _ => "",
+            };
+            let term = keyword(value);
+            if !column.is_empty() && !term.is_empty() {
+                filters.push(format!("{column} : ({term})"));
+                continue;
+            }
+        }
+        words.push(part)
+    }
+    out.text = words.join(" ");
+    out.fields = filters.join(" AND ");
+    out
+}
+
+fn one_edit(left: &[char], right: &[char]) -> bool {
+    if left.len().abs_diff(right.len()) > 1 {
+        return false;
+    }
+    let prefix = left.iter().zip(right).take_while(|(a, b)| a == b).count();
+    let (a, b) = (&left[prefix..], &right[prefix..]);
+    match a.len().cmp(&b.len()) {
+        std::cmp::Ordering::Greater => a[1..] == *b,
+        std::cmp::Ordering::Less => *a == b[1..],
+        std::cmp::Ordering::Equal => {
+            !a.is_empty()
+                && (a[1..] == b[1..]
+                    || (a.len() > 1 && a[0] == b[1] && a[1] == b[0] && a[2..] == b[2..]))
+        }
+    }
+}
+
+// Bound dictionary work and offer corrections without rewriting a user's query.
+fn suggestion(c: &Connection, query: &str) -> R<Option<String>> {
+    if !(4..=48).contains(&query.len()) || !query.chars().all(char::is_alphanumeric) {
+        return Ok(None);
+    }
+    let input = query.to_lowercase();
+    let letters = input.chars().collect::<Vec<_>>();
+    let prefix = letters[0].to_string();
+    let mut st = c
+        .prepare_cached("SELECT term,doc FROM search_terms WHERE term>=? AND term<? LIMIT 1500")
+        .map_err(err)?;
+    let mut rows = st
+        .query([&prefix, &format!("{prefix}\u{10ffff}")])
+        .map_err(err)?;
+    let mut best = None;
+    let mut highest = 0i64;
+    while let Some(row) = rows.next().map_err(err)? {
+        let word: String = row.get(0).map_err(err)?;
+        let count: i64 = row.get(1).map_err(err)?;
+        if count > highest
+            && word.len() <= 52
+            && one_edit(&letters, &word.chars().collect::<Vec<_>>())
+        {
+            best = Some(word);
+            highest = count;
+        }
+    }
+    Ok(best)
+}
+
+fn fuse(mut semantic: Vec<Hit>, lexical: Vec<Hit>) -> Vec<Hit> {
+    let mut scores = HashMap::new();
+    for (rank, hit) in semantic.iter().enumerate() {
+        scores.insert(hit.id, 1.0 / (61 + rank) as f64);
+    }
+    for (rank, hit) in lexical.into_iter().enumerate() {
+        let score = 1.0 / (61 + rank) as f64;
+        if let Some(current) = scores.get_mut(&hit.id) {
+            *current += score
+        } else {
+            scores.insert(hit.id, score);
+            semantic.push(hit)
+        }
+    }
+    semantic.sort_by(|a, b| {
+        scores[&b.id]
+            .total_cmp(&scores[&a.id])
+            .then(b.id.cmp(&a.id))
+    });
+    semantic.truncate(30);
+    semantic
 }
 
 const PAGE: usize = 48;
@@ -249,13 +434,35 @@ impl Matches {
         let mut args = Vec::new();
         let mut from = String::from("FROM cards");
         let mut filters = vec!["1"];
-        let term = keyword(&req.query);
+        let Terms {
+            text,
+            fields: constraints,
+            conditions,
+            params,
+        } = terms(&req.query);
+        let term = [
+            constraints,
+            if req.semantic {
+                String::new()
+            } else {
+                keyword(&text)
+            },
+        ]
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" AND ");
         let mut order = String::from("0.0");
-        if !term.is_empty() && !req.semantic {
+        if !term.is_empty() {
             from.push_str(" JOIN idx ON idx.rowid=cards.id");
             filters.push("idx MATCH ?");
             args.push(Value::Text(term));
             order = "idx.rank".into();
+        }
+        if !conditions.is_empty() {
+            from.push_str(" JOIN links ON links.id=cards.id");
+            filters.extend(conditions);
+            args.extend(params);
         }
         if let Some(seed) = req.shuffle {
             // A fixed integer multiplier keeps each shuffle stable across pages.
@@ -265,7 +472,7 @@ impl Matches {
             filters.push("favorite=1");
         }
         if !req.kind.is_empty() && req.kind != "All" {
-            filters.push("kind=?");
+            filters.push("cards.kind=?");
             args.push(Value::Text(req.kind.clone()));
         }
         if !req.group.is_empty() {
@@ -408,7 +615,21 @@ fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
     let (total, hits) = if vector.is_empty() {
         matches.window(&tx, req, limit)?
     } else {
-        matches.nearest(&tx, vector)?
+        let (_, semantic) = matches.nearest(&tx, vector)?;
+        if req.semantic && !keyword(&terms(&req.query).text).is_empty() {
+            let exact = Request {
+                query: req.query.clone(),
+                kind: req.kind.clone(),
+                favorites: req.favorites,
+                group: req.group.clone(),
+                ..Default::default()
+            };
+            let (_, lexical) = Matches::new(&exact).window(&tx, &exact, 30)?;
+            let hits = fuse(semantic, lexical);
+            (hits.len(), hits)
+        } else {
+            (semantic.len(), semantic)
+        }
     };
     let known: HashMap<_, _> = req.known.iter().copied().collect();
     let mut changed = vec![];
@@ -434,8 +655,13 @@ fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
     let size: i64 = tx
         .query_row("SELECT count(*) FROM cards", [], |r| r.get(0))
         .map_err(err)?;
+    let suggest = if total == 0 {
+        suggestion(&tx, &req.query)?
+    } else {
+        None
+    };
     Ok(
-        json!({"ids":ids,"changed":changed,"selected":selected,"cursor":cursor,"total":total,"size":size,"retry":retry,"groups":groups(&tx)?}),
+        json!({"suggest":suggest,"combined":!vector.is_empty(),"ids":ids,"changed":changed,"selected":selected,"cursor":cursor,"total":total,"size":size,"retry":retry,"groups":groups(&tx)?}),
     )
 }
 
@@ -445,7 +671,7 @@ static ACTIVE: std::sync::Mutex<(u64, Option<rusqlite::InterruptHandle>)> =
     std::sync::Mutex::new((0, None));
 
 #[tauri::command]
-pub async fn page(request: Request) -> R<V> {
+pub async fn page(mut request: Request) -> R<V> {
     let ticket = {
         let mut active = ACTIVE.lock().map_err(err)?;
         if let Some(handle) = active.1.take() {
@@ -455,15 +681,15 @@ pub async fn page(request: Request) -> R<V> {
         active.0
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let vector = if request.semantic && !request.query.is_empty() {
-            let v = query_vector(&request.query)?;
-            if v.is_empty() {
-                return Err("Local search model unavailable".into());
-            }
-            v
+        let prompt = terms(&request.query).text;
+        let vector = if request.semantic && !prompt.is_empty() {
+            query_vector(&prompt).unwrap_or_default()
         } else {
             vec![]
         };
+        if vector.is_empty() {
+            request.semantic = false;
+        }
         with_reader(|c| {
             {
                 let mut active = ACTIVE.lock().map_err(err)?;
@@ -518,7 +744,7 @@ mod tests {
         )
         .unwrap();
         let c = init(init(c).unwrap()).unwrap();
-        assert_eq!(schema_version(&c).unwrap(), 3);
+        assert_eq!(schema_version(&c).unwrap(), 4);
         assert_eq!(load(&c, &Request::default())["ids"], json!([3, 2, 1]));
     }
 
@@ -608,6 +834,113 @@ mod tests {
             read_page(&c, &Request::default(), &[1.; 384], false).unwrap()["ids"],
             json!([1])
         );
+    }
+
+    #[test]
+    fn filter_dates_notes_type_and_suggest() {
+        let c = fixture(2);
+        c.execute_batch("UPDATE links SET data=json_set(data,'$.date',1600000000,'$.notes','orchids'),note='blocked' WHERE id=1;").unwrap();
+        let query = |q: &str| {
+            load(
+                &c,
+                &Request {
+                    query: q.into(),
+                    kind: "Website".into(),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(
+            query("test has:notes after:2020-01-01 before:2021-01-01 is:broken")["ids"],
+            json!([1])
+        );
+        assert_eq!(query("orhcids")["suggest"], "orchids");
+        assert_eq!(query("orchds")["suggest"], "orchids");
+        assert_eq!(query("has:preview")["total"], 0);
+        assert_eq!(query("no:preview site:example")["total"], 2);
+    }
+    #[test]
+    fn upgrade_serialized_index_without_losing_links() {
+        let c = fixture(4);
+        c.execute_batch(
+            "DROP TRIGGER ins; DROP TRIGGER upd; DROP TRIGGER del;
+            DROP TABLE idx; CREATE VIRTUAL TABLE idx USING fts5(body);
+            INSERT INTO idx(rowid,body) SELECT id,data FROM links;
+            PRAGMA user_version=3;",
+        )
+        .unwrap();
+        let c = init(c).unwrap();
+        assert_eq!(
+            load(
+                &c,
+                &Request {
+                    query: "favorite".into(),
+                    ..Default::default()
+                }
+            )["total"],
+            0
+        );
+        assert_eq!(
+            load(
+                &c,
+                &Request {
+                    query: "test".into(),
+                    ..Default::default()
+                }
+            )["total"],
+            4
+        );
+        c.execute_batch("UPDATE links SET data=json_set(data,'$.title','Violet') WHERE id=1;")
+            .unwrap();
+        assert_eq!(
+            load(
+                &c,
+                &Request {
+                    query: "Violet".into(),
+                    ..Default::default()
+                }
+            )["ids"],
+            json!([1])
+        );
+    }
+
+    #[test]
+    fn searchable_fields_and_hybrid_ranking() {
+        let c = fixture(2);
+        c.execute_batch("UPDATE links SET data=json_set(data,'$.title','Café','$.tags','design','$.notes','বাংলা') WHERE id=1;
+        UPDATE links SET data=json_set(data,'$.description','café'),vec=x'0000803f' WHERE id=2;").unwrap();
+        let query = |q: &str| {
+            load(
+                &c,
+                &Request {
+                    query: q.into(),
+                    ..Default::default()
+                },
+            )["ids"]
+                .clone()
+        };
+        assert_eq!(query("favorite"), json!([]));
+        assert_eq!(query("cafe"), json!([1, 2]));
+        assert_eq!(query("site:example.org tag:design note:বাংলা"), json!([1]));
+        assert_eq!(query("type:website collection:shared"), json!([2, 1]));
+        let hybrid = |q: &str| {
+            read_page(
+                &c,
+                &Request {
+                    query: q.into(),
+                    semantic: true,
+                    ..Default::default()
+                },
+                &[1.],
+                false,
+            )
+            .unwrap()["ids"]
+                .clone()
+        };
+        assert_eq!(hybrid("cafe"), json!([2, 1]));
+        assert_eq!(hybrid("tag:design cafe"), json!([1]));
+        c.execute_batch("DELETE FROM links WHERE id=1").unwrap();
+        assert_eq!(query("tag:design"), json!([]));
     }
 
     #[test]
