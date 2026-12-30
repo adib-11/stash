@@ -53,15 +53,16 @@ jobs:
   native:
     needs: web
     if: needs.web.outputs.mode == 'native'
-    runs-on: macos-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-deps
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
-          shared-key: macos-latest
+          shared-key: ubuntu-22.04
           save-if: 'false'
       - uses: actions/download-artifact@v8
         with:
@@ -94,11 +95,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: Linux desktop dependencies
+      - uses: ./.github/actions/linux-deps
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf xdg-utils xvfb dbus
       # Keeps compiled dependencies, also after a version bump. Pull requests read what main saved.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
