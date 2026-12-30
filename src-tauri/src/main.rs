@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod ai;
+#[cfg(test)]
+mod bench;
 #[cfg(any(not(target_os = "macos"), test))]
 #[cfg_attr(test, allow(dead_code))]
 mod chromium;
