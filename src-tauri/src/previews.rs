@@ -20,7 +20,7 @@ pub fn post(id: &str) -> Option<(String, String, String)> {
         "https://publish.twitter.com/oembed?url=https://twitter.com/i/status/{id}"
     ))
     .ok()?;
-    let v: V = serde_json::from_slice(&fetch(api, 100000)?).ok()?;
+    let v: V = serde_json::from_slice(&fetch(api, 100000).ok()?).ok()?;
     let html = Html::parse_fragment(s(&v, "html"));
     let p = html.select(&Selector::parse("blockquote p").ok()?).next()?;
     let body = short(
@@ -51,58 +51,173 @@ fn render(input: &str) -> Option<String> {
     }
     String::from_utf8(output.stdout).ok()
 }
-fn capture(u: &Url) -> Option<String> {
+/// What the browser render found. Any field can be empty.
+#[derive(Default)]
+struct Shot {
+    pic: String,
+    title: String,
+    text: String,
+}
+/// Reads the renderer's answer for a page: base64 image, title, description and visible text.
+fn page(out: &str) -> Option<Shot> {
+    let v: V = serde_json::from_str(out).ok()?;
+    let description = s(&v, "description").trim();
+    Some(Shot {
+        pic: B
+            .decode(s(&v, "image").trim())
+            .map(|b| super::preview(&b))
+            .unwrap_or_default(),
+        title: s(&v, "title").into(),
+        text: if description.is_empty() {
+            s(&v, "text").into()
+        } else {
+            description.into()
+        },
+    })
+}
+fn capture(u: &Url) -> Result<Shot, Fail> {
     if let Some(id) = status(u) {
-        let result: V = serde_json::from_str(&render(&id)?).ok()?;
-        for value in result["images"].as_array()?.iter().take(3) {
+        let out = render(&id).ok_or(Fail::Retry)?;
+        let result: V = serde_json::from_str(&out).map_err(|_| Fail::Retry)?;
+        let mut outcome = Ok(Shot::default());
+        for value in result["images"].as_array().into_iter().flatten().take(3) {
             let Ok(url) = Url::parse(value.as_str().unwrap_or_default()) else {
                 continue;
             };
             if url.host_str() != Some("pbs.twimg.com") || url.scheme() != "https" {
                 continue;
             }
-            if let Some(bytes) = fetch(url, 6000000) {
-                let pic = preview(&bytes);
-                if !pic.is_empty() {
-                    return Some(pic);
+            match fetch(url, 6000000) {
+                Ok(bytes) => {
+                    let pic = preview(&bytes);
+                    if !pic.is_empty() {
+                        return Ok(Shot {
+                            pic,
+                            ..Shot::default()
+                        });
+                    }
                 }
+                Err(f) => outcome = Err(f),
             }
         }
-        return None;
+        return outcome;
     }
     // Only render reachable public documents, using the same destination checks as metadata.
     let bytes = fetch(u.clone(), 65536)?;
-    if bytes.is_empty() {
-        return None;
-    }
     if !String::from_utf8_lossy(&bytes)
         .to_lowercase()
         .contains("<html")
     {
-        return None;
+        return Ok(Shot::default());
     }
-    let out = render(u.as_str())?;
-    Some(preview(&B.decode(out.trim()).ok()?))
+    render(u.as_str())
+        .and_then(|out| page(&out))
+        .ok_or(Fail::Retry)
 }
 
-#[tauri::command]
-pub fn retry_preview(id: i64) -> R<()> {
-    db()?.execute("UPDATE links SET stage=0,data=json_remove(data,'$.previewAttempt') WHERE id=? AND thumb=''",[id]).map_err(err)?;
-    Ok(())
+fn next(c: &Connection, now: i64) -> Option<(i64, String)> {
+    c.query_row(&format!("SELECT id,url FROM links WHERE stage>0 AND due<=? AND ((thumb='' AND json_extract(data,'$.previewAttempt') IS NULL) OR {NEEDS_TEXT}) ORDER BY id DESC LIMIT 1"),[now],|r|Ok((r.get(0)?,r.get(1)?))).ok()
+}
+/// Stores a render, or schedules another attempt.
+fn store(c: &mut Connection, id: i64, u: &Url, shot: Result<Shot, Fail>, now: i64) -> R<()> {
+    let tx = c
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(err)?;
+    let stage: i64 = tx
+        .query_row("SELECT stage FROM links WHERE id=?", [id], |r| r.get(0))
+        .map_err(err)?;
+    if stage == 0 {
+        // The user asked for a fresh start meanwhile.
+        return Ok(());
+    }
+    match shot {
+        Ok(shot) => {
+            tx.execute("UPDATE links SET thumb=CASE WHEN thumb='' THEN ?1 ELSE thumb END,due=0,data=json_set(data,'$.previewAttempt',1) WHERE id=?2",params![shot.pic,id]).map_err(err)?;
+            fill(&tx, id, &shot.title, &shot.text)?;
+        }
+        Err(Fail::Retry) if postpone(&tx, id, now)? => {}
+        Err(f) => {
+            give_up(&tx, id, u, f)?;
+            tx.execute(
+                "UPDATE links SET data=json_set(data,'$.previewAttempt',1) WHERE id=?",
+                [id],
+            )
+            .map_err(err)?;
+        }
+    }
+    tx.commit().map_err(err)
 }
 
 pub fn worker() -> R<()> {
-    let c = db()?;
+    let mut c = db()?;
     loop {
-        let task=c.query_row("SELECT id,url FROM links WHERE stage>0 AND thumb='' AND json_extract(data,'$.previewAttempt') IS NULL ORDER BY id DESC LIMIT 1",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)));
-        if let Ok((id, raw)) = task {
-            let pic = clean(&raw)
-                .ok()
-                .and_then(|u| capture(&u))
-                .unwrap_or_default();
-            c.execute("UPDATE links SET thumb=?1,data=json_set(data,'$.previewAttempt',1) WHERE id=?2 AND thumb='' AND stage>0",params![pic,id]).map_err(err)?;
-        } else {
+        let done = next(&c, now()).is_some_and(|(id, raw)| {
+            clean(&raw)
+                .and_then(|u| {
+                    let shot = capture(&u);
+                    store(&mut c, id, &u, shot, now())
+                })
+                .is_ok()
+        });
+        if !done {
             thread::sleep(Duration::from_secs(2))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn link(title: &str) -> (Connection, Url) {
+        let c = init(Connection::open_in_memory().unwrap()).unwrap();
+        save(&c, json!({"url":"a.com","title":title})).unwrap();
+        c.execute("UPDATE links SET stage=2,vec='[1]'", []).unwrap();
+        (c, clean("a.com").unwrap())
+    }
+    #[test]
+    fn render_supplies_missing_text() {
+        let (mut c, u) = link("Mine");
+        let image = B.encode(include_bytes!("../icons/32x32.png"));
+        // No summary is written until the render had its chance to find text.
+        assert_eq!(super::super::next(&c, true, true, 0), None);
+        assert_eq!(next(&c, 0).unwrap().0, 1);
+        let shot = page(
+            &json!({"image":image,"title":"Theirs","description":"","text":"Visible words"})
+                .to_string(),
+        );
+        store(&mut c, 1, &u, Ok(shot.unwrap()), 0).unwrap();
+        let row = list(&c, "", vec![]).unwrap().remove(0);
+        assert_eq!(s(&row, "title"), "Mine");
+        assert_eq!(s(&row, "description"), "Visible words");
+        assert!(row["previewSize"].as_i64().unwrap() > 40);
+        // The category, embedding and summary are made again.
+        assert_eq!(super::super::next(&c, true, true, 0), Some((1, 1)));
+        assert_eq!(next(&c, 0), None);
+    }
+    #[test]
+    fn render_failures_back_off_then_release_the_summary() {
+        let (mut c, u) = link("Title only");
+        let mut at = 0;
+        for wait in BACKOFF {
+            store(&mut c, 1, &u, Err(Fail::Retry), at).unwrap();
+            assert_eq!(next(&c, at + wait - 1), None);
+            at += wait;
+            assert!(next(&c, at).is_some());
+        }
+        store(&mut c, 1, &u, Err(Fail::Retry), at).unwrap();
+        assert_eq!(next(&c, i64::MAX), None);
+        assert_eq!(super::super::next(&c, true, true, at), Some((1, 3)));
+    }
+    #[test]
+    fn empty_and_late_renders() {
+        let (mut c, u) = link("");
+        store(&mut c, 1, &u, Ok(Shot::default()), 0).unwrap();
+        c.execute("UPDATE links SET stage=4", []).unwrap();
+        assert_eq!(list(&c, "", vec![]).unwrap()[0]["state"], "text");
+        // A retry that started meanwhile wins over an older render.
+        super::super::requeue(&c, &[1]).unwrap();
+        store(&mut c, 1, &u, Err(Fail::Final), 0).unwrap();
+        assert!(read(&c, 1).unwrap()["previewAttempt"].is_null());
+        assert!(page("not json").is_none());
     }
 }
