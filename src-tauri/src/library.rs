@@ -106,9 +106,12 @@ impl QueryCache {
     }
 }
 
+static CACHE: std::sync::LazyLock<std::sync::Mutex<QueryCache>> =
+    std::sync::LazyLock::new(Default::default);
+pub(super) fn querying() -> bool {
+    matches!(CACHE.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+}
 fn query_vector(query: &str) -> R<Vec<f32>> {
-    static CACHE: std::sync::LazyLock<std::sync::Mutex<QueryCache>> =
-        std::sync::LazyLock::new(Default::default);
     if !ai::ready("bge") {
         return Err("Local search model unavailable".into());
     }
