@@ -68,6 +68,9 @@ struct Shot {
 /// Reads the renderer's answer for a page: base64 image, title, description and visible text.
 fn page(out: &str) -> Option<Shot> {
     let v: V = serde_json::from_str(out).ok()?;
+    if v["login"] == true || shell(s(&v, "title")) {
+        return None;
+    }
     let description = s(&v, "description").trim();
     Some(Shot {
         pic: B
@@ -83,6 +86,11 @@ fn page(out: &str) -> Option<Shot> {
     })
 }
 fn capture(u: &Url) -> Result<Shot, Fail> {
+    // Without a browser there is nothing to wait for. Retry works once one is installed.
+    #[cfg(not(target_os = "macos"))]
+    if !crate::chromium::available() {
+        return Ok(Shot::default());
+    }
     if let Some(id) = status(u) {
         let out = render(&id).ok_or(Fail::Retry)?;
         let result: V = serde_json::from_str(&out).map_err(|_| Fail::Retry)?;
@@ -107,19 +115,33 @@ fn capture(u: &Url) -> Result<Shot, Fail> {
                 Err(f) => outcome = Err(f),
             }
         }
-        return outcome;
+        // A post without media still has its own card. Its title and text only describe the embed.
+        let card = page(&out).map(|p| p.pic).unwrap_or_default();
+        return if card.is_empty() {
+            outcome
+        } else {
+            Ok(Shot {
+                pic: card,
+                ..Shot::default()
+            })
+        };
     }
-    // Only render reachable public documents, using the same destination checks as metadata.
-    let bytes = fetch(u.clone(), 65536)?;
-    if !String::from_utf8_lossy(&bytes)
-        .to_lowercase()
-        .contains("<html")
-    {
-        return Ok(Shot::default());
-    }
-    render(u.as_str())
-        .and_then(|out| page(&out))
-        .ok_or(Fail::Retry)
+    let failure = match fetch(u.clone(), 65536) {
+        Ok(bytes)
+            if !String::from_utf8_lossy(&bytes)
+                .to_lowercase()
+                .contains("<html") =>
+        {
+            return Ok(Shot::default());
+        }
+        Ok(_) => Fail::Retry,
+        // The macOS helper refuses private addresses and HTTP errors itself, so it can still try
+        // pages that are too slow for, or closed to, a plain request. Chromium cannot do that.
+        Err(f) if cfg!(target_os = "macos") => f,
+        Err(f) => return Err(f),
+    };
+    let out = render(u.as_str()).ok_or(failure)?;
+    page(&out).ok_or(Fail::Final)
 }
 
 fn next(c: &Connection, now: i64) -> Option<(i64, String)> {

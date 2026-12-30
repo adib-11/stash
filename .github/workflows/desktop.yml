@@ -115,12 +115,11 @@ jobs:
           name: Stash-${{ runner.os }}-${{ runner.arch }}
           if-no-files-found: error
           path: |
-            src-tauri/target/release/bundle/**/*.deb
-            src-tauri/target/release/bundle/**/*.AppImage
-            src-tauri/target/release/bundle/**/*.dmg
-            src-tauri/target/release/bundle/**/*-setup.exe
+            src-tauri/target/release/bundle/*/*.deb
+            src-tauri/target/release/bundle/*/*.AppImage
+            src-tauri/target/release/bundle/*/*.dmg
+            src-tauri/target/release/bundle/*/*-setup.exe
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
     needs: desktop
     runs-on: ubuntu-latest
     permissions:
@@ -135,7 +134,6 @@ jobs:
           pattern: Stash-*
           path: in
       - run: |
-          test "v$(jq -r .version src-tauri/tauri.conf.json)" = "$TAG"
           shopt -s globstar
           mkdir out
           # Names without versions keep the README download links permanent.
@@ -145,4 +143,7 @@ jobs:
           mv in/Stash-Linux-X64/**/*.deb out/Stash-Linux.deb
           mv in/Stash-Linux-X64/**/*.AppImage out/Stash-Linux.AppImage
           cd out && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          test "v$(jq -r .version src-tauri/tauri.conf.json)" = "$TAG"
           gh release create "$TAG" out/* --verify-tag --title "Stash ${TAG#v}" --notes-file docs/release-notes.md
