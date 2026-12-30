@@ -8,3 +8,9 @@ Run with VoiceOver on macOS, NVDA on Windows and Orca on Linux. Repeat at 200% z
 - Press Enter to inspect. Tab through actions and press Escape to return to the same card, including after scrolling. Check editing and cancellation.
 - Import a backup and verify progress, completion and failures with keyboard only.
 - When bulk editing and recoverable trash ship, test selection without dragging, confirmation, undo, restoring and focus after removal.
+
+## Navigation and feedback
+
+- Use Space on a card to preview, then Escape to close. Copy the link and verify it in a local text editor.
+- Load a second page and scroll into it. Switch to Favorites, then use Alt+Left and Alt+Right or Cmd+[ and Cmd+] to check position and filter history.
+- With a test library, simulate a failed edit. The heart should change immediately, then revert and announce the error.
