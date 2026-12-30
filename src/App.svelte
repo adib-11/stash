@@ -212,6 +212,7 @@
     void kind;
     void seed;
     void navigation;
+    clearSelection();
     ++serial;
     clearTimeout(refreshTimer);
     pending = busy = true;
@@ -370,7 +371,57 @@
       if (current.url === url) error = "Copy failed. Select the URL above and copy it manually.";
     }
   }
+  let selecting = $state(false), chosen = $state.raw(new Set<number>());
+  let anchor: number | undefined;
+  let bulkText = $state(""), canUndo = $state(false);
+  type Removed = Pick<Item, "id" | "title" | "url">;
+  let removed = $state.raw<Removed[]>([]);
+  let moreTrash = $state(false);
+  function clearSelection() {
+    selecting = false;
+    anchor = undefined;
+    chosen = new Set();
+  }
+  function toggle(id: number, range: boolean) {
+    const next = new Set(chosen);
+    const start = items.findIndex(x => x.id === anchor);
+    const end = items.findIndex(x => x.id === id);
+    if (range && start >= 0) {
+      for (const x of items.slice(Math.min(start,end), Math.max(start,end)+1)) next.add(x.id);
+    } else if (!next.delete(id)) next.add(id);
+    chosen = next;
+    anchor = id;
+  }
+  async function trashPage(append = false) {
+    if (working) return;
+    working = true;
+    error = "";
+    try {
+      const rows = await invoke<Removed[]>("discarded", {before: append ? removed.at(-1)?.id : null});
+      removed = append ? [...removed, ...rows] : rows;
+      moreTrash = rows.length === 50;
+    } catch (e) { error = String(e); }
+    finally { working = false; }
+  }
+  async function organize(action: string, value = "", ids = [...chosen]) {
+    if (working) return;
+    working = true;
+    error = "";
+    try {
+      await invoke("organize", {ids, action, value});
+      canUndo = action !== "restore" && action !== "undo";
+      clearSelection();
+      if (dialog.open) close();
+      say(action === "undo" ? "Change undone" : action === "restore" ? "Resource restored" :
+        action === "trash" ? `${ids.length} moved to Trash` : `${ids.length} updated`);
+      await refresh();
+    } catch (e) {
+      if (dialog.open) error = String(e);
+      else say(String(e));
+    } finally { working = false; }
+  }
   function keys(e: KeyboardEvent) {
+    if (e.key === "Escape" && selecting && !dialog.open) clearSelection();
     if (e.isComposing || e.defaultPrevented) return;
     if (e.key === " " && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
       if (mode === "Resource" && document.activeElement === dialog.querySelector("button")) {
@@ -561,6 +612,9 @@
         <h1>{filter || tab}</h1>
         <small>{groupsView ? groups.length : total}</small>
       </div>
+      {#if !groupsView && items.length}
+        <button class="ghost" onclick={() => selecting ? clearSelection() : selecting = true}>{selecting ? "Done" : "Select"}</button>
+      {/if}
       {#if !groupsView && incomplete > 1}<button
           class="ghost"
           title="Try again to get missing previews and summaries"
@@ -589,6 +643,14 @@
           {#if compact}<LayoutGrid />{:else}<Rows3 />{/if}
         </button>{/if}
     </div>
+    {#if selecting}
+      <div class="selection">
+        <strong role="status">{chosen.size} selected</strong>
+        <button class="ghost" onclick={() => chosen = new Set(items.map(x => x.id))}>Select loaded ({items.length})</button>
+        <button class="primary" disabled={!chosen.size || working} onclick={() => {bulkText = ""; show("Organize");}}>Organize</button>
+        <button class="round" title="Clear selection" onclick={clearSelection}><X /></button>
+      </div>
+    {/if}
     {#if busy || loading}<p>Searching…</p>
     {:else if groupsView}
       <div class="grid">
@@ -613,7 +675,9 @@
       {#if items.length}
         <Windowed {items} {compact} {total} {pinned} more={async () => { if (!pending && cursor) await refresh(true); }}>
           {#snippet children(x)}
-            <button class="card" aria-label={`Inspect ${x.title || x.url}, ${x.domain}`} onclick={() => show("Resource", x)}>
+            <button class="card" aria-pressed={selecting ? chosen.has(x.id) : undefined}
+              aria-label={`${selecting ? "Select" : "Inspect"} ${x.title || x.url}, ${x.domain}`}
+              onclick={(event) => selecting ? toggle(x.id, event.shiftKey) : show("Resource", x)}>
               <Picture item={x} />
               <div class="body">
                 <div class="source">
@@ -637,6 +701,9 @@
                 </div>
               </div>
             </button>
+            {#if selecting}
+              <span class="mark" aria-hidden="true">{#if chosen.has(x.id)}<Check />{/if}</span>
+            {:else}
             <div class="tools">
               <button
                 class="round"
@@ -656,6 +723,7 @@
                 <ArrowUpRight />
               </button>
             </div>
+            {/if}
           {/snippet}
         </Windowed>
       {:else}<p>
@@ -800,19 +868,40 @@
         <Pencil />
       </button><button
         class="round"
-        title="Remove"
-        onclick={() => show("Remove link?", current)}
+        title="Move to Trash"
+        onclick={() => show("Move to Trash?", current)}
       >
         <Trash2 />
       </button>
     </div>
-  {:else if mode === "Remove link?"}<p>
-      Remove {current.title || current.url} and its preview from your library?
-    </p>
-    <button class="primary" onclick={() => act("remove", { id: current.id })}>
-      Remove link
-    </button>
+  {:else if mode === "Organize"}
+    <p>{chosen.size} selected. Shift-click cards to select a range.</p>
+    <div class="actions">
+      <button class="ghost" disabled={working} onclick={() => organize("favorite","true")}>Favorite</button>
+      <button class="ghost" disabled={working} onclick={() => organize("favorite","false")}>Unfavorite</button>
+    </div>
+    <label>Collection or comma-separated tags<input bind:value={bulkText} /></label>
+    <div class="actions">
+      <button class="ghost" disabled={working || !bulkText.trim()} onclick={() => organize("collection",bulkText)}>Move to collection</button>
+      <button class="ghost" disabled={working || !bulkText.trim()} onclick={() => organize("tags",bulkText)}>Add tags</button>
+      <button class="ghost" disabled={working} onclick={() => show("Move to Trash?")}><Trash2 />Move to Trash</button>
+    </div>
+  {:else if mode === "Move to Trash?"}
+    <p>Move {current.id ? current.title || current.url : chosen.size + " resources"} to Trash? Restore from Settings at any time. Trash stays on this device and is excluded from backups.</p>
+    <button class="primary" disabled={working} onclick={() => organize("trash","",current.id ? [current.id] : [...chosen])}>Move to Trash</button>
+  {:else if mode === "Trash"}
+    <p>Removed resources stay here until restored. Backups exclude Trash.</p>
+    {#each removed as row (row.id)}
+      <button class="option restore" disabled={working} onclick={() => organize("restore","",[row.id])}>
+        <span>{row.title || row.url}<small>{row.url}</small></span>Restore
+      </button>
+    {:else}
+      <p>{working ? "Loading…" : "Trash is empty."}</p>
+    {/each}
+    {#if moreTrash}<button class="ghost" disabled={working} onclick={() => trashPage(true)}>Show more</button>{/if}
   {:else if mode === "Settings"}
+    <button class="option" disabled={working} onclick={() => {removed = []; moreTrash = false; show("Trash"); trashPage();}}><Trash2 />Trash</button>
+    {#if canUndo}<button class="option" disabled={working} onclick={() => organize("undo")}>Undo last organization change</button>{/if}
     <button class="option" onclick={() => (dark = !dark)}>
       {#if dark}<Sun />Light theme{:else}<Moon />Dark theme{/if}
     </button>
@@ -880,7 +969,7 @@
     </p>
   {:else if mode === "Import bookmarks"}<p>
       Choose a browser bookmarks HTML file, a .stash backup or a legacy Stash JSON backup.
-      Stash skips duplicate URLs and visits imported websites to fetch previews.
+      Browser folders become collection paths such as Work / Reading. Existing URLs keep their collection. Stash visits new websites to fetch previews.
       Your browser bookmarks stay unchanged.
     </p>
     <button
@@ -893,4 +982,8 @@
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
 </dialog>
-{#if message}<aside role="status">{message}</aside>{/if}
+{#if message}<aside role="status">{message}
+  {#if canUndo && (message.endsWith("moved to Trash") || message.endsWith("updated"))}
+    <button disabled={working} onclick={() => organize("undo")}>Undo</button>
+  {/if}
+</aside>{/if}

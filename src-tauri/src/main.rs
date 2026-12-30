@@ -7,6 +7,7 @@ mod bench;
 #[cfg_attr(test, allow(dead_code))]
 mod chromium;
 mod library;
+mod organize;
 mod platform;
 use platform::{origins, root};
 mod previews;
@@ -419,13 +420,6 @@ fn edit(id: i64, input: V) -> R<()> {
     )
     .map_err(err)?;
     tx.commit().map_err(err)
-}
-#[tauri::command]
-fn remove(id: i64) -> R<()> {
-    db()?
-        .execute("DELETE FROM links WHERE id=?", [id])
-        .map_err(err)?;
-    Ok(())
 }
 #[tauri::command]
 async fn thumbnails(keys: Vec<(i64, i64)>) -> R<Vec<(i64, String)>> {
@@ -1143,6 +1137,36 @@ fn worker(app: tauri::AppHandle) -> R<()> {
         }
     }
 }
+// Netscape exports place each nested DL after its H3 folder heading.
+// Allow an intervening paragraph or description, but never cross a sibling list.
+fn browser_bookmarks(raw: &str) -> Vec<V> {
+    use scraper::ElementRef;
+    let document = Html::parse_document(raw);
+    let mut folders = std::collections::HashMap::new();
+    for list in document.select(&Selector::parse("dl").unwrap()) {
+        let heading = list
+            .prev_siblings()
+            .filter_map(ElementRef::wrap)
+            .find(|el| !matches!(el.value().name(), "p" | "dd"));
+        if let Some(h) = heading.filter(|el| el.value().name() == "h3") {
+            let name = h
+                .text()
+                .collect::<String>()
+                .trim()
+                .replace('／', "／／")
+                .replace('/', "／");
+            if !name.is_empty() {
+                folders.insert(list.id(), name);
+            }
+        }
+    }
+    document.select(&Selector::parse("a[href]").unwrap()).map(|a|{
+        let mut names = a.ancestors().filter_map(|n|folders.get(&n.id()).map(String::as_str)).collect::<Vec<_>>();
+        names.reverse();
+        json!({"title":a.text().collect::<String>(),"url":a.value().attr("href"),"collection":names.join(" / ")})
+    }).collect()
+}
+
 #[tauri::command]
 async fn transfer(app: tauri::AppHandle, export: bool) -> R<String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -1172,10 +1196,7 @@ async fn transfer(app: tauri::AppHandle, export: bool) -> R<String> {
         let items: Vec<V> = if backup {
             serde_json::from_str(&raw).map_err(err)?
         } else {
-            Html::parse_document(&raw)
-                .select(&Selector::parse("a[href]").unwrap())
-                .map(|a| json!({"title":a.text().collect::<String>(),"url":a.value().attr("href")}))
-                .collect()
+            browser_bookmarks(&raw)
         };
         let mut report = backup::Report::default();
         let total = items.len();
@@ -1253,7 +1274,8 @@ fn main() {
             library::retry_all,
             add,
             edit,
-            remove,
+            organize::organize,
+            organize::discarded,
             thumbnails,
             visit,
             transfer,
@@ -1397,6 +1419,31 @@ mod tests {
         assert_eq!(field::<String>(&c, 1, "vec"), "[]");
     }
 
+    #[test]
+    fn folder_paths_and_duplicates() {
+        let items = browser_bookmarks(
+            r#"<DL><p>
+        <DT><A HREF="https://root.org">Root</A>
+        <DT><H3>Work &amp; study</H3>
+        <DL><p><DT><H3>Reading</H3>
+        <DL><p><DT><A HREF="https://one.org">First</A></DL><p></DL><p>
+        <DT><H3>Home</H3><DL><p><DT><H3>Reading</H3><DL><p>
+        <DT><A HREF="https://two.org">Second</A>
+        <DT><A HREF="https://one.org">Duplicate</A>
+        </DL><p></DL><p></DL>"#,
+        );
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0]["collection"], "");
+        assert_eq!(items[1]["collection"], "Work & study / Reading");
+        assert_eq!(items[2]["collection"], "Home / Reading");
+        let c = library(&items);
+        assert_eq!(read(&c, 2).unwrap()["collection"], items[1]["collection"]);
+        assert_eq!(list(&c, "").unwrap().len(), 3);
+        assert_eq!(
+            browser_bookmarks("<a href='https://example.org'>Site</a>")[0]["collection"],
+            ""
+        );
+    }
     fn field<T: rusqlite::types::FromSql>(c: &Connection, id: i64, k: &str) -> T {
         c.query_row(&format!("SELECT {k} FROM links WHERE id=?"), [id], |r| {
             r.get(0)
