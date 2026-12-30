@@ -22,7 +22,7 @@ runs:
             codesign --verify --deep --strict /Applications/Stash.app
             dir=/Applications/Stash.app/Contents/MacOS; app=$dir/stash
             for binary in "$dir"/stash*; do
-              lipo -verify_arch "$(uname -m)" "$binary"
+              lipo "$binary" -verify_arch "$(uname -m)"
             done ;;
           *) exit 1 ;;
         esac
