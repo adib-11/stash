@@ -103,10 +103,10 @@ pub enum Fail {
 const BACKOFF: [i64; 4] = [60, 300, 1800, 7200];
 /// Schedules another attempt. False means there are none left.
 fn postpone(c: &Connection, id: i64, now: i64) -> R<bool> {
-    let tries: usize = c
+    let tries: u32 = c
         .query_row("SELECT tries FROM links WHERE id=?", [id], |r| r.get(0))
         .map_err(err)?;
-    let Some(wait) = BACKOFF.get(tries) else {
+    let Some(wait) = BACKOFF.get(tries as usize) else {
         return Ok(false);
     };
     c.execute(

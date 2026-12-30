@@ -8,8 +8,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A new push replaces the running build of a pull request. Builds on main always finish,
+# because the README badge shows a cancelled build as failing.
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: desktop-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 env:
   # Tests and the app must use the same settings, or every step compiles all dependencies again.
@@ -38,8 +40,8 @@ jobs:
             bundles: dmg
             config: engine.macos
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -60,7 +62,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: npm run check && cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features ${{ env.FEATURES }}
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         id: engine
         with:
           path: src-tauri/engine
@@ -110,12 +112,12 @@ jobs:
           fi
       - name: Set up AI and summarize a link with the installed engine
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features ${{ env.FEATURES }} setup_end_to_end -- --ignored --nocapture
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: screenshot-${{ matrix.os }}
           path: screen*.png
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Stash-${{ runner.os }}-${{ runner.arch }}
           if-no-files-found: error
@@ -127,13 +129,14 @@ jobs:
   release:
     needs: desktop
     runs-on: ubuntu-latest
+    concurrency: release
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: Stash-*
           path: in
