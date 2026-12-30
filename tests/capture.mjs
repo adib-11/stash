@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import vm from "node:vm";
 
 const event = () => ({ addListener(fn) { this.fire = fn; } });
 const tab = {id:1,windowId:2,url:"https://example.org/",title:"Read"};
@@ -14,7 +12,8 @@ const chrome = {
   scripting:{executeScript(){scripts++;return [{result:"text"}];}},
   tabs:{query:()=>[active],captureVisibleTab(){images++;return "jpeg";}},
 };
-vm.runInNewContext(readFileSync("extension/save.js","utf8"),{chrome,setTimeout(){}});
+globalThis.chrome = chrome;
+await import("../extension/save.js");
 const menu=(menuItemId,extra={})=>chrome.contextMenus.onClicked.fire({menuItemId,...extra},tab);
 await menu("url");
 assert.deepEqual(Object.keys(sent[0]),["url"]);
@@ -44,7 +43,7 @@ active=tab;
 chrome.tabs.captureVisibleTab=()=>"a".repeat(11000001);
 await chrome.action.onClicked.fire(tab);
 assert.equal(sent.length,4);
-chrome.scripting.executeScript=()=>{throw Error("permission denied");};
+chrome.scripting.executeScript=()=>{throw new Error("permission denied");};
 await chrome.action.onClicked.fire(tab);
 assert.equal(sent.length,4);
 assert.equal(badge,"!");

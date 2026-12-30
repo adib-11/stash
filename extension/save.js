@@ -33,18 +33,18 @@ chrome.action.onClicked.addListener((tab) => save(tab, "page"));
 async function requireSameTab(tab) {
   const [active] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
   if (active?.id !== tab.id || active.url !== tab.url || active.pendingUrl)
-    throw Error("Tab changed. Try again.");
+    throw new Error("Tab changed. Try again.");
 }
 
 async function save(tab, mode, selection) {
   const badge = (text) => chrome.action.setBadgeText({ tabId: tab.id, text });
   try {
-    if (!/^https?:\/\//.test(tab.url)) throw Error("Open a website first");
+    if (!/^https?:\/\//.test(tab.url)) throw new Error("Open a website first");
     const item = { url: tab.url };
     if (mode === "selection") {
-      if (!selection?.trim()) throw Error("Select some text first");
+      if (!selection?.trim()) throw new Error("Select some text first");
       item.title = tab.title;
-      if (selection.length > 12000) throw Error("Select up to 12,000 characters.");
+      if (selection.length > 12000) throw new Error("Select up to 12,000 characters.");
       item.notes = selection.trim();
     } else if (mode === "page") {
       const { screenshots } = await chrome.storage.local.get(defaults);
@@ -63,12 +63,12 @@ async function save(tab, mode, selection) {
         item.capture = await chrome.tabs.captureVisibleTab(tab.windowId, {
           format: "jpeg", quality: 66,
         });
-        if (item.capture.length > 11000000) throw Error("Image too large. Try Save URL only.");
+        if (item.capture.length > 11000000) throw new Error("Image too large. Try Save URL only.");
       }
     }
     await requireSameTab(tab);
     const res = await chrome.runtime.sendNativeMessage("local.adib.stash", item);
-    if (res.error) throw Error(res.error);
+    if (res.error) throw new Error(res.error);
     await badge("✓");
     await chrome.action.setTitle({ tabId: tab.id, title: "" });
     setTimeout(() => badge(""), 2300);
