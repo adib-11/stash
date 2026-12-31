@@ -11,6 +11,9 @@ chrome.runtime.onInstalled.addListener(async () => {
       id: "url", title: "Save URL only to Stash", contexts: ["action", "page"],
     });
     chrome.contextMenus.create({
+      id: "reader", title: "Save article text offline", contexts: ["action", "page"],
+    });
+    chrome.contextMenus.create({
       id: "selection", title: "Save selected text to Stash", contexts: ["selection"],
     });
     chrome.contextMenus.create({
@@ -47,6 +50,22 @@ async function save(tab, mode, selection) {
       if (selection.length > 12000) throw new Error("Select up to 12,000 characters.");
       item.notes = selection.trim();
       item.highlight = true;
+    } else if (mode === "reader") {
+      await requireSameTab(tab);
+      const [{result}] = await chrome.scripting.executeScript({
+        target: {tabId:tab.id},
+        func: () => {
+          const content = document.querySelector("article") || document.querySelector("main");
+          if (!content?.getClientRects().length || content.isContentEditable) return "";
+          const text = content.innerText.trim();
+          if (!text || !confirm("Save this article’s visible text locally and include it in Stash backups? It may contain signed-in or personal content.")) return "";
+          return text;
+        },
+      });
+      if (!result) throw new Error("No article saved.");
+      if (new TextEncoder().encode(result).length > 262144) throw new Error("Article exceeds 256 KiB.");
+      item.title = tab.title;
+      item.reader = result;
     } else if (mode === "page") {
       const { screenshots } = await chrome.storage.local.get(defaults);
       const [{ result }] = await chrome.scripting.executeScript({
