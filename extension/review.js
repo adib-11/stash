@@ -146,7 +146,8 @@ async function search(event) {
 }
 
 // Add notes to one finished capture. The page may have changed since.
-function showItem({ capture, reader, readerImages = [], highlight, notes }) {
+function showItem({ capture, reader, readerImages = [], highlight, notes, fileKind, file }) {
+  if (fileKind === "screenshot") capture = "data:image/jpeg;base64," + file;
   byId("scopes").hidden = true;
   byId("hint").textContent = "Review this capture before saving.";
   byId("collection").placeholder = "Blank uses filing rules";

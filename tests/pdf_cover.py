@@ -34,3 +34,10 @@ if __name__ == "__main__":
     frame = jpeg.index(b"\xff\xc0")
     assert jpeg[frame+5:frame+9] == b"\x03\x20\x01\x90"
     print("First page only, 400 × 800 JPEG")
+
+    if len(sys.argv) > 1:
+        jpeg = subprocess.check_output([*command, "2"], input=document(), timeout=10)
+        frame = jpeg.index(b"\xff\xc0")
+        assert jpeg[frame+5:frame+9] == b"\x03\x84\x07\x08"
+        assert subprocess.run([*command, "3"], input=document(), timeout=10).returncode != 0
+        print("Second page rendered offline at 1800 × 900, missing page rejected")

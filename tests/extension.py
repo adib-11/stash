@@ -57,7 +57,7 @@ def main(tmp):
 
     with sync_playwright() as p:
         context = p.chromium.launch_persistent_context(
-            profile, channel="chrome", headless=True, ignore_default_args=["--disable-extensions"],
+            profile, channel="chrome", headless=True, no_viewport=True, ignore_default_args=["--disable-extensions"],
             args=["--enable-unsafe-extension-debugging", "--host-resolver-rules=MAP stash.example 127.0.0.1"])
         cdp = context.browser.new_browser_cdp_session()
         page = context.pages[0]
@@ -118,6 +118,40 @@ def main(tmp):
         badge("✓")
         assert len(links()) == 1 and links()[0][0]["title"] == "tea guide" and links()[0][1]
         print("Toolbar click saved the page and screenshot with the app closed")
+
+        # Reader capture asks before accessing signed-in text or loaded pixels.
+        page.evaluate("""async () => {
+            const article=document.querySelector("article");
+            const image=new Image();
+            const canvas=document.createElement("canvas");
+            canvas.width=canvas.height=100;
+            image.src=canvas.toDataURL();
+            await image.decode();
+            article.append(image);
+            article.style.height="180vh";
+            scrollTo(0,100);
+        }""")
+        page.once("dialog", lambda d: d.dismiss())
+        menu("complete")
+        badge("!")
+        assert not links()[0][0].get("readerKey")
+        page.once("dialog", lambda d: d.accept())
+        menu("complete")
+        badge("✓")
+        assert links()[0][0]["readerKey"]
+        page.once("dialog", lambda d: d.accept())
+        menu("fullpage")
+        badge("✓")
+        assert page.evaluate("scrollY") == 100
+        with sqlite3.connect(next(home.rglob("library.sqlite"))) as db:
+            assert db.execute("SELECT count(*) FROM reader_media").fetchone()[0] == 1
+            kind, data = db.execute("SELECT kind,bytes FROM reader_files").fetchone()
+            assert kind == "screenshot" and data.startswith(b"\xff\xd8")
+            frame = data.index(b"\xff\xc0")
+            height = int.from_bytes(data[frame+5:frame+7], "big")
+            assert height > page.evaluate("innerHeight")
+        print("Cancelled consent saved nothing, confirmed article and full page stored offline")
+        page.evaluate("scrollTo(0,0)")
 
         # Switch tabs while choosing a region.
         page.evaluate("document.title = 'tea guide'")

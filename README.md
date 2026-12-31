@@ -70,10 +70,16 @@ Right-click selected text to save a highlight, or an image to save its web addre
 - **Lightweight** saves the URL. Stash may still fetch public metadata and previews.
 - **Visual** adds a screenshot of the visible area. Turn off screenshots under **Options** to disable it.
 - **Reader** asks before copying the article’s visible text, including any signed-in content.
-- **Complete** adds up to four loaded article images that Chromium permits Stash to copy. Stash skips blocked or oversized images without fetching them again. It saves text and JPEGs, not a replica of the page. This does not archive PDFs or take full-page screenshots.
+- **Complete** adds up to four loaded article images that Chromium permits Stash to copy. Stash skips blocked or oversized images without fetching them again. It stores text and JPEGs without page scripts or styling.
 - **Research** adds a review step for notes and a collection before sending the article and images to Stash. Review requires a regular browser window.
 
 Article copies are included in backups. Use **Settings → Offline reader** to set the storage budget for text and encoded images, including items in Trash. Each article can have eight copies, each with up to 256 KiB of text and 512 KiB of pictures. Lowering the budget never discards a copy. Search `has:reader`, open **Read offline**, select a version to pin it or review how much space removing it will free. In offline mode, opening a link with a saved copy goes straight to the reader.
+
+Choose **Save full-page screenshot…** to scroll the page and save a stitched JPEG after confirmation. Scrolling can load more content. Keep the same tab active and avoid scrolling while it runs. Captures are limited to 16 screens or 16,000 CSS pixels, downscaled to fit 1280 × 12000. Fixed headers may repeat. Changing page heights, horizontal overflow and oversized screens can prevent capture. Disabling screenshots disables both full-page and region capture.
+
+For PDFs, open the saved resource, choose **Archive a local PDF → Choose PDF…**, then select a file you have downloaded. Stash keeps the original bytes. **Read offline** renders one page at a time as an image with the bundled macOS helper or a local `pdftoppm` on Windows and Linux. If rendering fails, **Export original PDF…** still works. Only open exported PDFs you trust. Stash never opens them automatically.
+
+PDFs and full-page screenshots share a 6 MB limit per link across versions and count toward the reader budget. Both are included in backups. Article text is searchable. PDFs and screenshots saved this way do not have text extraction. To use the new capture options, reconnect Stash and reload extension 1.2.
 
 Choose **Save screenshot region…** from the toolbar or page context menu. Drag over part of the visible page and release to save, or press Escape to cancel. Chromium takes a temporary visible-tab image after selection; the extension sends only the cropped JPEG, URL and title to Stash. Switching tabs, scrolling or resizing can cancel the selection. Turning off screenshots disables region saves too.
 

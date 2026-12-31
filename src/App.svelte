@@ -668,6 +668,18 @@
     mode = "";
     error = "";
   }
+  async function archivePdf(item: Partial<Item>) {
+    if (working || !item.id) return;
+    working = true;
+    error = "";
+    try {
+      if (await invoke<boolean>("attach_pdf", {id:item.id})) {
+        await show("Offline reader", item);
+        await refresh();
+      }
+    } catch(e) { error = String(e); }
+    finally { working = false; }
+  }
   function visit(item: Partial<Item>) {
     if (offline && item.readerKey) return show("Offline reader", item);
     return act("visit", { url: item.url, id: item.id, state: item.state });
@@ -1098,7 +1110,12 @@
       {/if}
     {/if}
     <h2>{current.title || current.domain}</h2>
-    {#if current.readerKey}<button class="primary" onclick={()=>show("Offline reader",current)}>Read offline</button>{/if}
+    {#if current.readerKey && !offline}<button class="primary" onclick={()=>show("Offline reader",current)}>Read offline</button>{/if}
+    <details>
+      <summary>Archive a local PDF</summary>
+      <p>Choose a PDF for this link. Stash keeps a local copy in the offline reader and includes it in backups. Files for this link can total up to 6 MB.</p>
+      <button class="ghost" disabled={working} onclick={()=>archivePdf(current)}>Choose PDF…</button>
+    </details>
     <small>{current.url}</small>
     {#if sourceDetails(current).length}
       <section class="source-facts" aria-label="Source details">

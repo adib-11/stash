@@ -5,17 +5,19 @@ import Vision
 // This branch runs before AppKit or the web renderer starts. No requests,
 // temporary screenshots, or filenames are needed for text recognition.
 let mode = CommandLine.arguments.dropFirst()
-if mode.elementsEqual(["--pdf"]) {
+if mode.first == "--pdf" {
+    let page = mode.count == 1 ? 1 : (Int(mode.last ?? "") ?? 0)
+    let scale: CGFloat = mode.count == 1 ? 800 : 1800
     let data = FileHandle.standardInput.readDataToEndOfFile()
     guard data.count <= 6_000_000, let provider = CGDataProvider(data: data as CFData),
           let document = CGPDFDocument(provider), !document.isEncrypted,
-          let first = document.page(at: 1) else { exit(1) }
+          page > 0, page <= document.numberOfPages, let first = document.page(at: page) else { exit(1) }
     let box = first.getBoxRect(.cropBox)
     guard box.width.isFinite, box.height.isFinite, box.width > 0, box.height > 0 else { exit(1) }
     let rotated = first.rotationAngle % 180 != 0
     let aspect = rotated ? box.height / box.width : box.width / box.height
     guard (0.02...50).contains(aspect) else { exit(1) }
-    let w = Int(min(800, 800 * aspect)), h = Int(min(800, 800 / aspect))
+    let w = Int(min(scale, scale * aspect)), h = Int(min(scale, scale / aspect))
     guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
           bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
           bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { exit(1) }

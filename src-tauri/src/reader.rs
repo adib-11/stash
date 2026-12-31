@@ -1,6 +1,8 @@
 //! Reader text lives outside card JSON. A stable key survives trash/restore,
 //! while queries and backup exports only join against active links.
+pub mod attachment;
 use super::*;
+use attachment::Attachment;
 use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 const MAX_BYTES: usize = 256 * 1024;
@@ -28,6 +30,14 @@ END;
 CREATE TRIGGER IF NOT EXISTS reader_media_delete AFTER DELETE ON reader_versions BEGIN
     UPDATE reader_budget SET used=used-coalesce((SELECT octet_length(images) FROM reader_media WHERE version=old.id),0) WHERE id=1;
     DELETE FROM reader_media WHERE version=old.id;
+END;
+CREATE TABLE IF NOT EXISTS reader_files(version INTEGER PRIMARY KEY,kind TEXT NOT NULL,bytes BLOB NOT NULL,digest TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS reader_file_insert AFTER INSERT ON reader_files BEGIN
+    UPDATE reader_budget SET used=used+length(new.bytes) WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS reader_file_delete AFTER DELETE ON reader_versions BEGIN
+    UPDATE reader_budget SET used=used-coalesce((SELECT length(bytes) FROM reader_files WHERE version=old.id),0) WHERE id=1;
+    DELETE FROM reader_files WHERE version=old.id;
 END;";
 
 fn usage(c: &Connection) -> R<(i64, i64)> {
@@ -73,6 +83,7 @@ fn store(
     captured: i64,
     pinned: bool,
     images: &str,
+    attachment: Option<&Attachment>,
 ) -> R<()> {
     if text.trim().is_empty() || text.len() > MAX_BYTES {
         return Err("Choose a nonempty article up to 256 KiB.".into());
@@ -87,8 +98,23 @@ fn store(
     if count >= MAX_VERSIONS {
         return Err("Remove an old copy first. Each page can have eight versions.".into());
     }
+    // Keep the encoded versions below the 16 MiB per-link backup record limit.
+    let prior: i64 = c
+        .query_row(
+            "SELECT coalesce(sum(length(bytes)),0) FROM reader_files
+            JOIN reader_versions ON version=id WHERE owner=?",
+            [owner],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    let size = attachment.map_or(0, Attachment::len);
+    if prior + size as i64 > previews::PDF_BYTES as i64 {
+        return Err(
+            "Remove an old file first. Each link can hold 6 MB of PDFs and screenshots.".into(),
+        );
+    }
     let (used, mib) = usage(c)?;
-    if used + (text.len() + images.len()) as i64 > mib * 1048576 {
+    if used + (text.len() + images.len() + size) as i64 > mib * 1048576 {
         return Err("Reader storage is full. Increase the budget or remove an old version.".into());
     }
     c.execute(
@@ -96,10 +122,14 @@ fn store(
         params![owner, captured, text, pinned],
     )
     .map_err(err)?;
+    let id = c.last_insert_rowid();
+    if let Some(file) = attachment {
+        file.insert(c, id)?;
+    }
     if !images.is_empty() {
         c.execute(
             "INSERT INTO reader_media(version,images) VALUES(?,?)",
-            params![c.last_insert_rowid(), images],
+            params![id, images],
         )
         .map_err(err)?;
     }
@@ -115,6 +145,10 @@ pub fn capture(c: &mut Connection, item: V) -> R<()> {
     let url = clean(s(&item, "url"))?;
     let text = s(&item, "reader").trim();
     let images = media(&item["readerImages"])?;
+    let file = Attachment::from_row(&item)?;
+    if file.is_some() && item["fileKind"] != "screenshot" {
+        return Err("Expected a screenshot".into());
+    }
     let tx = c
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(err)?;
@@ -129,27 +163,41 @@ pub fn capture(c: &mut Connection, item: V) -> R<()> {
         .map_err(err)?;
     add_note(&tx, id, s(&item, "notes").trim())?;
     let mut data = read(&tx, id)?;
+    append(&tx, id, &mut data, text, &images, file.as_ref())?;
+    tx.commit().map_err(err)
+}
+
+fn append(
+    tx: &Connection,
+    id: i64,
+    data: &mut V,
+    text: &str,
+    images: &str,
+    file: Option<&Attachment>,
+) -> R<()> {
     if !data["readerKey"].is_string() {
-        data["readerKey"] = json!(key(&tx)?);
+        data["readerKey"] = json!(key(tx)?);
     }
-    let owner = s(&data, "readerKey");
+    let owner = s(data, "readerKey");
     let same = tx
         .query_row(
-            "SELECT body=? AND coalesce(images,'')=? FROM reader_versions LEFT JOIN reader_media ON version=id WHERE owner=? ORDER BY id DESC LIMIT 1",
-            params![text, images, owner],
+            "SELECT body=? AND coalesce(images,'')=? AND coalesce(digest,'')=?
+             FROM reader_versions LEFT JOIN reader_media m ON m.version=id
+             LEFT JOIN reader_files f ON f.version=id WHERE owner=? ORDER BY id DESC LIMIT 1",
+            params![text, images, file.map_or("", Attachment::digest), owner],
             |r| r.get::<_, bool>(0),
         )
         .optional()
         .map_err(err)?;
     if same != Some(true) {
-        store(&tx, owner, text, now(), false, &images)?;
+        store(tx, owner, text, now(), false, images, file)?;
         tx.execute(
             "UPDATE links SET data=? WHERE id=?",
             params![data.to_string(), id],
         )
         .map_err(err)?;
     }
-    tx.commit().map_err(err)
+    Ok(())
 }
 
 // SQLite row IDs change on restore. Identify an immutable text snapshot by
@@ -157,7 +205,9 @@ pub fn capture(c: &mut Connection, item: V) -> R<()> {
 pub fn versions(c: &Connection, owner: &str) -> R<Vec<V>> {
     let mut st = c
         .prepare_cached(
-            "SELECT id,captured,pinned,body,coalesce(images,'') FROM reader_versions LEFT JOIN reader_media ON version=id WHERE owner=? ORDER BY id DESC",
+            "SELECT id,captured,pinned,body,coalesce(images,''),kind,coalesce(length(bytes),0),coalesce(digest,'')
+             FROM reader_versions LEFT JOIN reader_media m ON m.version=id
+             LEFT JOIN reader_files f ON f.version=id WHERE owner=? ORDER BY id DESC",
         )
         .map_err(err)?;
     let rows = st
@@ -178,10 +228,11 @@ pub fn versions(c: &Connection, owner: &str) -> R<Vec<V>> {
                 .chain_update(captured.to_be_bytes())
                 .chain_update(text.as_bytes())
                 .chain_update(media.as_bytes())
+                .chain_update(r.get::<_,String>(7)?.as_bytes())
                 .finalize();
             Ok(json!({
                 "id":r.get::<_,i64>(0)?, "captured":captured, "pinned":r.get::<_,bool>(2)?,
-                "text":text, "bytes":text.len()+media.len(),"images":images, "snapshot":B.encode(digest)
+                "text":text, "fileKind":r.get::<_,Option<String>>(5)?, "bytes":text.len()+media.len()+r.get::<_,u32>(6)? as usize,"images":images, "snapshot":B.encode(digest)
             }))
         })
         .map_err(err)?;
@@ -279,6 +330,7 @@ pub fn restore(c: &Connection, data: &mut V, rows: &[V]) -> R<()> {
             row["captured"].as_i64().ok_or("Missing reader timestamp")?,
             row["pinned"] == true,
             &media(&row["images"])?,
+            Attachment::from_row(row)?.as_ref(),
         )?;
     }
     data["readerKey"] = json!(owner);

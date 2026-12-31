@@ -1,4 +1,4 @@
-import { selectRegion, validateRegion, cropRegion } from "./region.js";
+import { selectRegion, validateRegion, cropRegion, fullPage } from "./region.js";
 
 const defaults = { screenshots: true, details: false };
 const tip = (enabled) => enabled
@@ -38,10 +38,11 @@ chrome.runtime.onInstalled.addListener(async () => {
     chrome.contextMenus.create({
       id: "library", title: "Search Stash library…", contexts: ["action", "page"],
     });
+    chrome.contextMenus.create({ id: "fullpage", title: "Save full-page screenshot…", contexts, enabled: screenshots });
     // Chromium allows six top-level toolbar items.
     chrome.contextMenus.create({ id: "options", title: "Options", contexts: ["action"] });
     chrome.contextMenus.create({
-      id: "screenshots", title: "Enable screenshots (toolbar and regions)",
+      id: "screenshots", title: "Enable screenshots (toolbar, full page and regions)",
       contexts: ["action"], type: "checkbox", checked: screenshots, parentId: "options",
     });
     chrome.contextMenus.create({
@@ -55,6 +56,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === "screenshots") {
     await chrome.storage.local.set({ screenshots: info.checked });
     await chrome.contextMenus.update("region", { enabled: info.checked });
+    await chrome.contextMenus.update("fullpage", { enabled: info.checked });
     await chrome.contextMenus.update("visual", { enabled: info.checked });
     await chrome.action.setTitle({ title: tip(info.checked) });
   } else if (info.menuItemId === "details") {
@@ -97,7 +99,7 @@ async function review({ id, windowId, url, title, groupId, incognito }, item) {
   }
 }
 
-async function saveRegion(tab) {
+async function screenshot(tab, mode) {
   let changed = false;
   const activated = info => { if (info.windowId === tab.windowId) changed = true; };
   const updated = (id, info) => {
@@ -114,6 +116,7 @@ async function saveRegion(tab) {
   }
   try {
     await check();
+    if (mode === "fullpage") return await fullPage(tab, check);
     const [{ result: rect, documentId }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id }, func: selectRegion,
     });
@@ -148,7 +151,7 @@ async function save(tab, mode, selection, srcUrl) {
   try {
     if (!/^https?:\/\//.test(tab.url)) throw new Error("Open a website first");
     const { details } = await chrome.storage.local.get(defaults);
-    const item = mode === "region" ? await saveRegion(tab) : await saveItem(tab, mode, selection, srcUrl);
+    const item = ["region", "fullpage"].includes(mode) ? await screenshot(tab, mode) : await saveItem(tab, mode, selection, srcUrl);
     if (!item) return;
     if (details || mode === "research") return await review(tab, item);
     const res = await chrome.runtime.sendNativeMessage("local.adib.stash", item);
