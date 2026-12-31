@@ -5,6 +5,7 @@
   import { onMount, tick, untrack } from "svelte";
   import {
     Library,
+    LockKeyhole,
     Layers,
     Heart,
     Shuffle,
@@ -808,6 +809,17 @@
     target.focus({preventScroll:true});
     opener = null;
     pinned = null;
+  }
+  async function lockLibrary() {
+    if (working || !preferences.beforeLock) return;
+    working = true;
+    try {
+      await preferences.beforeLock();
+      await invoke("lock_and_quit");
+    } catch (reason) {
+      error = String(reason);
+      working = false;
+    }
   }
   async function show(name: string, x: Partial<Item> = {}) {
     if (!dialog.open) {
@@ -1976,7 +1988,15 @@
       automatic={automaticUpdates} setAutomatic={setAutomaticUpdates}
       check={checkUpdate} open={openUpdate} defer={deferUpdate} install={installUpdate}
       installing={installingUpdate} installed={installedUpdate} progress={updateProgress}/>
+  {:else if mode === "Lock protected library" && preferences.beforeLock}
+    <p>Stash will quit and ask macOS to lock the entire encrypted volume. Close other apps and integrations using it first. If the volume is busy, it may stay unlocked.</p>
+    <p>To reopen your library, unlock the volume in Disk Utility and launch Stash.</p>
+    <button class="option" disabled={working} onclick={lockLibrary}><LockKeyhole />Lock volume and quit</button>
+    <button class="option" disabled={working} onclick={() => show("Settings")}>Cancel</button>
   {:else if mode === "Settings"}
+    {#if preferences.beforeLock}
+      <button class="option" disabled={working || installingUpdate} onclick={() => show("Lock protected library")}><LockKeyhole />Lock and quit…</button>
+    {/if}
     <button class="option" onclick={() => showUpdate(true)}><Download />Check for Updates…</button>
     <button class="option" disabled={working} onclick={() => show("Trash")}><Trash2 />Trash</button>
     {#if canUndo}<button class="option" disabled={working} onclick={() => organize("undo")}>Undo last organization change</button>{/if}

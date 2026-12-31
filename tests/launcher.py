@@ -247,6 +247,7 @@ def protected_preferences(page):
     localStorage.savedSearches = '[{"query":"profile","semantic":false}]';
     const normal = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === "lock_and_quit") { window.lockRequested = true; return; }
       if (cmd === "protected_preferences") {
         if (location.hash === "#unavailable") throw Error("Unavailable");
         return {};
@@ -265,6 +266,13 @@ def protected_preferences(page):
     assert page.evaluate("JSON.parse(saved.savedSearches)") == [{"query":"personal","semantic":False}]
     assert page.evaluate("JSON.parse(localStorage.savedSearches)[0].query") == "profile"
     assert page.evaluate("registrations.length") == 0
+    page.get_by_title("Library settings", exact=True).click()
+    page.get_by_text("Lock and quit…", exact=True).click()
+    page.get_by_text("Cancel", exact=True).click()
+    assert not page.evaluate("window.lockRequested")
+    page.get_by_text("Lock and quit…", exact=True).click()
+    page.get_by_text("Lock volume and quit", exact=True).click()
+    page.wait_for_function("window.lockRequested")
     page.evaluate('location.hash = "unavailable"')
     page.reload()
     page.get_by_role("alert").filter(has_text="could not load").wait_for()

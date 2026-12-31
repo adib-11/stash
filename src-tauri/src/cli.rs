@@ -8,7 +8,7 @@ use std::{
 };
 mod scoped;
 
-const HELP:&str="stash --cli list [LIMIT] | search QUERY [LIMIT] | health | add --write URL [TITLE [COLLECTION]] | export csv|markdown PATH | backup PATH.stash | grant|revoke --write COLLECTION | read COLLECTION QUERY | mcp COLLECTION | library-location [--write {DIRECTORY|--default|--protected DIRECTORY}]";
+const HELP:&str="stash --cli list [LIMIT] | search QUERY [LIMIT] | health | add --write URL [TITLE [COLLECTION]] | export csv|markdown PATH | backup PATH.stash | grant|revoke --write COLLECTION | read COLLECTION QUERY | mcp COLLECTION | lock-volume --write (macOS) | library-location [--write {DIRECTORY|--default|--protected DIRECTORY}]";
 enum Action<'a> {
     Search(&'a str, usize),
     Health,
@@ -47,6 +47,12 @@ fn parse<'a>(args: &'a [&'a str]) -> Option<Action<'a>> {
 pub(super) fn run() -> i32 {
     let args = std::env::args_os().skip(2).collect::<Vec<_>>();
     if let [command, rest @ ..] = args.as_slice() {
+        #[cfg(target_os = "macos")]
+        if command == "lock-volume" && matches!(rest, [flag] if flag == "--write") {
+            return print_result(
+                super::platform::lock_selected(None).map(|_| Some(json!({"locked":true}))),
+            );
+        }
         if command == "library-location" {
             let (change, protected) = match rest {
                 [] => (None, false),

@@ -1,6 +1,7 @@
 """Exercise Stash with an encrypted APFS volume inside a disposable Mac disk image."""
 from contextlib import contextmanager
 from pathlib import Path
+import fcntl
 import plistlib
 import secrets
 import shutil
@@ -64,7 +65,13 @@ def exercise(binary, directory):
         select = ["library-location", "--write", "--protected", library]
         assert first.cli(binary, *select)["protected"]
         verify_fixture(Data(library, first.env), binary, expected)
-        apfs("lockVolume", volume)
+        # An open Stash session prevents the CLI from locking the library.
+        with (first.root.parent / "local.adib.stash-location.lock").open("rb") as guard:
+            fcntl.flock(guard, fcntl.LOCK_SH)
+            busy = subprocess.run([binary, "--cli", "lock-volume", "--write"],
+                                  env=first.env, capture_output=True, timeout=15)
+            assert busy.returncode == 1 and b"Close Stash" in busy.stderr
+        assert first.cli(binary, "lock-volume", "--write") == {"locked": True}
         assert not library.exists()
         assert not first.cli(binary, "library-location")["available"]
         for args in [["list"], ["search", "Synthetic"], ["mcp", COLLECTION], ["read", COLLECTION, "Synthetic"]]:
@@ -81,6 +88,9 @@ def exercise(binary, directory):
         second = Data.isolated_home(directory / "second")
         assert second.cli(binary, *select)["available"]
         verify_fixture(Data(library, second.env), binary, expected)
+        # Run the same helper used by the desktop after the app exits.
+        subprocess.run([binary, "--lock-after-quit", volume], env=second.env, check=True, timeout=30)
+        assert not library.exists()
         print("APFS lock blocked CLI, MCP and native host. Unlock and fresh-profile recovery passed.")
 
 

@@ -32,3 +32,17 @@ test("pending edits coalesce and a failed write does not stop later saves", asyn
   assert.equal(errors,1);
   assert.deepEqual(writes,["a","abc"]);
 });
+
+test("lock waits for pending writes and stops on unsaved edits", async () => {
+  let finish;
+  const store = protectedStore({}, (_, value) => new Promise((resolve, reject) => {
+    finish = value === "bad" ? reject : resolve;
+  }), () => {});
+  store.setItem("note", "bad");
+  const waiting = store.beforeLock();
+  finish(new Error("disk full"));
+  await assert.rejects(waiting, /could not be saved/);
+  store.setItem("note", "fixed");
+  finish();
+  await store.beforeLock();
+});
