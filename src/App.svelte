@@ -11,8 +11,9 @@
     Plus,
     Menu,
     ArrowUpRight,
-    LayoutGrid,
-    Rows3,
+    Inbox,
+    Clock,
+    BookOpen,
     Sun,
     Moon,
     Download,
@@ -27,18 +28,20 @@
     ArrowRight,
     Copy,
     Check,
-    Globe,
-    Play,
-    Code,
-    AtSign,
     FolderOpen,
+    Globe,
     Command,
     Image as PictureIcon,
     Activity,
   } from "@lucide/svelte";
+  import Trash from "./Trash.svelte";
   import Boards from "./Boards.svelte";
   import Research from "./Research.svelte";
-  import Windowed from "./Windowed.svelte";
+  import Windowed, { type View as Layout } from "./Windowed.svelte";
+  import Sidebar from "./Sidebar.svelte";
+  import ViewOptions from "./ViewOptions.svelte";
+  import HoverPreview from "./HoverPreview.svelte";
+  import Favicon from "./Favicon.svelte";
   import Quote from "./Quote.svelte";
   import type { Highlight } from "./highlights";
   import Reader from "./Reader.svelte";
@@ -50,6 +53,7 @@
   import Suggestions from "./Suggestions.svelte";
   import EncryptedBackup from "./EncryptedBackup.svelte";
   import Snapshots from "./Snapshots.svelte";
+  import Collections, { type Scope } from "./Collections.svelte";
   type Item = {
     hasDeveloper?:boolean;
     confirmTopic?: boolean;
@@ -81,7 +85,7 @@
     if (!Array.isArray(item.facts)) return [];
     return item.facts.filter(f => typeof f === "string").slice(0,8).map(f => f.slice(0,160));
   }
-  import { choices, loadTimes, recent, weeklySeed, type Choice } from "./discovery";
+  import { choices, dayMs, loadTimes, recent, weeklySeed, type Choice } from "./discovery";
   let pick = $state<Choice>("random");
   let project = $state("");
   let savedDay = $state(new Date().toLocaleDateString("sv-SE"));
@@ -104,7 +108,7 @@
     localStorage.removeItem("rankOpened");
   }
   function discoveryRequest() {
-    if (tab !== "Rediscover") return {group:filter, shuffle:null};
+    if (tab !== "Rediscover") return {group:scope ? "" : filter, ...scope, shuffle:null};
     const now = Date.now();
     const history = track ? visits : {};
     return {
@@ -119,10 +123,23 @@
   const modKey = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
   const tabs = [
     { label: "Library", icon: Library },
-    { label: "Collections", icon: Layers },
+    { label: "Inbox", icon: Inbox, search: () => "no:collection" },
+    { label: "Recent", icon: Clock,
+      search: () => "after:" + new Date(Date.now() - 30 * dayMs).toISOString().slice(0,10) },
+    { label: "Unread", icon: BookOpen, search: () => "is:unread" },
     { label: "Favorites", icon: Heart },
+    { label: "Collections", icon: Layers },
     { label: "Rediscover", icon: Shuffle },
   ];
+  const empty: Record<string, string> = {
+    Library: "This library is empty.",
+    Inbox: "Nothing left to file. Links without a collection appear here.",
+    Recent: "Nothing saved in the last 30 days.",
+    Unread: "Nothing left to read. Links stay here until you mark them as reading or read.",
+    Favorites: "Use the heart on a resource to keep it here.",
+    Collections: "This collection is empty.",
+    Rediscover: "Nothing to suggest here yet. Try another suggestion above.",
+  };
   const kinds = ["All", "Website", "Video", "Post", "Code"];
 
   type Cursor = [string, number];
@@ -153,9 +170,14 @@
     combined = $state(false),
     busy = $state(false),
     filter = $state(""),
+    scope = $state.raw<Scope | null>(null),
     seed = $state(Math.random()),
     dark = $state(localStorage.theme === "dark"),
-    compact = $state(localStorage.view === "list"),
+    layout = $state<Layout>(["list","masonry"].includes(localStorage.view) ? localStorage.view : "grid"),
+    dense = $state(localStorage.density === "compact"),
+    inspector = $state(localStorage.inspector === "yes"),
+    hoverable = $state(localStorage.hoverPreview === "yes"),
+    failed = $state(""),
     mode = $state(""),
     message = $state(""),
     error = $state(""),
@@ -166,6 +188,7 @@
     searchBox: HTMLInputElement,
     timer: any,
     serial = 0;
+  const narrowed = $derived(!!query.trim() || kind !== "All");
   let groupsView = $derived(tab === "Collections" && !filter && !query.trim());
   type AI = {
     ready: boolean;
@@ -222,27 +245,59 @@
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => refresh(), 100);
   }
+  let windowWidth = $state(innerWidth);
+  let windowed = $state<ReturnType<typeof Windowed>>();
+  let hover = $state<ReturnType<typeof HoverPreview>>();
+  // Below this width the dialog is more useful than a third column.
+  const docked = $derived(inspector && windowWidth >= 1100);
+  let inspected = $state.raw<Item | null>(null);
+  let panel = $state<HTMLElement>();
+  let followTimer: ReturnType<typeof setTimeout>;
+  const viewed = () => dialog.open ? current : inspected ?? current;
+  function inspect(x: Item) {
+    clearTimeout(followTimer);
+    if (!docked) return show("Resource", x);
+    rememberQuery();
+    inspected = x;
+    copied = false;
+  }
+  // Wait for the arrow keys to settle, because details can start a release check when they open.
+  function follow(x: Item) {
+    clearTimeout(followTimer);
+    if (docked && inspected && !selecting) followTimer = setTimeout(() => {
+      if (docked && !selecting && !dialog.open && document.activeElement?.closest("[data-resource-id]")?.getAttribute("data-resource-id") === String(x.id))
+        inspect(x);
+    }, 200);
+  }
+  function leaveInspector() {
+    (document.querySelector<HTMLElement>(`[data-resource-id="${inspected?.id}"] .card`) || heading || searchBox).focus();
+  }
+  function complain(m: string) {
+    if (dialog.open) error = m;
+    else say(m);
+  }
+  const blurb = (x: Item) => x.summary || x.description || x.notes || states[x.state] || x.url;
   async function refresh(append = false) {
     const version = ++serial;
     pending = true;
     dirty = false;
     clearTimeout(refreshTimer);
     const previous = new Map(items.map((item) => [item.id, item]));
+    const watched = mode === "Resource" ? current.id : inspected?.id;
+
     try {
       const result = await invoke<Page>("page", {
         request: {
-          query: query.trim(),
-          preferred,
-          semantic,
-          kind,
-          favorites: tab === "Favorites",
-          ...discoveryRequest(),
+          ...searchRequest(),
           cursor: append ? cursor : null,
-          known: append ? [] : items.map((x) => [x.id, x.revision]),
-          selected: mode === "Resource" ? current.id : null,
+          // Unknown entries ask for as many cards as the restored view had, in one request.
+          known: append ? [] : !items.length && restoring?.at
+            ? Array(Math.min(restoring.count, 2400)).fill([0,0]) : items.map((x) => [x.id, x.revision]),
+          selected: watched ?? null,
         },
       });
       if (version !== serial) return;
+      failed = "";
       const next = append ? new Map(previous) : new Map<number, Item>();
       for (const x of result.changed) previous.set(x.id, x);
       for (const id of result.ids) {
@@ -260,27 +315,38 @@
       size = result.size;
       incomplete = result.retry;
       groups = result.groups;
-      if (mode === "Resource" && current.id) {
-        const selected = result.selected?.id === current.id ? result.selected : next.get(current.id);
-        if (selected) current = { ...selected };
+      if (watched) {
+        const selected = result.selected?.id === watched ? result.selected : next.get(watched);
+        if (mode === "Resource" && current.id === watched) { if (selected) current = { ...selected }; }
+        else if (inspected?.id === watched) inspected = selected ?? null;
       }
-      if (restoreY !== null) {
+      if (restoring) {
         busy = loading = false;
         await tick();
         await new Promise(requestAnimationFrame);
-        if (version !== serial || restoreY === null) return;
-        if (cursor && items.length < total && result.ids.length &&
-            document.documentElement.scrollHeight < restoreY + innerHeight && !groupsView) {
+        // The bundled font can shift the heading and every card below it.
+        await document.fonts.ready;
+        if (version !== serial || !restoring) return;
+        const { at, y, count } = restoring;
+        // Stop near the old length if the card is gone, so a large library is never loaded whole.
+        const missing = at ? !next.has(at.id) && items.length < count + 48
+          : document.documentElement.scrollHeight < y + innerHeight;
+        if (cursor && items.length < total && result.ids.length && missing && !groupsView) {
           await refresh(true);
           return;
         }
-        window.scrollTo(0, restoreY);
-        restoreY = null;
+        if (!at || !windowed?.reveal(at)) window.scrollTo(0, y);
+        restoring = null;
       }
+      savePlace();
       if (append && (!cursor || !result.ids.length) && items.length < total)
         scheduleRefresh();
     } catch (e) {
-      if (version === serial) { restoreY = null; say(String(e)); }
+      if (version === serial) {
+        // Keep the position for Try again.
+        if (!items.length) failed = String(e);
+        else { restoring = null; say(String(e)); }
+      }
     } finally {
       if (version === serial) {
         pending = busy = loading = false;
@@ -291,7 +357,10 @@
   $effect(() => {
     document.documentElement.classList.toggle("dark", dark);
     localStorage.theme = dark ? "dark" : "light";
-    localStorage.view = compact ? "list" : "grid";
+    localStorage.view = layout;
+    localStorage.density = dense ? "compact" : "comfortable";
+    localStorage.inspector = inspector ? "yes" : "no";
+    localStorage.hoverPreview = hoverable ? "yes" : "no";
   });
   $effect(() => {
     const q = query.trim(), meaning = semantic;
@@ -302,6 +371,7 @@
       : [];
     void tab;
     void filter;
+    void scope;
     void kind;
     void seed;
     if (tab === "Rediscover") {
@@ -309,12 +379,14 @@
     }
     void navigation;
     clearSelection();
+    titleId = undefined;
     ++serial;
     clearTimeout(refreshTimer);
     pending = busy = true;
     items = [];
     total = 0;
     cursor = null;
+    failed = "";
     const wait = setTimeout(() => refresh(), q ? (meaning ? 340 : 90) : 0);
     return () => clearTimeout(wait);
   });
@@ -340,7 +412,7 @@
     const count = items.length;
     await refresh(true);
     await tick();
-    document.querySelector<HTMLElement>(`[aria-posinset="${count + 1}"] .card`)?.focus({preventScroll:true});
+    await windowed?.focusCard(count);
   }
   onMount(() => {
     const observer = new MutationObserver(keepFocus);
@@ -364,6 +436,8 @@
       stopProgress.then((fn) => fn());
       clearTimeout(refreshTimer);
       clearTimeout(aiTimer);
+      clearTimeout(followTimer);
+      clearTimeout(placeTimer);
     };
   });
   const review = [
@@ -455,16 +529,44 @@
   const isSaved = $derived(searches.some(x => x.query === query.trim() && x.semantic === semantic));
   type View = ReturnType<typeof snapshot>;
   let back = $state.raw<View[]>([]), forward = $state.raw<View[]>([]);
-  let restoreY: number | null = null;
+  let restoring: Pick<View, "y" | "at" | "count"> | null = null;
   let typing = false;
   function snapshot() {
-    return { tab, filter, query, kind, semantic, seed, pick, project, savedDay, y: window.scrollY };
+    return { tab, filter, scope, query, kind, semantic, seed, pick, project, savedDay,
+      y: window.scrollY, at: windowed?.place(), count: items.length };
   }
+  let placeTimer: ReturnType<typeof setTimeout>;
+  function savePlace() {
+    clearTimeout(placeTimer);
+    placeTimer = setTimeout(() => {
+      // Searches are only kept when recent searches are on, so a search never replaces the stored place.
+      if (query.trim() || pending || restoring || failed) return;
+      const { query: _query, semantic: _semantic, ...place } = snapshot();
+      try { localStorage.place = JSON.stringify(place); }
+      catch { /* The library opens at the top next time. */ }
+    }, 300);
+  }
+  function readPlace(): View | null {
+    try {
+      const x = JSON.parse(localStorage.place);
+      const text = [x.filter, x.project, x.savedDay].every(v => typeof v === "string");
+      const numbers = [x.seed, x.y, x.count, ...(x.at ? [x.at.id, x.at.offset] : [])]
+        .every(v => Number.isFinite(v) && v >= 0);
+      return text && numbers && tabs.some(t => t.label === x.tab) && kinds.includes(x.kind) && Object.hasOwn(choices, x.pick)
+        ? { ...x, query:"", semantic:false } : null;
+    } catch { return null; }
+  }
+  const stored = readPlace();
+  if (stored) restore(stored);
   function remember() {
     back = [...back.slice(-49), snapshot()];
     forward = [];
-    restoreY = null;
+    restoring = null;
     typing = false;
+  }
+  function restore(view: View) {
+    ({ tab, filter, scope, query, kind, semantic, seed, pick, project, savedDay } = view);
+    restoring = view;
   }
   function travel(next: boolean) {
     const stack = next ? forward : back;
@@ -478,16 +580,16 @@
       back = stack.slice(0,-1);
     }
     typing = false;
-    restoreY = view.y;
-    ({ tab, filter, query, kind, semantic, seed, pick, project, savedDay } = view);
+    restore(view);
     // A repeated view can have the same filters but a different scroll position.
     navigation++;
   }
   let navigation = $state(0);
-  function go(t: string, g = "") {
+  function go(t: string, g = "", s: Scope | null = null) {
     remember();
     tab = t;
     filter = g;
+    scope = s;
     query = "";
     kind = "All";
     seed = Math.random();
@@ -601,18 +703,18 @@
     }
   }
   let copied = $state(false);
-  async function copyQuote({quote, captured, source = current.url}: Highlight) {
-    const card = current.url;
-    const attribution = [source === card ? current.title || current.domain : "Original source", source, "Saved " + date(captured)].join(" · ");
+  async function copyQuote({quote, captured, source = viewed().url}: Highlight) {
+    const card = viewed().url;
+    const attribution = [source === card ? viewed().title || viewed().domain : "Original source", source, "Saved " + date(captured)].join(" · ");
     try {
       await navigator.clipboard.writeText(quote.split(/\r?\n/).map(line => "> " + line).join("\n") + "\n\n" + attribution);
-      if (card===current.url) say("Quote and source copied");
+      if (card===viewed().url) say("Quote and source copied");
     } catch {
-      error="Could not copy. Select the quote and source manually.";
+      complain("Could not copy. Select the quote and source manually.");
     }
   }
   async function copyLink(markdown = false, hit?: Item) {
-    const item = hit ?? current;
+    const item = hit ?? viewed();
     const url = item.url;
     if (!url) return;
     try {
@@ -621,58 +723,79 @@
       if (hit) {
         say(markdown ? "Markdown copied" : "Link copied");
         if (mode === "Quick search" && hits[activeHit] === hit) close();
-      } else if (current.url === url) copied = true;
+      } else if (viewed().url === url) copied = true;
     } catch {
       if (hit && mode === "Quick search") error = "Copy failed. Press Enter to inspect the URL.";
-      else if (current.url === url) error = "Copy failed. Select the URL above and copy it manually.";
+      else if (viewed().url === url) complain("Copy failed. Select the URL above and copy it manually.");
     }
   }
   let selecting = $state(false), chosen = $state.raw(new Set<number>());
   let anchor: number | undefined;
   let bulkText = $state(""), canUndo = $state(false);
   const undoable = $derived(canUndo && (message.endsWith("moved to Trash") || message.endsWith("updated") || message.startsWith("Notes merged")));
-  type Removed = Pick<Item, "id" | "title" | "url">;
-  let removed = $state.raw<Removed[]>([]);
-  let moreTrash = $state(false);
+  function searchRequest() {
+    const search = tabs.find(t => t.label === tab)?.search?.() ?? "";
+    return {query:[search,query.trim()].filter(Boolean).join(" "),preferred,semantic,kind,
+      favorites:tab==="Favorites",...discoveryRequest(),known:[]};
+  }
+  type Match = { request:ReturnType<typeof searchRequest>; mark:string; count:number };
+  let matching = $state.raw<Match | null>(null);
+  let selectionVersion = 0;
+  const selectedCount = $derived(matching ? Math.max(0,matching.count-chosen.size) : chosen.size);
+  const selectedCard = (id:number) => matching ? !chosen.has(id) : chosen.has(id);
+  async function selectAll() {
+    const version = ++selectionVersion;
+    const request = searchRequest();
+    try {
+      const result = await invoke<{count:number;mark:string}>("select_matching",{request});
+      if (version!==selectionVersion) return;
+      if (result.count!==total) {
+        say("Results changed. Review the refreshed list and try again.");
+        await refresh();
+        return;
+      }
+      matching = {request,...result};
+      anchor = undefined;
+      chosen = new Set();
+    } catch(e) { say(String(e)); }
+  }
   function clearSelection() {
+    ++selectionVersion;
+    matching = null;
     selecting = false;
     anchor = undefined;
     chosen = new Set();
   }
   function toggle(id: number, range: boolean) {
+    ++selectionVersion;
     const next = new Set(chosen);
     const start = items.findIndex(x => x.id === anchor);
     const end = items.findIndex(x => x.id === id);
     if (range && start >= 0) {
-      for (const x of items.slice(Math.min(start,end), Math.max(start,end)+1)) next.add(x.id);
+      for (const x of items.slice(Math.min(start,end), Math.max(start,end)+1)) {
+        if (matching) next.delete(x.id); else next.add(x.id);
+      }
     } else if (!next.delete(id)) next.add(id);
     chosen = next;
     anchor = id;
   }
-  async function trashPage(append = false) {
+  async function organize(action: string, value = "", explicit?:number[]) {
+    const all = !explicit && action !== "undo" ? matching : null;
+    const ids = explicit ?? [...chosen];
+    const count = all ? selectedCount : ids.length;
     if (working) return;
     working = true;
     error = "";
     try {
-      const rows = await invoke<Removed[]>("discarded", {before: append ? removed.at(-1)?.id : null});
-      removed = append ? [...removed, ...rows] : rows;
-      moreTrash = rows.length === 50;
-    } catch (e) { error = String(e); }
-    finally { working = false; }
-  }
-  async function organize(action: string, value = "", ids = [...chosen]) {
-    if (working) return;
-    working = true;
-    error = "";
-    try {
-      await invoke("organize", {ids, action, value});
+      if (all) await invoke("organize_matching",{selection:{request:all.request,mark:all.mark,without:ids},action,value});
+      else await invoke("organize", {ids, action, value});
       canUndo = action !== "restore" && action !== "undo";
       clearSelection();
       const target = opener;
       if (dialog.open) close();
       say(action === "undo" ? "Change undone" : action === "restore" ? "Resource restored" :
         action === "merge" ? "Notes merged · both links kept" : action === "merge_trash" ? "Notes merged · duplicate moved to Trash" :
-        action === "trash" ? `${ids.length} moved to Trash` : `${ids.length} updated`);
+        action === "trash" ? `${count} moved to Trash` : `${count} updated`);
       await refresh();
       await tick();
       // A refresh can remove the restored card after the close event has fired.
@@ -751,9 +874,84 @@
       }
     }
   }
+  let titleId = $state<number>(), titleDraft = $state("");
+  let titleInput = $state<HTMLInputElement>();
+  async function rename(id:number, title:string) {
+    if (dialog.open) close();
+    titleId = id;
+    titleDraft = title;
+    await tick();
+    titleInput?.select();
+  }
+  function endRename() {
+    const id = titleId;
+    titleId = undefined;
+    document.querySelector<HTMLElement>(`[data-resource-id="${id}"] .card`)?.focus();
+  }
+  async function saveTitle(id:number) {
+    const title = titleDraft.trim();
+    if (working || !title) return;
+    working = true;
+    try {
+      await invoke("edit",{id,input:{title}});
+      endRename();
+      say("Title saved");
+      await refresh();
+    } catch(e) { say(String(e)); }
+    finally { working = false; }
+  }
+  function cardKey(e:KeyboardEvent, x:Item) {
+    if (selecting || working || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+    if (e.key==="ContextMenu" || (e.shiftKey && e.key==="F10")) show("Link actions", x);
+    else if (e.key==="F2") rename(x.id,x.title);
+    else if (e.key.toLowerCase()==="m") {bulkText="";show("Choose collection",x);}
+    else if (e.key==="Delete") show("Move to Trash?",x);
+    else return;
+    e.preventDefault();
+  }
+  // Use pointer events so native webview file-drop handling cannot consume the drag.
+  let gesture: {startX:number;startY:number;pointer:number;id:number} | null = null;
+  let dragging = $state(false), dropTarget = $state("");
+  let skipClick = false;
+  function startDrag(e:PointerEvent, id:number) {
+    skipClick = false;
+    if (e.button || e.pointerType!=="mouse" || selecting || working || !groups.length) return;
+    gesture = {startX:e.clientX,startY:e.clientY,pointer:e.pointerId,id};
+  }
+  function destination(e:PointerEvent) {
+    return document.elementFromPoint(e.clientX,e.clientY)?.closest<HTMLElement>("[data-drop]")?.dataset.drop ?? "";
+  }
+  function moveDrag(e:PointerEvent) {
+    if (!gesture || e.pointerId!==gesture.pointer) return;
+    if (!(e.buttons & 1)) return stopDrag();
+    if (!dragging && Math.hypot(e.clientX-gesture.startX,e.clientY-gesture.startY)<7) return;
+    dragging = skipClick = true;
+    dropTarget = destination(e);
+  }
+  function stopDrag(e?:PointerEvent) {
+    if (e && gesture && e.pointerId!==gesture.pointer) return;
+    const folder = e && dragging && destination(e);
+    if (folder && gesture && !dialog.open) organize("collection",folder,[gesture.id]);
+    gesture = null;
+    dragging = false;
+    dropTarget = "";
+    setTimeout(()=>skipClick=false,0);
+  }
   function keys(e: KeyboardEvent) {
+    if (e.key==="Escape" && gesture) return stopDrag();
+    if (e.key==="Escape" && titleId && !dialog.open && !working) return endRename();
     if (e.key === "Escape" && selecting && !dialog.open) clearSelection();
     if (e.isComposing || e.defaultPrevented) return;
+    if (docked && !dialog.open && e.target instanceof HTMLElement) {
+      if (e.key === "Escape" && panel?.contains(e.target)) return leaveInspector();
+      if (e.key === "Enter" && !selecting && !e.metaKey && !e.ctrlKey && !e.altKey && e.target.matches(".card")) {
+        e.preventDefault();
+        if (e.repeat) return;
+        e.target.click();
+        tick().then(() => panel?.focus());
+        return;
+      }
+    }
     if (e.key === " " && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
       if (mode === "Resource" && document.activeElement === dialog.querySelector("button")) {
         e.preventDefault();
@@ -816,7 +1014,7 @@
     });
 </script>
 
-<svelte:window onkeydown={keys} />
+<svelte:window onpointermove={moveDrag} onpointerup={(e)=>{if(gesture) stopDrag(e);}} onpointercancel={()=>stopDrag()} onblur={()=>stopDrag()} onkeydown={keys} onscroll={savePlace} bind:innerWidth={windowWidth} />
 <svelte:document onpointerdown={() => (last = null)} onfocusin={(e) => {
   last = e.target as HTMLElement;
   place = last.closest("[aria-posinset]")?.getAttribute("aria-posinset");
@@ -829,15 +1027,6 @@
     <button title="Back" aria-disabled={!back.length} onclick={() => travel(false)}><ArrowLeft /></button>
     <button title="Forward" aria-disabled={!forward.length} onclick={() => travel(true)}><ArrowRight /></button>
   </div>
-  <nav>
-    {#each tabs as t}<button
-        aria-current={tab === t.label ? "page" : undefined}
-        class={tab === t.label ? "active" : ""}
-        onclick={() => go(t.label)}
-      >
-        <t.icon />{t.label}
-      </button>{/each}
-  </nav>
   <div class="search">
     <Search /><input
       aria-label="Search library"
@@ -875,6 +1064,97 @@
     <Menu />
   </button>
 </header>
+{#snippet resource(current: Partial<Item>)}
+    <Picture item={current as Item} />
+    {#if current.state!=="private"}<button class="ghost" onclick={()=>show("Visual search",current)}><PictureIcon />Find similar previews</button>{/if}
+    <h2>{current.title || current.domain}</h2>
+    {#if current.readerKey}<button class="primary" onclick={()=>show("Offline reader",current)}>Read offline</button>{/if}
+    <small>{current.url}</small>
+    {#if sourceDetails(current).length}
+      <section class="source-facts" aria-label="Source details">
+        <small>Source details{current.factsDate ? " · captured " + date(current.factsDate) : ""}</small>
+        <ul>{#each sourceDetails(current) as detail}<li>{detail}</li>{/each}</ul>
+      </section>
+    {/if}
+    {#if current.summary}<p><Sparkles /> {current.summary}</p>{/if}
+    {#if current.description !== current.summary}<p>
+        {current.description || ""}
+      </p>{/if}
+    <p>{current.notes || ""}</p>
+    {#if current.id}
+      {#key current.id}
+        <Developer id={current.id} saved={!!current.hasDeveloper} offline={offline || switching} changed={scheduleRefresh}/>
+      {/key}
+    {/if}
+    {#if current.reading}<small>Reading status · {current.reading}</small>{/if}
+    {#if current.highlights?.length}
+      <h3>Highlights</h3>
+      {#each current.highlights as highlight}
+        <Quote {highlight} />
+        <small>Saved {date(highlight.captured)}</small>
+        <button class="ghost" onclick={() => copyQuote(highlight)}>Copy with source</button>
+        {#if highlight.annotation}<p>{highlight.annotation}</p>{/if}
+      {/each}
+    {/if}
+    {#if current.state}<p role="status">{states[current.state]}</p>{/if}
+    {#if canRetry(current)}
+      <button
+        class="ghost"
+        disabled={working}
+        onclick={() => act("retry", { ids: [current.id] })}
+      >
+        {current.state === "retry" ? "Retry now" : "Retry"}
+      </button>
+    {/if}
+    <div class="actions">
+      {#each (current.tags || "")
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean) as tag}<button
+          class="ghost"
+          onclick={() => {
+            close();
+            go("Library");
+            semantic = false;
+            query = tag;
+          }}
+        >
+          {tag}
+        </button>{/each}
+    </div>
+    <div class="actions">
+      <button
+        class="primary"
+        onclick={() => act("visit", { url: current.url, id: current.id, state: current.state })}
+      >
+        Open original<ArrowUpRight />
+      </button><button
+        class="round"
+        title={copied ? "Copied" : "Copy link"}
+        onclick={() => copyLink()}
+      >
+        {#if copied}<Check />{:else}<Copy />{/if}
+      </button><span class="sr-only" role="status">{copied ? "Link copied" : ""}</span><button
+        class="round"
+        title="Edit"
+        onclick={() => show("Edit resource", current)}
+      >
+        <Pencil />
+      </button><button
+        class="round"
+        title="Move to Trash"
+        onclick={() => show("Move to Trash?", current)}
+      >
+        <Trash2 />
+      </button>
+    </div>
+    <div class="actions">
+      <button class="ghost" onclick={() => copyLink(true)}>Copy Markdown</button>
+      <button class="ghost" onclick={() => organize("favorite", String(!current.favorite), [current.id!])}>
+        <Heart />{current.favorite ? "Unfavorite" : "Favorite"}
+      </button>
+    </div>
+{/snippet}
 {#snippet progress(a: AI)}
   <progress aria-label="AI download" max={a.total} value={a.done}></progress>
   <small>
@@ -883,6 +1163,8 @@
       : `${gb(a.done)} of ${gb(a.total)} GB`}
   </small>
 {/snippet}
+<div class="shell">
+<Sidebar {tabs} {tab} {go} />
 <main>
   {#if offline || switching}
     <section class="setup" role="status">
@@ -919,7 +1201,7 @@
       {/if}
     </section>
   {/if}
-  {#if !loading && !size && tab === "Library" && !query}
+  {#if !loading && !failed && !size && tab === "Library" && !query}
     <div class="welcome">
       <section class="intro">
         <div class="eyebrow"><b></b>Personal library</div>
@@ -937,7 +1219,7 @@
           >
             <Download />Import bookmarks
           </button>
-          <button class="ghost" onclick={() => show("Boards")}>Boards</button>
+          <button class="ghost" disabled={!!matching} onclick={() => show("Boards")}>Boards</button>
         </div>
       </section>
       <section class="art" aria-label="Illustration of stacked bookmarks">
@@ -966,7 +1248,7 @@
           </button>{/if}
         <h1 bind:this={heading} tabindex="-1">{filter || tab}</h1>
         <small>{groupsView ? groups.length : total}</small>
-        <button class="ghost" onclick={() => show("Boards")}>Boards</button>
+        <button class="ghost" disabled={!!matching} onclick={() => show("Boards")}>Boards</button>
       </div>
       {#if !groupsView && items.length}
         <button class="ghost" onclick={() => selecting ? clearSelection() : selecting = true}>{selecting ? "Done" : "Select"}</button>
@@ -991,13 +1273,7 @@
               {k === "All" ? "All" : k + "s"}
             </button>{/each}
         </div>
-        <button
-          class="round"
-          title={compact ? "Grid view" : "Compact view"}
-          onclick={() => (compact = !compact)}
-        >
-          {#if compact}<LayoutGrid />{:else}<Rows3 />{/if}
-        </button>{/if}
+<ViewOptions bind:view={layout} bind:dense bind:inspector bind:hover={hoverable} wide={windowWidth >= 1100} />{/if}
     </div>
     {#if tab === "Rediscover"}
       <section class="discover" aria-label="Rediscover settings">
@@ -1040,16 +1316,29 @@
     {/if}
     {#if selecting}
       <div class="selection">
-        <strong role="status">{chosen.size} selected</strong>
-        <button class="ghost" onclick={() => chosen = new Set(items.map(x => x.id))}>Select loaded ({items.length})</button>
-        <button class="ghost" title="Select 1–8 resources" disabled={!chosen.size || chosen.size>8 || working}
+        <strong role="status">{selectedCount} selected</strong>
+        <button class="ghost" onclick={() => {++selectionVersion; matching=null; chosen=new Set(items.map(x => x.id));}}>Select loaded ({items.length})</button>
+        {#if total>items.length && !semantic}
+          <button class="ghost" disabled={pending || working} onclick={selectAll}>Select all results ({total})</button>
+        {/if}
+        <button class="ghost" title="Select 1–8 resources" disabled={!!matching || !chosen.size || chosen.size>8 || working}
           onclick={()=>show("Ask selected sources")}>Ask selected</button>
-        <button class="primary" disabled={!chosen.size || working} onclick={() => {bulkText = ""; show("Organize");}}>Organize</button>
+        <button class="primary" disabled={!selectedCount || working} onclick={() => {bulkText = ""; show("Organize");}}>Organize</button>
         <button class="round" title="Clear selection" onclick={clearSelection}><X /></button>
       </div>
     {/if}
-    {#if busy || loading}<p>Searching…</p>
+    {#if failed}
+      <div class="empty" role="alert">
+        <strong>Could not load this view</strong>
+        <p>{failed}</p>
+        <button class="primary" disabled={pending} onclick={() => { loading = true; refresh(); }}>Try again</button>
+      </div>
+    {:else if busy || loading}
+      <div class={["skeletons", layout, { dense }]} aria-hidden="true">
+        {#each {length:8}}<article><div class="picture"></div><div class="body"><i></i><i></i><i></i></div></article>{/each}
+      </div>
     {:else if groupsView}
+      <Collections {groups} {say} changed={scheduleRefresh} open={(name, scope) => go("Collections", name, scope)} />
       <div class="grid">
         {#each groups as [g, count], i}
           <button
@@ -1086,29 +1375,37 @@
         <button class="ghost" onclick={() => {remember(); query = suggestion ?? "";}}>Search for “{suggestion}” instead</button>
       {/if}
       {#if items.length}
-        <Windowed {items} {compact} {total} {pinned} more={async () => { if (!pending && cursor) await refresh(true); }}>
+        <Windowed bind:this={windowed} {items} view={layout} {dense} {total}
+          pinned={pinned ?? (docked ? inspected?.id : null) ?? null}
+          text={(x) => [x.title || x.url, x.evidence || blurb(x), !!x.pictureRevision]} more={async () => { if (!pending && cursor) await refresh(true); }}>
           {#snippet children(x)}
-            <button class="card" aria-pressed={selecting ? chosen.has(x.id) : undefined}
+            <button class="card" aria-pressed={selecting ? selectedCard(x.id) : undefined}
               aria-label={`${selecting ? "Select" : "Inspect"} ${x.title || x.url}, ${x.domain}`}
-              onclick={(event) => selecting ? toggle(x.id, event.shiftKey) : show("Resource", x)}>
+              aria-current={docked && !selecting && inspected?.id === x.id ? "true" : undefined}
+              onfocus={() => follow(x)}
+              onkeydown={e=>cardKey(e,x)}
+              onpointerdown={e=>startDrag(e,x.id)}
+              ondragstart={e=>e.preventDefault()}
+              oncontextmenu={e=>{
+                if (selecting || working) return;
+                e.preventDefault();
+                e.currentTarget.focus();
+                show("Link actions",x);
+              }}
+              onpointerenter={(event) => { if (hoverable && !docked && !selecting) hover?.enter(event, x); }}
+              onpointerleave={() => hover?.leave()}
+              onclick={(event) => {if (event.detail && skipClick) return; if (selecting) toggle(x.id,event.shiftKey); else inspect(x);}}>
               <Picture item={x} />
               <div class="body">
                 <div class="source">
-                  {#if x.kind === "Video"}<Play
-                    />{:else if x.kind === "Post"}<AtSign
-                    />{:else if x.kind === "Code"}<Code />{:else}<Globe
-                    />{/if}<span>{[x.domain, ...sourceDetails(x).filter(f => f.length <= 40).slice(0,3)].join(" · ")}</span>
+                  <Favicon item={x} /><span>{[x.domain, ...sourceDetails(x).filter(f => f.length <= 40).slice(0,3)].join(" · ")}</span>
                 </div>
                 <strong>{x.title || x.url}</strong>
                 <p>
                   {#if x.evidence}
                     {#each x.evidence.replaceAll(String.fromCharCode(3),String.fromCharCode(2)).split(String.fromCharCode(2)) as part,i}{#if i%2}<mark>{part}</mark>{:else}{part}{/if}{/each}
                   {:else}
-                  {#if combined && query.trim()}Similar meaning · {/if}{x.summary ||
-                    x.description ||
-                    x.notes ||
-                    states[x.state] ||
-                    x.url}
+                  {#if combined && query.trim()}Similar meaning · {/if}{blurb(x)}
                   {/if}
                 </p>
                 <div class="meta">
@@ -1118,8 +1415,14 @@
                 </div>
               </div>
             </button>
-            {#if selecting}
-              <span class="mark" aria-hidden="true">{#if chosen.has(x.id)}<Check />{/if}</span>
+            {#if titleId===x.id}
+              <form class="rename" onsubmit={e=>{e.preventDefault();saveTitle(x.id);}}>
+                <input aria-label="Link title" required bind:this={titleInput} bind:value={titleDraft}/>
+                <button title="Save title" class="round" disabled={working || !titleDraft.trim()}><Check /></button>
+                <button title="Cancel rename" type="button" class="round" disabled={working} onclick={endRename}><X /></button>
+              </form>
+            {:else if selecting}
+              <span class="mark" aria-hidden="true">{#if selectedCard(x.id)}<Check />{/if}</span>
             {:else}
             <div class="tools">
               {#if tab === "Rediscover"}
@@ -1147,11 +1450,17 @@
             {/if}
           {/snippet}
         </Windowed>
-      {:else}<p>
-            {tab === "Favorites" && !query
-              ? "Use the heart on a resource to keep it here."
-              : "No matching resources. Try another search or filter."}
-          </p>{/if}
+      {:else}
+        <div class="empty">
+          <strong>{narrowed ? "No matching resources" : "Nothing here"}</strong>
+          <p>{narrowed ? "Try another search or filter." : empty[tab]}</p>
+          {#if narrowed}
+            <button class="ghost" onclick={() => { remember(); query = ""; kind = "All"; }}>Clear search and filters</button>
+          {:else if tab !== "Rediscover"}
+            <button class="ghost" onclick={() => show("Save links")}><Plus />Save a link</button>
+          {/if}
+        </div>
+      {/if}
       {#if cursor && items.length < total}<button
           class="primary more"
           disabled={pending}
@@ -1162,10 +1471,31 @@
     {/if}
   {/if}
 </main>
-<dialog style:width={mode === "Boards" ? "min(1400px, 96vw)" : undefined} bind:this={dialog} oncancel={(event) => { if (transferProgress) event.preventDefault(); else mode = ""; }}>
+{#if docked}
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <section class="inspector" aria-label="Inspector" tabindex="-1" bind:this={panel}>
+    <div class="line">
+      <h2>Inspector</h2>
+      <button class="round" title="Hide inspector" onclick={() => { leaveInspector(); inspector = false; }}><X /></button>
+    </div>
+    {#if inspected}{@render resource(inspected)}
+    {:else}<p>Select a resource to inspect it.</p>{/if}
+  </section>
+{/if}
+</div>
+{#if dragging}
+  <aside class="destinations" aria-label="Drop into collection">
+    <strong>Move to collection</strong>
+    {#each groups as [name]}
+      <div data-drop={name} class={{over:dropTarget===name}}>{name}</div>
+    {/each}
+  </aside>
+{/if}
+{#if hoverable && !docked && !selecting && !dragging}<HoverPreview bind:this={hover} />{/if}
+<dialog style:width={mode === "Boards" ? "min(1400px, 96vw)" : undefined} bind:this={dialog} oncancel={(event) => { if (transferProgress || (mode==="Trash" && working)) event.preventDefault(); else mode = ""; }}>
   <div class="line">
     <h2>{mode}</h2>
-    <button disabled={!!transferProgress} title="Close" class="round" onclick={close}><X /></button>
+    <button disabled={!!transferProgress || (mode==="Trash" && working)} title="Close" class="round" onclick={close}><X /></button>
   </div>
   {#if transferProgress}
     <p role="status">
@@ -1317,7 +1647,7 @@
           }} />
       {/if}
       <button class="primary" disabled={working || (!current.id && !linkCount)}>
-        <Check />{current.id
+        <Check />{working ? "Saving…" : current.id
           ? "Save changes"
           : linkCount > 1
             ? `Save ${linkCount} links`
@@ -1325,101 +1655,19 @@
       </button>
     </form>
   {:else if mode === "Resource"}
-    <Picture item={current as Item} />
-    {#if current.state!=="private"}<button class="ghost" onclick={()=>show("Visual search",current)}><PictureIcon />Find similar previews</button>{/if}
-    <h2>{current.title || current.domain}</h2>
-    {#if current.readerKey}<button class="primary" onclick={()=>show("Offline reader",current)}>Read offline</button>{/if}
-    <small>{current.url}</small>
-    {#if sourceDetails(current).length}
-      <section class="source-facts" aria-label="Source details">
-        <small>Source details{current.factsDate ? " · captured " + date(current.factsDate) : ""}</small>
-        <ul>{#each sourceDetails(current) as detail}<li>{detail}</li>{/each}</ul>
-      </section>
-    {/if}
-    {#if current.summary}<p><Sparkles /> {current.summary}</p>{/if}
-    {#if current.description !== current.summary}<p>
-        {current.description || ""}
-      </p>{/if}
-    <p>{current.notes || ""}</p>
-    {#if current.id}
-      {#key current.id}
-        <Developer id={current.id} saved={!!current.hasDeveloper} offline={offline || switching} changed={scheduleRefresh}/>
-      {/key}
-    {/if}
-    {#if current.reading}<small>Reading status · {current.reading}</small>{/if}
-    {#if current.highlights?.length}
-      <h3>Highlights</h3>
-      {#each current.highlights as highlight}
-        <Quote {highlight} />
-        <small>Saved {date(highlight.captured)}</small>
-        <button class="ghost" onclick={() => copyQuote(highlight)}>Copy with source</button>
-        {#if highlight.annotation}<p>{highlight.annotation}</p>{/if}
-      {/each}
-    {/if}
-    {#if current.state}<p role="status">{states[current.state]}</p>{/if}
-    {#if canRetry(current)}
-      <button
-        class="ghost"
-        disabled={working}
-        onclick={() => act("retry", { ids: [current.id] })}
-      >
-        {current.state === "retry" ? "Retry now" : "Retry"}
-      </button>
-    {/if}
-    <div class="actions">
-      {#each (current.tags || "")
-        .split(",")
-        .map((t) => t.trim())
-        .filter(Boolean) as tag}<button
-          class="ghost"
-          onclick={() => {
-            close();
-            go("Library");
-            semantic = false;
-            query = tag;
-          }}
-        >
-          {tag}
-        </button>{/each}
-    </div>
-    <div class="actions">
-      <button
-        class="primary"
-        onclick={() => act("visit", { url: current.url, id: current.id, state: current.state })}
-      >
-        Open original<ArrowUpRight />
-      </button><button
-        class="round"
-        title={copied ? "Copied" : "Copy link"}
-        onclick={() => copyLink()}
-      >
-        {#if copied}<Check />{:else}<Copy />{/if}
-      </button><span class="sr-only" role="status">{copied ? "Link copied" : ""}</span><button
-        class="round"
-        title="Edit"
-        onclick={() => show("Edit resource", current)}
-      >
-        <Pencil />
-      </button><button
-        class="round"
-        title="Move to Trash"
-        onclick={() => show("Move to Trash?", current)}
-      >
-        <Trash2 />
-      </button>
-    </div>
-    <div class="actions">
-      <button class="ghost" onclick={() => copyLink(true)}>Copy Markdown</button>
-      <button class="ghost" onclick={() => organize("favorite", String(!current.favorite), [current.id!])}>
-        <Heart />{current.favorite ? "Unfavorite" : "Favorite"}
-      </button>
-    </div>
+    {@render resource(current)}
+  {:else if mode === "Link actions" && current.id}
+    <p>{current.title || current.url}</p>
+    <button class="option" onclick={()=>rename(current.id!,current.title || "")}>Rename <kbd>F2</kbd></button>
+    <button class="option" onclick={()=>{bulkText="";show("Choose collection",current);}}>Move to collection <kbd>M</kbd></button>
+    <button class="option" onclick={()=>show("Edit resource",current)}>Edit details</button>
+    <button class="option" onclick={()=>show("Move to Trash?",current)}>Move to Trash <kbd>Delete</kbd></button>
   {:else if mode === "Organize"}
-    <p>{chosen.size} selected. Shift-click cards to select a range.</p>
-    <button class="option" disabled={working || offline || switching || chosen.size>1000}
+    <p>{selectedCount} selected. Shift-click cards to select a range.</p>
+    <button class="option" disabled={!!matching || working || offline || switching || chosen.size>1000}
       onclick={()=>act("retry",{ids:[...chosen]})}>Retry incomplete links in selection</button>
     <small>Up to 1,000 links. Stash may contact the selected sites. Private addresses are skipped.</small>
-    {#if chosen.size===2}
+    {#if !matching && chosen.size===2}
       <button class="option" disabled={working} onclick={() => previewMerge([...chosen])}>Review merge</button>
     {/if}
     <div class="actions">
@@ -1455,18 +1703,11 @@
     {/if}
     <button class="primary" disabled={working} onclick={commitMerge}>{discardCopy ? "Merge and move second to Trash" : "Merge into first and keep both"}</button>
   {:else if mode === "Move to Trash?"}
-    <p>Move {current.id ? current.title || current.url : chosen.size + " resources"} to Trash? Restore from Settings at any time. Trash stays on this device and is excluded from backups.</p>
-    <button tabindex="0" class="primary" disabled={working} onclick={() => organize("trash","",current.id ? [current.id] : [...chosen])}>Move to Trash</button>
+    <p>Move {current.id ? current.title || current.url : selectedCount + " resources"} to Trash? Restore from Settings before permanent deletion. Trash stays on this device and is excluded from backups.</p>
+    <button tabindex="0" class="primary" disabled={working} onclick={() => organize("trash","",current.id ? [current.id] : undefined)}>Move to Trash</button>
   {:else if mode === "Trash"}
-    <p>Removed resources stay here until restored. Backups exclude Trash.</p>
-    {#each removed as row (row.id)}
-      <button class="option restore" disabled={working} onclick={() => organize("restore","",[row.id])}>
-        <span>{row.title || row.url}<small>{row.url}</small></span>Restore
-      </button>
-    {:else}
-      <p>{working ? "Loading…" : "Trash is empty."}</p>
-    {/each}
-    {#if moreTrash}<button class="ghost" disabled={working} onclick={() => trashPage(true)}>Show more</button>{/if}
+    <Trash bind:busy={working} restore={id=>organize("restore","",[id])}
+      changed={deleted=>{if(deleted){canUndo=false; message="";}}}/>
   {:else if mode === "Visual search"}
     <Visual source={current.id} inspect={(item:Item)=>show("Resource",item)} />
   {:else if mode === "Export encrypted backup" || mode === "Restore encrypted backup"}
@@ -1475,7 +1716,7 @@
   {:else if mode === "Scheduled backups"}
     <Snapshots restore={snapshot => act("transfer",{export:false,snapshot})}/>
   {:else if mode === "Settings"}
-    <button class="option" disabled={working} onclick={() => {removed = []; moreTrash = false; show("Trash"); trashPage();}}><Trash2 />Trash</button>
+    <button class="option" disabled={working} onclick={() => show("Trash")}><Trash2 />Trash</button>
     {#if canUndo}<button class="option" disabled={working} onclick={() => organize("undo")}>Undo last organization change</button>{/if}
     <button class="option" onclick={() => (dark = !dark)}>
       {#if dark}<Sun />Light theme{:else}<Moon />Dark theme{/if}
@@ -1622,7 +1863,7 @@
       {modKey}N saves one or more links. {modKey}K focuses search.
     </p>
     <p>
-      Use ocr:launch for already indexed screenshot text or reader:launch for saved articles. Filter with site:example.org, tag:design, type:video, topic:art, collection:work or note:idea. Combine these with has:code, is:tracking, has:highlights, is:unread, is:reading, is:read, is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
+      Use ocr:launch for already indexed screenshot text or reader:launch for saved articles. Filter with site:example.org, tag:design, type:video, topic:art, collection:work, note:idea or meta:rust for source details such as a language. Combine these with has:code, is:tracking, has:highlights, is:unread, is:reading, is:read, is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
       field to combine keyword matches with local similarity. Keyword search still works when the model is unavailable.
     </p>
     <p>
@@ -1636,7 +1877,7 @@
     <p>
       Choose a browser bookmarks HTML file, a .stash backup or a legacy Stash JSON backup.
       Browser folders become collection paths such as Work / Reading. Existing URLs keep their collection. Stash visits new websites to fetch previews.
-      Your browser bookmarks stay unchanged.
+      Stash shows new links, duplicates and folders before it saves anything. Your browser bookmarks stay unchanged.
     </p>
     <button
       disabled={working}

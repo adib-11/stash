@@ -26,11 +26,11 @@ check_route package tests/launch.py tests/capture.mjs
 check_route package tests/capture.mjs extension/save.js
 check_route package tests/nested/unknown.mjs
 check_route native src-tauri/src/backup.rs src-tauri/src/reader.rs src-tauri/src/visual.rs src-tauri/src/organize.rs
-check_route web tests/boards.mjs src/Boards.svelte
+check_route web tests/boards.mjs tests/rules.mjs src/Boards.svelte
 check_route package src-tauri/src/visual.rs src-tauri/src/platform.rs
 check_route package .github/package.sh
 check_route web tests/boards.py tests/launcher.py tests/accessibility.py tests/developer.mjs
-check_route native src-tauri/src/source.rs src-tauri/src/boards.rs src-tauri/src/snapshots.rs src-tauri/src/organize/merge.rs src-tauri/src/developer.rs
+check_route native src-tauri/src/collections.rs src-tauri/src/source.rs src-tauri/src/boards.rs src-tauri/src/snapshots.rs src-tauri/src/organize/merge.rs src-tauri/src/developer.rs
 check_route package src-tauri/Preview.swift src-tauri/src/visual/ocr.rs
 check_route web tests/highlights.mjs tests/sync.mjs tests/sync/model.mjs tests/performance.py
 check_route native src-tauri/src/cli.rs src-tauri/src/cli/scoped.rs src-tauri/src/network.rs tests/sync.mjs

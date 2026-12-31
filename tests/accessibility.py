@@ -36,6 +36,7 @@ const rows = Array.from({length:96}, (_,i) => ({
   date:1770000000, stage:4, pictureRevision:0, favorite:i<3, revision:1, state:'', tags:'design'
 }));
 const gone = new Set();
+window.projects = [['Home',2], ['Work',3], ['Work / Reading',1]]; window.smart = []; window.asked = [];
 window.on = {}; window.fail = {}; window.held = {};
 window.ai = {ready:true, running:false, done:0, total:2e9, error:''};
 window.preview = state => { rows[0] = {...rows[0], state}; on.changed(); };
@@ -51,20 +52,36 @@ window.__TAURI_INTERNALS__ = {
     if (cmd === 'enrichment_rules') return [];
     if (cmd === 'site_limit') return 0;
     if (cmd === 'page') {
-      const {query, favorites, cursor} = args.request, start = cursor?.[1] ?? 0;
+      const {query, favorites, cursor} = window.request = args.request, start = cursor?.[1] ?? 0;
       const all = rows.filter(x => !gone.has(x.id) && (!favorites || x.favorite) && x.title.includes(query));
       const page = all.slice(start, start+48);
       return {ids:page.map(x => x.id), changed:page, total:all.length, size:96, groups:[['Design',96]], retry:0,
         cursor:start+48 < all.length ? ['', start+48] : null, selected:null, suggest:null, combined:false};
     }
+    if (cmd === 'collections') return {projects, smart};
+    if (cmd === 'smart_count') { asked.push(args.rules); return 7; }
+    if (cmd === 'smart_save') { smart = [{id:1, name:args.name, rules:args.rules, count:7}]; return; }
+    if (cmd === 'smart_delete') { smart = []; return; }
+    if (cmd === 'project_move') { projects = [projects[1], projects[2], projects[0]]; return; }
+    if (cmd === 'project_edit') { projects = [...projects, [args.to,0]]; return; }
     if (cmd === 'edit') { rows[args.id-1] = {...rows[args.id-1], ...args.input}; return; }
     if (cmd === 'add') return args.input.url.includes('bad') ? {saved:0, duplicates:0, rejected:['bad']}
       : {saved:1, duplicates:0, rejected:[]};
     if (cmd === 'organize') {
+      window.latest = args;
       if (args.action === 'trash') args.ids.forEach(id => gone.add(id));
       if (args.action === 'restore') args.ids.forEach(id => gone.delete(id));
       if (args.action === 'undo') gone.clear();
       return;
+    }
+    if (cmd === 'trash_state') return {count:gone.size,bytes:42,days:0,mark:'seen',due:gone.size,dueMark:'due'};
+    if (cmd === 'select_matching') return {count:96,mark:'all'};
+    if (cmd === 'organize_matching') { window.batch = args; return; }
+    if (cmd === 'purge_trash' || cmd === 'trash_retention') {
+      window.deletion = args;
+      const deleted = gone.size;
+      gone.clear();
+      return {deleted,freed:0};
     }
     if (cmd === 'discarded') return [...gone].map(id => rows[id-1]);
     if (cmd === 'transfer') return 'Restored 5 links';
@@ -117,7 +134,7 @@ def exercise(browser, engine, url):
         assert len(reached) < 40, reached
         page.keyboard.press(tab)
         reached.append(page.evaluate("document.activeElement.ariaLabel || document.activeElement.title || document.activeElement.textContent.trim()"))
-    order = ["Stash", "Library", "Search library", "Library settings", "Select", "Inspect Item 1, example.org",
+    order = ["Stash", "Search library", "Library settings", "Library", "Select", "Inspect Item 1, example.org",
              "Favorite Item 1", "Open original Item 1"]
     assert [name for name in reached if name in order] == order, reached
 
@@ -150,6 +167,41 @@ def exercise(browser, engine, url):
     use(button("Favorites"), "Favorites", "3 of 3 resources loaded")
     use(button("Favorite Item 2"), "Inspect Item 3, .*", "2 of 2 resources loaded")
     use(button("Collections"), "Collections", "1 collections")
+    use(button("Move Work up"), "Move Work up", "Work moved to 1 of 2")
+    use(button("Move Work up"), "Move Work up")
+    use(button("New project"), "Project path")
+    page.evaluate("fail.project_edit = 'Taken'")
+    page.keyboard.insert_text("Home / New")
+    use(button("Save"), "Save", "Taken")
+    page.evaluate("delete fail.project_edit")
+    use(page.get_by_label("Project path"), "New project", "Project saved")
+    use(page.locator("summary").first, "1 inside Work")
+    use(button("Reading 1 saved"), "Work / Reading", "48 of 96 resources loaded")
+    assert page.evaluate("[request.group, request.project]") == ["", "Work / Reading"]
+    use(button("Collections"), "Collections", "1 collections")
+    use(button("New smart collection"), "INPUT")
+    page.keyboard.insert_text("Later")
+    page.get_by_label("Value, rule 1 in group 1", exact=True).fill("rust")
+    page.wait_for_timeout(900)
+    assert "7 links match now" in page.evaluate("said.splice(0)")
+    use(button("Add rule"), "Field, rule 2 in group 1", "Complete every rule to see matches.")
+    page.get_by_label("Field, rule 2 in group 1").select_option("is")
+    page.get_by_label("Value, rule 2 in group 1").select_option("is:unread")
+    page.get_by_label("Match rules in group 1").select_option("any")
+    page.wait_for_timeout(900)
+    page.evaluate("said.length = 0")
+    use(button("Remove rule 1 in group 1"), "Add rule")
+    page.wait_for_timeout(900)
+    assert page.evaluate("asked.at(-1)") == {"any": False, "groups": [{"any": True, "rules": ["is:unread"]}]}
+    use(button("Save"), "New smart collection", "Smart collection saved")
+    use(button("Later 7 matching"), "Later", "48 of 96 resources loaded")
+    assert page.evaluate("[request.group, request.smart]") == ["", 1]
+    use(button("Collections"), "Collections", "1 collections")
+    use(button("Edit Later"), "INPUT")
+    page.wait_for_timeout(900)
+    page.evaluate("said.length = 0")
+    use(button("Delete"), "Confirm delete")
+    use(button("Confirm delete"), "New smart collection", "Smart collection deleted. Its links were kept.")
     use(page.locator(".group"), "Design", "48 of 96 resources loaded")
     use(button("Library"), "Library", "48 of 96 resources loaded")
 
@@ -199,6 +251,70 @@ def exercise(browser, engine, url):
     use(page.locator(".restore"), "Library settings", "Resource restored", "48 of 96 resources loaded")
     page.close()
 
+    # Card gestures have keyboard equivalents. Inline edits only send the changed field.
+    page = load()
+    card(1).focus()
+    page.keyboard.press("F2")
+    field = page.get_by_label("Link title")
+    field.fill("Renamed")
+    page.keyboard.press("ArrowLeft")
+    assert field.evaluate("e => e === document.activeElement")
+    page.keyboard.press("Enter")
+    page.wait_for_selector('.card[aria-label^="Inspect Renamed"]')
+    card(1).click(button="right")
+    page.wait_for_selector('dialog[aria-label="Link actions"]')
+    page.keyboard.press("Escape")
+    card(1).focus()
+    page.keyboard.press("Shift+F10")
+    page.get_by_role("button", name="Rename F2").click()
+    field.wait_for()
+    page.keyboard.press("Escape")
+    page.wait_for_selector('[data-resource-id="1"] .card:focus')
+    page.keyboard.press("m")
+    page.get_by_label("New or existing collection").fill("Recipes")
+    page.keyboard.press("Enter")
+    page.wait_for_function("window.latest?.value === 'Recipes'")
+    page.wait_for_selector("dialog",state="hidden")
+    box = card(2).bounding_box()
+    page.mouse.move(box["x"]+20, box["y"]+30)
+    page.mouse.down()
+    page.mouse.move(box["x"]+40, box["y"]+30)
+    drop = page.locator("[data-drop]").bounding_box()
+    page.mouse.move(drop["x"]+10, drop["y"]+10)
+    page.mouse.up()
+    page.wait_for_function("latest.value === 'Design' && latest.ids[0] === 2")
+    page.wait_for_timeout(SETTLED)
+    button("Select").click()
+    button("Select all results (96)").click()
+    page.get_by_text("96 selected", exact=True).wait_for()
+    card(2).click()
+    button("Organize").click()
+    button("Favorite").click()
+    page.wait_for_function("window.batch?.selection.mark === 'all'")
+    assert page.evaluate("batch.selection.without") == [2]
+    page.wait_for_selector("dialog",state="hidden")
+    page.wait_for_timeout(SETTLED)  # Organization finishes refreshing the cards after dialog close.
+    card(3).focus()
+    page.keyboard.press("Delete")
+    button("Move to Trash").click()
+    page.wait_for_selector("dialog",state="hidden")
+    button("Library settings").click()
+    page.locator("dialog").get_by_text("Trash", exact=True).click()
+    period = page.get_by_label("Automatically delete after")
+    period.wait_for()
+    assert period.input_value() == "0"
+    button("Empty Trash").click()
+    page.wait_for_selector("button:focus >> text=Cancel")
+    page.keyboard.press("Enter")
+    assert page.evaluate("!window.deletion")
+    period.select_option(label="30 days")
+    button("Review retention").click()
+    page.get_by_text("1 will be deleted permanently",exact=False).wait_for()
+    button("Confirm retention").click()
+    page.get_by_text("Trash is empty.").wait_for()
+    assert page.evaluate("deletion") == {"days":30,"seen":"due"}
+    page.close()
+
     # Background completion and failure reach an open dialog without moving focus.
     for error, expected in [("", "On-device AI is ready. Summaries will appear as links are processed."),
                             ("Download failed", "AI setup stopped. Download failed")]:
@@ -228,6 +344,15 @@ def exercise(browser, engine, url):
         fits("Selection")
         assert page.locator(".selection").evaluate("e => getComputedStyle(e).position") == "static"
         button("Done").click()
+        button("Collections").click()
+        page.locator("summary").click()
+        button("Rename or move Work / Reading").click()
+        fits("Projects")
+        button("New smart collection").click()
+        button("Add rule").click()
+        button("Add group").click()
+        fits("Smart collection")
+        button("Library").click()
         card(1).click()
         fits("Resource")
         button("Edit").click()

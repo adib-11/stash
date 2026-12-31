@@ -1,6 +1,6 @@
 //! Local, self-contained archives. The manifest is the sole list of managed
 //! files. We never discover deletion candidates by scanning a directory.
-use super::{backup, clean, db, err, fs, json, now, root, s, Connection, R, V};
+use super::{backup, clean, db, err, fs, json, now, root, s, short, Connection, R, V};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -14,6 +14,8 @@ use tempfile::NamedTempFile;
 
 const INDEX: &str = "snapshots.json";
 const DAY: i64 = 86400;
+// Lines per list in a native review dialog.
+const SHOWN: usize = 6;
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Entry {
@@ -278,12 +280,117 @@ fn settings(dir: &Path, schedule: Option<(i64, usize)>) -> R<V> {
     )
 }
 
+const COMPARED: [&str; 8] = [
+    "title",
+    "notes",
+    "tags",
+    "collection",
+    "description",
+    "favorite",
+    "highlights",
+    "developer",
+];
+
 #[derive(Default, Debug, PartialEq)]
 struct Preview {
     new: usize,
     duplicates: usize,
     conflicts: usize,
     invalid: usize,
+    organization: usize,
+    folders: std::collections::BTreeSet<String>,
+    examples: Vec<String>,
+    seen: std::collections::HashSet<[u8; 32]>,
+}
+
+impl Preview {
+    /// Mirrors Report::add without writing.
+    fn add(&mut self, c: &Connection, item: &V, compared: &[&str]) -> R<()> {
+        if let Some(saved) = item["organization"].as_object() {
+            self.organization += saved
+                .values()
+                .filter_map(|v| v.as_array().map(Vec::len))
+                .sum::<usize>();
+            return Ok(());
+        }
+        let Ok(url) = clean(s(item, "url")) else {
+            self.invalid += 1;
+            return Ok(());
+        };
+        let folder = s(item, "collection").trim();
+        let place = |name: &str| match name.trim() {
+            "" => "no collection".to_owned(),
+            name => short(name, 80),
+        };
+        let mut example = |reason: String| {
+            if self.examples.len() < SHOWN {
+                self.examples
+                    .push(format!("{}: {reason}", short(url.as_str(), 80)));
+            }
+        };
+        if !self
+            .seen
+            .insert(Sha256::digest(url.as_str().as_bytes()).into())
+        {
+            self.duplicates += 1;
+            example(format!("repeated in this file, skips {}", place(folder)));
+            return Ok(());
+        }
+        let existing: Option<String> = c
+            .prepare_cached("SELECT data FROM links WHERE url=?")
+            .map_err(err)?
+            .query_row([url.as_str()], |row| row.get(0))
+            .optional()
+            .map_err(err)?;
+        let Some(raw) = existing else {
+            self.new += 1;
+            if !folder.is_empty() {
+                self.folders.insert(folder.into());
+            }
+            return Ok(());
+        };
+        self.duplicates += 1;
+        let live: V = serde_json::from_str(&raw).map_err(err)?;
+        self.conflicts += usize::from(compared.iter().any(|key| live[*key] != item[*key]));
+        example(format!("stays in {}", place(s(&live, "collection"))));
+        Ok(())
+    }
+
+    fn message(&self) -> String {
+        let mut text = format!(
+            "{} new links, {} duplicate URLs ({} with different fields), {} invalid URLs.",
+            self.new, self.duplicates, self.conflicts, self.invalid
+        );
+        if self.organization > 0 {
+            text += &format!(
+                "\n{} project positions and smart collections.",
+                self.organization
+            );
+        }
+        let folders: Vec<_> = self.folders.iter().map(|f| short(f, 80)).collect();
+        for (title, rows, total) in [
+            ("Collections for new links", &folders, folders.len()),
+            ("Duplicates", &self.examples, self.duplicates),
+        ] {
+            if !rows.is_empty() {
+                let shown = &rows[..rows.len().min(SHOWN)];
+                text += &format!("\n\n{title}:\n{}", shown.join("\n"));
+                if total > shown.len() {
+                    text += &format!("\nand {} more", total - shown.len());
+                }
+            }
+        }
+        text + "\n\nAdd missing links only? Existing links and their notes stay unchanged."
+    }
+
+    fn confirm(&self, title: &str) -> bool {
+        rfd::MessageDialog::new()
+            .set_title(title)
+            .set_description(self.message())
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show()
+            == rfd::MessageDialogResult::Yes
+    }
 }
 
 fn preview(
@@ -292,51 +399,26 @@ fn preview(
     progress: &impl Fn(usize, usize) -> R<()>,
 ) -> R<Preview> {
     let mut stats = Preview::default();
-    let mut seen = std::collections::HashSet::new();
-    let mut lookup = c
-        .prepare_cached("SELECT data FROM links WHERE url=?")
-        .map_err(err)?;
-    backup::visit(
-        |item| {
-            let Ok(url) = clean(s(&item, "url")) else {
-                stats.invalid += 1;
-                return Ok(());
-            };
-            if !seen.insert(Sha256::digest(url.as_str().as_bytes())) {
-                stats.duplicates += 1;
-                return Ok(());
-            }
-            let existing: Option<String> = lookup
-                .query_row([url.as_str()], |row| row.get(0))
-                .optional()
-                .map_err(err)?;
-            if let Some(raw) = existing {
-                stats.duplicates += 1;
-                let live: V = serde_json::from_str(&raw).map_err(err)?;
-                if [
-                    "title",
-                    "notes",
-                    "tags",
-                    "collection",
-                    "description",
-                    "favorite",
-                    "highlights",
-                    "developer",
-                ]
-                .iter()
-                .any(|key| live[*key] != item[*key])
-                {
-                    stats.conflicts += 1;
-                }
-            } else {
-                stats.new += 1
-            }
-            Ok(())
-        },
-        source,
-        progress,
-    )?;
+    backup::visit(|item| stats.add(c, &item, &COMPARED), source, progress)?;
     Ok(stats)
+}
+
+fn preview_items(c: &Connection, items: &[V], backup: bool) -> R<Preview> {
+    // Browser files only carry a title and a folder path.
+    let compared = if backup {
+        &COMPARED[..]
+    } else {
+        &["title", "collection"]
+    };
+    let mut stats = Preview::default();
+    for item in items {
+        stats.add(c, item, compared)?;
+    }
+    Ok(stats)
+}
+
+pub fn confirm_import(c: &Connection, items: &[V], backup: bool) -> R<bool> {
+    Ok(preview_items(c, items, backup)?.confirm("Review import"))
 }
 
 pub fn review(
@@ -350,14 +432,7 @@ pub fn review(
         backup::archive(&mut file, passphrase.as_ref())?,
         progress,
     )?;
-    let message=format!("{} new links, {} duplicate URLs ({} with different fields), {} invalid URLs.\n\nAdd missing links only? Existing links and their notes stay unchanged.",stats.new,stats.duplicates,stats.conflicts,stats.invalid);
-    if rfd::MessageDialog::new()
-        .set_title("Review backup")
-        .set_description(message)
-        .set_buttons(rfd::MessageButtons::YesNo)
-        .show()
-        != rfd::MessageDialogResult::Yes
-    {
+    if !stats.confirm("Review backup") {
         return Ok(String::new());
     }
     file.rewind().map_err(err)?;
@@ -455,18 +530,51 @@ mod tests {
         .unwrap();
         let stats = preview(&dest, bytes.as_slice(), &ok).unwrap();
         assert_eq!(
-            stats,
-            Preview {
-                new: 1,
-                duplicates: 1,
-                conflicts: 1,
-                invalid: 1
-            }
+            (stats.new, stats.duplicates, stats.conflicts, stats.invalid),
+            (1, 1, 1, 1)
         );
         assert!(crate::read(&dest, 2).is_err());
         assert!(preview(&dest, &bytes[..bytes.len() - 1], &ok).is_err());
         let report = backup::decode(&mut dest, bytes.as_slice(), &ok).unwrap();
         assert_eq!(report, "1 saved · 1 duplicates · 1 invalid");
         assert_eq!(crate::read(&dest, 1).unwrap()["notes"], "keep me");
+    }
+
+    #[test]
+    fn import_review_matches_the_import() {
+        let c = library();
+        save(
+            &c,
+            json!({"url":"one.org","title":"First","collection":"Mine"}),
+        )
+        .unwrap();
+        let items = crate::browser_bookmarks(
+            "<DL><DT><H3>Work</H3><DL><DT><H3>Reading</H3><DL>
+            <DT><A HREF='https://one.org'>First</A><DT><A HREF='https://two.org'>Second</A></DL></DL>
+            <DT><H3>Home</H3><DL><DT><H3>Reading</H3><DL>
+            <DT><A HREF='https://two.org'>Second</A><DT><A HREF='https://three.org'>Third</A>
+            <DT><A HREF='javascript:void(0)'>Script</A></DL></DL></DL>",
+        );
+        let stats = preview_items(&c, &items, false).unwrap();
+        assert_eq!(
+            (stats.new, stats.duplicates, stats.conflicts, stats.invalid),
+            (2, 2, 1, 1)
+        );
+        let text = stats.message();
+        for line in [
+            "Home / Reading\nWork / Reading",
+            "https://one.org/: stays in Mine",
+            "https://two.org/: repeated in this file, skips Home / Reading",
+        ] {
+            assert!(text.contains(line), "{text}");
+        }
+        assert!(crate::read(&c, 3).is_err());
+        let mut report = backup::Report::default();
+        for item in items {
+            report.add(&c, item, false).unwrap();
+        }
+        assert_eq!(report.message(), "2 saved · 2 duplicates · 1 invalid");
+        assert_eq!(crate::read(&c, 2).unwrap()["collection"], "Mine");
+        assert_eq!(crate::read(&c, 3).unwrap()["collection"], "Work / Reading");
     }
 }
