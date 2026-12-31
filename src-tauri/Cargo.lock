@@ -4068,6 +4068,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "stash-update-check",
  "tauri",
  "tauri-build",
  "tauri-plugin-global-shortcut",
@@ -4075,6 +4076,14 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "stash-update-check"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "minisign-verify",
 ]
 
 [[package]]

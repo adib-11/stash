@@ -8,6 +8,7 @@ edition="2021"
 [build-dependencies]
 tauri-build= { version = "2", features = [] }
 [dependencies]
+stash-update-check = { path = "update-check" }
 dirs="7"
 tempfile="3"
 age = "0.13"
