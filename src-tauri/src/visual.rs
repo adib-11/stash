@@ -1,9 +1,15 @@
-//! Opt-in visual lookup from existing JPEG previews. No network or model.
+//! Opt-in visual lookup from existing JPEG previews. No network or downloaded AI models.
+mod ocr;
 use super::*;
 use rusqlite::{params_from_iter, types::Value};
 
 const SETUP:&str="
+CREATE VIRTUAL TABLE IF NOT EXISTS visual_text USING fts5(body, tokenize='unicode61 remove_diacritics 2');
 CREATE TABLE IF NOT EXISTS visual(id INTEGER PRIMARY KEY, layout BLOB NOT NULL,palette BLOB NOT NULL);
+CREATE TRIGGER IF NOT EXISTS visual_purge AFTER DELETE ON visual BEGIN
+ DELETE FROM visual_text WHERE rowid=old.id; END;
+CREATE TRIGGER IF NOT EXISTS visual_url AFTER UPDATE OF url ON links
+ WHEN old.url IS NOT new.url BEGIN DELETE FROM visual_text WHERE rowid=old.id; END;
 CREATE TRIGGER IF NOT EXISTS visual_changed AFTER UPDATE OF thumb,note ON links
 WHEN old.thumb IS NOT new.thumb OR new.note='private' BEGIN DELETE FROM visual WHERE id=old.id; END;
 CREATE TRIGGER IF NOT EXISTS visual_deleted AFTER DELETE ON links BEGIN DELETE FROM visual WHERE id=old.id; END;";
@@ -31,6 +37,10 @@ fn describe(image: &image::RgbImage) -> (Vec<u8>, Vec<u8>) {
 }
 
 fn decode(raw: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    pixels(raw).map(|image| describe(&image))
+}
+
+fn pixels(raw: &str) -> Option<image::RgbImage> {
     let bytes = B
         .decode(raw.strip_prefix("data:image/jpeg;base64,")?)
         .ok()?;
@@ -40,7 +50,7 @@ fn decode(raw: &str) -> Option<(Vec<u8>, Vec<u8>)> {
     limits.max_image_width = Some(720);
     limits.max_image_height = Some(500);
     reader.limits(limits);
-    Some(describe(&reader.decode().ok()?.to_rgb8()))
+    Some(reader.decode().ok()?.to_rgb8())
 }
 
 // Decode outside the write transaction. Never repopulate a changed thumbnail.
@@ -83,7 +93,13 @@ fn distance(a: &[u8], b: &[u8]) -> u32 {
         .sum()
 }
 
-fn nearest(c: &Connection, source: Option<i64>, color: [u8; 3], query: &str) -> R<V> {
+fn nearest(
+    c: &Connection,
+    source: Option<i64>,
+    color: [u8; 3],
+    query: &str,
+    screenshot: &str,
+) -> R<V> {
     let tx = c.unchecked_transaction().map_err(err)?;
     let layout = source
         .map(|id| {
@@ -98,7 +114,15 @@ fn nearest(c: &Connection, source: Option<i64>, color: [u8; 3], query: &str) -> 
             })
         })
         .transpose()?;
-    let (from, mut args) = library::visual_filter(query);
+    let (mut from, mut args) = library::visual_filter(query);
+    let term = keyword(&short(screenshot, 256));
+    if !screenshot.trim().is_empty() {
+        if term.is_empty() {
+            return Err("Enter words to find in screenshots.".into());
+        }
+        from.push_str(" AND cards.id IN (SELECT rowid FROM visual_text WHERE visual_text MATCH ?)");
+        args.push(Value::Text(term.clone()));
+    }
     args.push(Value::Integer(source.unwrap_or(-1)));
     let sql = format!(
         "SELECT cards.id,v.layout,v.palette {from} AND cards.id<>? AND length(v.layout)=48"
@@ -134,6 +158,17 @@ fn nearest(c: &Connection, source: Option<i64>, color: [u8; 3], query: &str) -> 
                 .chunks_exact(3)
                 .map(|p| format!("#{:02x}{:02x}{:02x}", p[0], p[1], p[2]))
                 .collect::<Vec<_>>());
+            if !term.is_empty() {
+                let snippet: String = tx
+                    .prepare_cached(
+                        "SELECT snippet(visual_text,0,'[',']','…',16) FROM visual_text
+                     WHERE rowid=? AND visual_text MATCH ?",
+                    )
+                    .map_err(err)?
+                    .query_row(params![id, term], |r| r.get(0))
+                    .map_err(err)?;
+                item["evidence"] = json!(snippet);
+            }
             results.push(item);
         }
     }
@@ -141,9 +176,11 @@ fn nearest(c: &Connection, source: Option<i64>, color: [u8; 3], query: &str) -> 
 }
 
 fn counts(c: &Connection) -> R<V> {
-    c.query_row("SELECT count(*),count(visual.id),count(*) FILTER(WHERE length(layout)=48)
+    let available = ocr::engine().is_some();
+    c.query_row("SELECT count(*),count(visual.id),count(*) FILTER(WHERE length(layout)=48),
+        (SELECT count(*) FROM visual_text), (SELECT count(*) FROM visual_text WHERE body<>'')
         FROM links LEFT JOIN visual USING(id) WHERE thumb<>'' AND note<>'private'",[],|r| {
-        Ok(json!({"total":r.get::<_,i64>(0)?,"processed":r.get::<_,i64>(1)?,"ready":r.get::<_,i64>(2)?}))
+        Ok(json!({"ocrAvailable":available,"checked":r.get::<_,i64>(3)?,"recognized":r.get::<_,i64>(4)?,"total":r.get::<_,i64>(0)?,"processed":r.get::<_,i64>(1)?,"ready":r.get::<_,i64>(2)?}))
     }).map_err(err)
 }
 
@@ -156,6 +193,11 @@ pub async fn visual_index(action: String, after: i64) -> R<V> {
         let mut c = db()?;
         c.execute_batch(SETUP).map_err(err)?;
         match action.as_str() {
+            "ocr" => ocr::step(&c, after, ocr::recognize),
+            "clear_text" => c
+                .execute("DELETE FROM visual_text", [])
+                .map(|_| V::Null)
+                .map_err(err),
             "batch" => batch(&mut c, after),
             "clear" => c
                 .execute("DELETE FROM visual", [])
@@ -170,10 +212,17 @@ pub async fn visual_index(action: String, after: i64) -> R<V> {
 }
 
 #[tauri::command]
-pub async fn visual_search(source: Option<i64>, color: [u8; 3], query: String) -> R<V> {
-    tauri::async_runtime::spawn_blocking(move || nearest(&db()?, source, color, &query))
-        .await
-        .map_err(err)?
+pub async fn visual_search(
+    source: Option<i64>,
+    color: [u8; 3],
+    query: String,
+    screenshot: String,
+) -> R<V> {
+    tauri::async_runtime::spawn_blocking(move || {
+        nearest(&db()?, source, color, &query, &screenshot)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[cfg(test)]
@@ -207,23 +256,31 @@ mod tests {
         )
         .unwrap();
         tx.commit().unwrap();
-        for source in [None, Some(10)] {
+        // Known synthetic OCR tokens independent of the card metadata.
+        c.execute_batch(
+            "INSERT INTO visual_text(rowid,body)
+             SELECT id,CASE WHEN id%500=0 THEN 'Alpine meadow' ELSE 'Other' END FROM links;",
+        )
+        .unwrap();
+        for (source, screenshot, expected) in
+            [(None, "", 24), (Some(10), "", 24), (None, "alpine", 20)]
+        {
             let mut times = vec![];
             for _ in 0..21 {
                 let start = std::time::Instant::now();
                 assert_eq!(
-                    nearest(&c, source, [40, 80, 125], "")
+                    nearest(&c, source, [40, 80, 125], "", screenshot)
                         .unwrap()
                         .as_array()
                         .unwrap()
                         .len(),
-                    24
+                    expected
                 );
                 times.push(start.elapsed());
             }
             times.sort();
             println!(
-                "10k visual query {source:?} median {:?}, p95 {:?}",
+                "10k visual query {source:?} {screenshot:?} median {:?}, p95 {:?}",
                 times[10], times[19]
             );
         }
@@ -259,12 +316,12 @@ mod tests {
             .unwrap();
         assert_eq!(batch(&mut c, 0).unwrap()["count"], 3);
         assert_eq!(batch(&mut c, 0).unwrap()["count"], 0);
-        assert_eq!(nearest(&c, None, [0, 0, 255], "").unwrap()[0]["id"], 3);
-        let related = nearest(&c, Some(1), [0; 3], "").unwrap();
+        assert_eq!(nearest(&c, None, [0, 0, 255], "", "").unwrap()[0]["id"], 3);
+        let related = nearest(&c, Some(1), [0; 3], "", "").unwrap();
         assert_eq!(related[0]["id"], 2);
         assert_eq!(related.as_array().unwrap().len(), 2);
         assert_eq!(
-            nearest(&c, None, [0, 0, 255], "Red")
+            nearest(&c, None, [0, 0, 255], "Red", "")
                 .unwrap()
                 .as_array()
                 .unwrap()
@@ -272,7 +329,7 @@ mod tests {
             2
         );
         c.execute_batch("UPDATE links SET thumb='' WHERE id=1; DELETE FROM links WHERE id=2; UPDATE links SET note='private' WHERE id=3").unwrap();
-        assert!(nearest(&c, Some(1), [0; 3], "").is_err());
-        assert_eq!(nearest(&c, None, [0; 3], "").unwrap(), json!([]));
+        assert!(nearest(&c, Some(1), [0; 3], "", "").is_err());
+        assert_eq!(nearest(&c, None, [0; 3], "", "").unwrap(), json!([]));
     }
 }
