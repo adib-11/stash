@@ -58,7 +58,19 @@ fn validate(days: i64, keep: usize) -> R<()> {
     Ok(())
 }
 
-fn lock(dir: &Path) -> R<File> {
+struct SnapshotLock(File);
+
+impl Drop for SnapshotLock {
+    fn drop(&mut self) {
+        // A concurrent process launch can briefly duplicate this descriptor.
+        // Release the lock now instead of waiting for every copy to close.
+        if let Err(e) = self.0.unlock() {
+            eprintln!("Could not unlock snapshots: {e}");
+        }
+    }
+}
+
+fn lock(dir: &Path) -> R<SnapshotLock> {
     fs::create_dir_all(dir).map_err(err)?;
     let file = OpenOptions::new()
         .create(true)
@@ -69,7 +81,7 @@ fn lock(dir: &Path) -> R<File> {
         .map_err(err)?;
     file.try_lock()
         .map_err(|_| "Snapshot task busy. Try again shortly.".to_owned())?;
-    Ok(file)
+    Ok(SnapshotLock(file))
 }
 
 fn load(dir: &Path) -> R<Plan> {
@@ -453,6 +465,19 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn duplicate_descriptor_does_not_extend_snapshot_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let guard = lock(tmp.path()).unwrap();
+        let duplicate = guard.0.try_clone().unwrap();
+        assert!(lock(tmp.path()).is_err());
+        drop(guard);
+        let _next = lock(tmp.path()).unwrap();
+        drop(duplicate);
+        assert!(lock(tmp.path()).is_err());
+    }
+
     #[test]
     fn opt_in_restart_and_rotation() {
         let tmp = tempfile::tempdir().unwrap();
@@ -478,7 +503,7 @@ mod tests {
         assert_eq!(fs::read(&other).unwrap(), b"personal export");
         assert_eq!(load(dir).unwrap().entries.len(), 2);
         assert!(managed(dir, "../snapshots.json").is_err());
-        assert!(managed(dir, &plan.entries[0].name().unwrap()).is_ok());
+        managed(dir, &plan.entries[0].name().unwrap()).unwrap();
         settings(dir, Some((0, 2))).unwrap();
         let plan = load(dir).unwrap();
         assert!(!due(dir, &plan, 40 * DAY));
@@ -507,7 +532,7 @@ mod tests {
         assert!(managed(dir, &plan.entries[0].name().unwrap()).is_err());
         rotate(dir, &c, &mut plan, 4, &ok).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"independent file");
-        assert!(managed(dir, &first).is_ok());
+        managed(dir, &first).unwrap();
     }
 
     #[test]
