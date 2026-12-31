@@ -239,6 +239,39 @@ def updates(page):
     page.close()
 
 
+def protected_preferences(page):
+    page.set_default_timeout(5000)
+    page.add_init_script(MOCK + """
+    window.isTauri = true;
+    window.saved = {};
+    localStorage.savedSearches = '[{"query":"profile","semantic":false}]';
+    const normal = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === "protected_preferences") {
+        if (location.hash === "#unavailable") throw Error("Unavailable");
+        return {};
+      }
+      if (cmd === "save_protected_preference") {
+        saved[args.key] = args.value;
+        return;
+      }
+      return normal(cmd,args);
+    };
+    """)
+    page.goto(f"http://127.0.0.1:{server.server_port}")
+    page.get_by_label("Search library", exact=True).fill("personal")
+    page.get_by_role("button", name="Save query", exact=True).click()
+    page.wait_for_function("saved.savedSearches")
+    assert page.evaluate("JSON.parse(saved.savedSearches)") == [{"query":"personal","semantic":False}]
+    assert page.evaluate("JSON.parse(localStorage.savedSearches)[0].query") == "profile"
+    assert page.evaluate("registrations.length") == 0
+    page.evaluate('location.hash = "unavailable"')
+    page.reload()
+    page.get_by_role("alert").filter(has_text="could not load").wait_for()
+    assert page.get_by_label("Search library", exact=True).count() == 0
+    page.close()
+
+
 def exercise(page):
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -780,6 +813,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, dir
     Thread(target=server.serve_forever, daemon=True).start()
     with sync_playwright() as playback:
         browser = playback.webkit.launch() if "webkit" in sys.argv else playback.chromium.launch(channel="chrome", headless=True)
+        protected_preferences(browser.new_page())
         research(browser.new_page())
         offline_reader(browser.new_page())
         updates(browser.new_page())

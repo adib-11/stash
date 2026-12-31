@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { preferences } from "./preferences";
   import { PanelLeft } from "@lucide/svelte";
   import type { Component } from "svelte";
 
@@ -10,12 +11,12 @@
 
   const least = 150, most = 340;
   const clamp = (value: number) => Math.min(most, Math.max(least, Math.round(value)));
-  let width = $state(clamp(Number(localStorage.sidebarWidth) || 200));
-  let collapsed = $state(localStorage.sidebar === "collapsed");
+  let width = $state(clamp(Number(preferences.getItem("sidebarWidth")) || 200));
+  let collapsed = $state(preferences.getItem("sidebar") === "collapsed");
   let element: HTMLElement;
   $effect(() => {
-    localStorage.sidebarWidth = String(width);
-    localStorage.sidebar = collapsed ? "collapsed" : "open";
+    preferences.setItem("sidebarWidth", String(width));
+    preferences.setItem("sidebar", collapsed ? "collapsed" : "open");
   });
 
   function drag(event: PointerEvent) {

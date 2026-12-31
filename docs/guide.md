@@ -173,7 +173,9 @@ If the destination is unavailable, reconnect the drive before starting Stash. De
 
 Keep the database, previews, indexes and snapshots together on the protected volume. Stash uses memory for SQLite scratch and keeps its temporary PDF and screenshot files on the volume. The macOS preview helper uses a nonpersistent WebKit session. While mounted, the library is accessible to apps running as you, including integrations you have enabled.
 
-The desktop WebView keeps board names and tile notes, saved searches, optional recent searches and visit tracking, and the last library view in your Mac user profile. Those records inherit the protection of the volume that holds your profile. Earlier library copies, manually exported files, and browser history also inherit the protection of their own storage locations.
+The protected desktop window uses a nonpersistent WebView. Board names and tile notes, saved searches, optional recent searches and visit tracking, and desktop settings live in the protected library database. They travel with a full library copy but are not included in bookmark backups or snapshots. Automatic desktop update checks start off in a new protected library.
+
+Opening a protected library does not import or erase the previous WebView profile. Earlier boards, searches and preferences stay in that profile and are visible again when opening an unprotected library. Earlier library copies, manually exported files, and browser history also inherit the protection of their own storage locations.
 
 ### Network access
 

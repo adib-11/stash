@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { preferences } from "./preferences";
   import { Channel, invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { onMount, tick, untrack } from "svelte";
@@ -92,23 +93,26 @@
   let pick = $state<Choice>("random");
   let project = $state("");
   let savedDay = $state(new Date().toLocaleDateString("sv-SE"));
-  let track = $state(localStorage.discoveryTrack === "yes");
-  let days = $state(Number(localStorage.discoveryDays) || 7);
-  let visits = $state.raw(loadTimes("discoveryVisits"));
-  let rankOpened = $state(localStorage.discoveryTrack === "yes" && localStorage.rankOpened === "yes");
+  const storedLayout = preferences.getItem("view");
+  const initialLayout = storedLayout === "list" || storedLayout === "masonry" ? storedLayout : "grid";
+  const savedLaunchKey = preferences.getItem("launchKey");
+  let track = $state(preferences.getItem("discoveryTrack") === "yes");
+  let days = $state(Number(preferences.getItem("discoveryDays")) || 7);
+  let visits = $state.raw(loadTimes(preferences, "discoveryVisits"));
+  let rankOpened = $state(preferences.getItem("discoveryTrack") === "yes" && preferences.getItem("rankOpened") === "yes");
   let preferred:number[] = [];
-  let dismissed = $state.raw(loadTimes("discoveryHidden"));
+  let dismissed = $state.raw(loadTimes(preferences, "discoveryHidden"));
   function record(key: string, values: Record<string,number>) {
-    try { localStorage.setItem(key, JSON.stringify(values)); }
+    try { preferences.setItem(key, JSON.stringify(values)); }
     catch { say("Could not save Rediscover preferences."); }
     return values;
   }
   function resetVisits() {
-    localStorage.removeItem("discoveryVisits");
+    preferences.removeItem("discoveryVisits");
     visits = {};
     preferred = [];
     rankOpened = false;
-    localStorage.removeItem("rankOpened");
+    preferences.removeItem("rankOpened");
   }
   function discoveryRequest() {
     if (tab !== "Rediscover") return {group:scope ? "" : filter, ...scope, shuffle:null};
@@ -176,11 +180,11 @@
     filter = $state(""),
     scope = $state.raw<Scope | null>(null),
     seed = $state(Math.random()),
-    dark = $state(localStorage.theme === "dark"),
-    layout = $state<Layout>(["list","masonry"].includes(localStorage.view) ? localStorage.view : "grid"),
-    dense = $state(localStorage.density === "compact"),
-    inspector = $state(localStorage.inspector === "yes"),
-    hoverable = $state(localStorage.hoverPreview === "yes"),
+    dark = $state(preferences.getItem("theme") === "dark"),
+    layout = $state<Layout>(initialLayout),
+    dense = $state(preferences.getItem("density") === "compact"),
+    inspector = $state(preferences.getItem("inspector") === "yes"),
+    hoverable = $state(preferences.getItem("hoverPreview") === "yes"),
     failed = $state(""),
     pagingError = $state(""),
     meaningPending = $state(false),
@@ -207,7 +211,7 @@
     error: string;
   };
   let ai = $state<AI | null>(null),
-    aiHidden = $state(localStorage.aiHidden === "1"),
+    aiHidden = $state(preferences.getItem("aiHidden") === "1"),
     aiTimer: any;
   let aiStatusError = $state("");
   let startingAI = $state(false);
@@ -233,10 +237,10 @@
   }
   let offline = $state(false), switching = $state(false);
   const day = 24 * 60 * 60 * 1000;
-  let automaticUpdates = $state(localStorage.getItem("automaticUpdates") !== "off");
-  let skippedUpdate = $state(localStorage.getItem("skippedUpdate") ?? "");
-  let reminderVersion = $state(localStorage.getItem("updateReminderVersion") ?? "");
-  let reminderAt = $state(Number(localStorage.getItem("updateReminderAt")) || 0);
+  let automaticUpdates = $state(preferences.getItem("automaticUpdates") !== "off");
+  let skippedUpdate = $state(preferences.getItem("skippedUpdate") ?? "");
+  let reminderVersion = $state(preferences.getItem("updateReminderVersion") ?? "");
+  let reminderAt = $state(Number(preferences.getItem("updateReminderAt")) || 0);
   let updateStatus = $state<UpdateStatus>({ status: "idle" });
   let updateOffered = $state(false);
   let updateTimer: ReturnType<typeof setTimeout> | undefined;
@@ -280,22 +284,22 @@
   }
   function setAutomaticUpdates(enabled: boolean) {
     automaticUpdates = enabled;
-    localStorage.setItem("automaticUpdates", enabled ? "on" : "off");
+    preferences.setItem("automaticUpdates", enabled ? "on" : "off");
     scheduleUpdate(0);
   }
   function deferUpdate(version: string, skip: boolean) {
     if (skip) {
       skippedUpdate = version;
-      localStorage.setItem("skippedUpdate", version);
+      preferences.setItem("skippedUpdate", version);
     } else {
       if (skippedUpdate === version) {
         skippedUpdate = "";
-        localStorage.removeItem("skippedUpdate");
+        preferences.removeItem("skippedUpdate");
       }
       reminderVersion = version;
       reminderAt = Date.now() + day;
-      localStorage.setItem("updateReminderVersion", reminderVersion);
-      localStorage.setItem("updateReminderAt", String(reminderAt));
+      preferences.setItem("updateReminderVersion", reminderVersion);
+      preferences.setItem("updateReminderAt", String(reminderAt));
     }
     updateOffered = false;
     close();
@@ -510,11 +514,11 @@
   }
   $effect(() => {
     document.documentElement.classList.toggle("dark", dark);
-    localStorage.theme = dark ? "dark" : "light";
-    localStorage.view = layout;
-    localStorage.density = dense ? "compact" : "comfortable";
-    localStorage.inspector = inspector ? "yes" : "no";
-    localStorage.hoverPreview = hoverable ? "yes" : "no";
+    preferences.setItem("theme", dark ? "dark" : "light");
+    preferences.setItem("view", layout);
+    preferences.setItem("density", dense ? "compact" : "comfortable");
+    preferences.setItem("inspector", inspector ? "yes" : "no");
+    preferences.setItem("hoverPreview", hoverable ? "yes" : "no");
   });
   $effect(() => {
     const q = query.trim(), meaning = semantic;
@@ -593,7 +597,7 @@
       // Ignore native events queued before a shortcut change or disable.
       if (launchKey && payload === launchKey && !dialog.open) launch();
     });
-    if (localStorage.launchKey) configure(localStorage.launchKey);
+    if (savedLaunchKey) configure(savedLaunchKey);
     const stopProgress = listen<[number, number]>("transfer-progress", ({ payload }) => {
       if (transferProgress) transferProgress = payload;
     });
@@ -670,29 +674,29 @@
   type SavedSearch = { query: string; semantic: boolean };
   function readSearches(key="savedSearches"): SavedSearch[] {
     try {
-      const stored = JSON.parse(localStorage.getItem(key) ?? "[]");
+      const stored = JSON.parse(preferences.getItem(key) ?? "[]");
       return Array.isArray(stored) ? stored.filter(x => x && typeof x.query === "string" && typeof x.semantic === "boolean") : [];
     } catch { return []; }
   }
   let searches = $state.raw<SavedSearch[]>(readSearches());
-  let keepQueries=$state(localStorage.keepQueries==="yes");
-  let recentQueries=$state.raw<SavedSearch[]>(localStorage.keepQueries==="yes" ? readSearches("recentQueries") : []);
+  let keepQueries=$state(preferences.getItem("keepQueries")==="yes");
+  let recentQueries=$state.raw<SavedSearch[]>(preferences.getItem("keepQueries")==="yes" ? readSearches("recentQueries") : []);
   function forgetRecent(){
     recentQueries=[];
-    localStorage.removeItem("recentQueries");
+    preferences.removeItem("recentQueries");
   }
   function rememberQuery(){
     const text=query.trim();
     if (!keepQueries || !text || text.length>256) return;
     recentQueries=[{query:text,semantic}, ...recentQueries.filter(x=>x.query!==text || x.semantic!==semantic)].slice(0,10);
-    try { localStorage.recentQueries=JSON.stringify(recentQueries); }
+    try { preferences.setItem("recentQueries", JSON.stringify(recentQueries)); }
     catch { say("Could not save recent searches."); }
   }
   function setSearches(rows: SavedSearch[]) {
     try {
-      localStorage.savedSearches = JSON.stringify(rows);
+      preferences.setItem("savedSearches", JSON.stringify(rows));
       searches = rows;
-    } catch { say("Could not store saved searches on this device."); }
+    } catch { say("Could not store saved searches."); }
   }
   function runSearch(saved: SavedSearch) {
     close();
@@ -716,13 +720,13 @@
       // Searches are only kept when recent searches are on, so a search never replaces the stored place.
       if (query.trim() || pending || restoring || failed) return;
       const { query: _query, semantic: _semantic, ...place } = snapshot();
-      try { localStorage.place = JSON.stringify(place); }
+      try { preferences.setItem("place", JSON.stringify(place)); }
       catch { /* The library opens at the top next time. */ }
     }, 300);
   }
   function readPlace(): View | null {
     try {
-      const x = JSON.parse(localStorage.place);
+      const x = JSON.parse(preferences.getItem("place") ?? "null");
       const text = [x.filter, x.project, x.savedDay].every(v => typeof v === "string");
       const numbers = [x.seed, x.y, x.count].every(v => Number.isFinite(v) && v >= 0);
       // A scroll position may be in the gap just above its anchor.
@@ -1029,7 +1033,7 @@
     try {
       await invoke("launcher_key", { key });
       launchKey = key;
-      localStorage.launchKey = key;
+      preferences.setItem("launchKey", key);
       error = "";
     } catch (e) {
       if (dialog.open) error = String(e);
@@ -1430,7 +1434,7 @@
           title="Hide. You can set up AI later in Settings."
           onclick={() => {
             aiHidden = true;
-            localStorage.aiHidden = "1";
+            preferences.setItem("aiHidden", "1");
           }}
         >
           <X />
@@ -1533,16 +1537,16 @@
         <details>
           <summary>Preferences</summary>
           <label>Hide dismissed cards for
-            <select bind:value={days} onchange={(e) => localStorage.discoveryDays = e.currentTarget.value}>
+            <select bind:value={days} onchange={(e) => preferences.setItem("discoveryDays", e.currentTarget.value)}>
               {#each [1,7,30] as n}<option value={n}>{n} {n===1?"day":"days"}</option>{/each}
             </select>
           </label>
           <button class="ghost" onclick={() => dismissed = record("discoveryHidden",{})}>Show dismissed</button>
           <label><input type="checkbox" checked={track} onchange={() => {
             track = !track;
-            localStorage.discoveryTrack = track ? "yes" : "no";
+            preferences.setItem("discoveryTrack", track ? "yes" : "no");
             if (!track) resetVisits();
-          }}/>Remember opens on this device</label>
+          }}/>Remember opens locally</label>
           <button class="ghost" onclick={resetVisits}>Clear history</button>
           <p>Stores the resource ID and last open time locally. Turning this off clears history.</p>
         </details>
@@ -2092,15 +2096,15 @@
     </div>
     <button class="option" aria-pressed={keepQueries} onclick={()=>{
       keepQueries=!keepQueries;
-      localStorage.keepQueries=keepQueries?"yes":"no";
+      preferences.setItem("keepQueries", keepQueries?"yes":"no");
       if(!keepQueries) forgetRecent();
     }}>Remember recent searches · {keepQueries?"On":"Off"}</button>
-    <small>Keep up to ten queries on this device when inspecting a result. Turning this off clears them.</small>
+    <small>Keep up to ten queries locally when inspecting a result. Turning this off clears them.</small>
     <button class="option" disabled={!track} aria-pressed={rankOpened} onclick={()=>{
       rankOpened = !rankOpened;
-      localStorage.rankOpened = rankOpened ? "yes" : "no";
+      preferences.setItem("rankOpened", rankOpened ? "yes" : "no");
     }}>Prefer recently opened matches · {rankOpened ? "On" : "Off"}</button>
-    <small>{track ? "Boost keyword matches opened in the last 30 days on this device." : "Enable Remember opens in Rediscover preferences to use this."}</small>
+    <small>{track ? "Boost keyword matches opened in the last 30 days." : "Enable Remember opens in Rediscover preferences to use this."}</small>
     {#if recentQueries.length}
       <h3>Recent searches</h3>
       {#each recentQueries as recentQuery}

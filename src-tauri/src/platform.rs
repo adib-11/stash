@@ -13,6 +13,15 @@ fn default_root() -> R<PathBuf> {
 }
 
 mod location;
+pub mod preferences;
+
+pub fn protected() -> bool {
+    #[cfg(all(target_os = "macos", not(test)))]
+    return location::active().protected();
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    false
+}
+
 pub use location::{location_command, prepare_root};
 
 pub fn root() -> PathBuf {

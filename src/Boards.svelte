@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { preferences } from "./preferences";
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
@@ -11,13 +12,13 @@
   let { ids }: {ids:number[]} = $props();
   let boards = $state<Board[]>([]);
   let invalid = $state(false);
-  try { boards = readBoards(localStorage.getItem(storageKey)); }
+  try { boards = readBoards(preferences.getItem(storageKey)); }
   catch { invalid = true; }
   let unsaved = $state(false);
   $effect(() => {
     if (invalid) return;
     const data = JSON.stringify(boards);
-    try { localStorage.setItem(storageKey,data); unsaved = false; }
+    try { preferences.setItem(storageKey,data); unsaved = false; }
     catch { unsaved = true; }
   });
 
@@ -142,7 +143,7 @@
       <input aria-label="New board name" placeholder="Name a board" maxlength="60" bind:value={name}/>
       <button class="primary"><Plus/>Create{ids.length ? " with "+ids.length+" selected" : ""}</button>
     </form>
-    <p>Choose Select in the library to bring links here. Open a board to add a selection. Boards stay on this device, outside library backups.</p>
+    <p>Choose Select in the library to bring links here. Open a board to add a selection. Boards are saved locally and excluded from bookmark backups.</p>
     <div class="gallery">
       {#each boards as b,i}
         {const cover = $derived(sources.get(b.cover ?? -1))}

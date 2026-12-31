@@ -2109,6 +2109,12 @@ fn main() {
             .show();
         return;
     }
+    let mut context = tauri::generate_context!();
+    if platform::protected() {
+        for window in &mut context.config_mut().app.windows {
+            window.incognito = true;
+        }
+    }
     updates::enable_signed_updater(tauri::Builder::default())
         .menu(updates::menu)
         .on_menu_event(updates::menu_event)
@@ -2136,6 +2142,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            platform::preferences::protected_preferences,
+            platform::preferences::save_protected_preference,
             updates::check_app_update,
             updates::install_app_update,
             updates::open_app_release,
@@ -2188,7 +2196,7 @@ fn main() {
             previews::preview_queue,
             ai::ai_setup
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("Stash failed to start")
 }
 #[cfg(test)]
