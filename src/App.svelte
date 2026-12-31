@@ -4,6 +4,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { onMount, tick, untrack } from "svelte";
   import {
+    Lock,
     Library,
     LockKeyhole,
     Layers,
@@ -55,6 +56,7 @@
   import Developer from "./Developer.svelte";
   import Visual from "./Visual.svelte";
   import Suggestions from "./Suggestions.svelte";
+  import PrivateCollections from "./PrivateCollections.svelte";
   import EncryptedBackup from "./EncryptedBackup.svelte";
   import Snapshots from "./Snapshots.svelte";
   import AppUpdate, { type UpdateStatus } from "./AppUpdate.svelte";
@@ -1978,6 +1980,8 @@
   {:else if mode === "Visual search"}
     <!-- Recompute snippets too. Clearing OCR doesn't change link revisions. -->
     <Visual changed={()=>{if (query.trim()) navigation++}} source={current.id} inspect={(item:Item)=>show("Resource",item)} />
+  {:else if mode === "Private collections"}
+    <PrivateCollections lock={close} />
   {:else if mode === "Export encrypted backup" || mode === "Restore encrypted backup"}
     <EncryptedBackup exporting={mode === "Export encrypted backup"}
       transfer={passphrase => act("transfer", { export: mode === "Export encrypted backup", passphrase })} />
@@ -2009,6 +2013,7 @@
     <button class="option" onclick={() => show("Import bookmarks")}>
       <Download />Import bookmarks
     </button>
+    <button class="option" onclick={() => show("Private collections")}><Lock />Private collections</button>
     <button class="option" onclick={() => show("Export encrypted backup")}>
       <Upload />Export encrypted backup
     </button>

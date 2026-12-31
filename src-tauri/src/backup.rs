@@ -158,7 +158,7 @@ pub(super) fn encode_from(
 // Calibrating on a busy machine can produce different limits on export and
 // restore, even in the same process. Use a portable, bounded age profile.
 const BACKUP_LOG_N: u8 = 19;
-fn encryptor(secret: SecretString) -> R<age::Encryptor> {
+pub(super) fn encryptor(secret: SecretString) -> R<age::Encryptor> {
     let mut recipient = age::scrypt::Recipient::new(secret);
     recipient.set_work_factor(BACKUP_LOG_N);
     age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient)).map_err(err)

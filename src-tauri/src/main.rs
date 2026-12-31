@@ -21,6 +21,7 @@ mod enrichment;
 mod network;
 mod pictures;
 mod previews;
+mod private;
 mod snapshots;
 mod source;
 mod updates;
@@ -2198,6 +2199,9 @@ fn main() {
             visit,
             transfer,
             backup::cancel_transfer,
+            private::private_status,
+            private::private_open,
+            private::private_save,
             snapshots::snapshot_settings,
             connect,
             reader::reader_view,

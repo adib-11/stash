@@ -239,6 +239,65 @@ def updates(page):
     page.close()
 
 
+def private_collections(page):
+    page.set_default_timeout(5000)
+    page.add_init_script(MOCK + """
+    const normal = window.__TAURI_INTERNALS__.invoke;
+    window.leaks = [];
+    let file;
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === "private_status") return !!file;
+      if (cmd === "private_open" || cmd === "private_save") {
+        if (args.passphrase !== "confidential test") throw "Wrong passphrase.";
+        if (cmd === "private_open") return file;
+        if (args.revision !== (file?.revision ?? "")) throw "Conflict";
+        file = {revision: String(Number(args.revision) + 1), items: args.items};
+        return file.revision;
+      }
+      if (JSON.stringify(args ?? {}).includes("confidential")) leaks.push(cmd);
+      return normal(cmd,args);
+    };
+    """)
+    requests = []
+    page.on("request", lambda req: requests.append(req.url))
+    page.goto(f"http://127.0.0.1:{server.server_port}")
+    button = lambda name: page.get_by_role("button", name=name, exact=True)
+    field = lambda name: page.locator("dialog").get_by_label(name, exact=True)
+    button("Library settings").click()
+    button("Private collections").click()
+    field("Passphrase (at least 12 characters)").fill("confidential test")
+    field("Confirm passphrase").fill("confidential test")
+    button("Create private collections").click()
+    button("Add private link").click()
+    field("Collection").fill("confidential collection")
+    field("URL").fill("https://confidential.invalid")
+    button("Save private link").click()
+    button("Edit").click()
+    field("Notes").fill("confidential note")
+    button("Save private link").click()
+    field("Search private links").fill("absent")
+    page.get_by_text("No matching links.").wait_for()
+    field("Search private links").fill("confidential note")
+    button("Copy URL").click()
+    assert page.evaluate("clip") == "https://confidential.invalid"
+    button("Lock").click()
+    assert "confidential" not in page.content()
+    button("Library settings").click()
+    button("Private collections").click()
+    field("Passphrase").fill("confidential test")
+    button("Unlock").click()
+    page.get_by_text("confidential note", exact=True).wait_for()
+    button("Remove").click()
+    button("Cancel").click()
+    button("Remove").click()
+    button("Remove permanently").click()
+    page.get_by_text("0 private links").wait_for()
+    page.keyboard.press("Escape")
+    assert not page.evaluate("leaks.length || JSON.stringify(localStorage).includes('confidential')")
+    assert not any("confidential" in url for url in requests)
+    page.close()
+
+
 def protected_preferences(page):
     page.set_default_timeout(5000)
     page.add_init_script(MOCK + """
@@ -821,6 +880,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, dir
     Thread(target=server.serve_forever, daemon=True).start()
     with sync_playwright() as playback:
         browser = playback.webkit.launch() if "webkit" in sys.argv else playback.chromium.launch(channel="chrome", headless=True)
+        private_collections(browser.new_page())
         protected_preferences(browser.new_page())
         research(browser.new_page())
         offline_reader(browser.new_page())
