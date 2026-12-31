@@ -1,5 +1,5 @@
 // Never send browser-only fields, favicons, session IDs or pending destinations.
-export function snapshot(tabs, source, scope) {
+export function snapshot(tabs, source, scope, groups = []) {
   if (scope === "group" && !(source.groupId >= 0))
     throw new Error("This page is not in a tab group.");
   const seen = new Set();
@@ -12,7 +12,8 @@ export function snapshot(tabs, source, scope) {
     if (!["https:", "http:"].includes(url.protocol) || !url.hostname.includes(".") ||
         url.username || url.password || seen.has(url.href)) continue;
     seen.add(url.href);
-    rows.push({ url: url.href, title: (tab.title || "").slice(0, 240) });
+    const group = groups.find(g => g.id === tab.groupId)?.title?.trim().slice(0, 120);
+    rows.push({ url: url.href, title: (tab.title || "").slice(0, 240), ...(group && { group }) });
   }
   return rows;
 }
@@ -20,7 +21,7 @@ export function snapshot(tabs, source, scope) {
 // Called directly by a button click. Drop access before displaying the list.
 // Saving commits the exact reviewed snapshot, even if other tabs navigate later.
 export async function captureTabs(source, scope) {
-  const access = { permissions: ["tabs"] };
+  const access = { permissions: ["tabs", "tabGroups"] };
   if (!await chrome.permissions.request(access)) throw new Error("Tab access denied. No tabs saved.");
   try {
     const tabs = await chrome.tabs.query({ windowId: source.windowId });
@@ -28,7 +29,8 @@ export async function captureTabs(source, scope) {
     if (current?.id !== source.id || current.url !== source.url || current.pendingUrl ||
         (scope === "group" && current.groupId !== source.groupId))
       throw new Error("Source changed. Restart from the page you want to save.");
-    return snapshot(tabs, source, scope);
+    const groups = await chrome.tabGroups.query({ windowId: source.windowId });
+    return snapshot(tabs, source, scope, groups);
   } finally {
     await chrome.permissions.remove(access);
   }

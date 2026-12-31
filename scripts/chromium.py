@@ -43,7 +43,7 @@ def build(root):
             or manifest["icons"] != {"128": "icon.png"}):
         raise ValueError("Unexpected Chromium manifest or entry points")
     if (sorted(manifest["permissions"]) != sorted(PERMISSIONS)
-            or manifest.get("optional_permissions") != ["tabs"]
+            or manifest.get("optional_permissions") != ["tabs", "tabGroups"]
             or any(k in manifest for k in ("host_permissions", "optional_host_permissions", "content_scripts"))):
         raise ValueError("Review Chromium permission changes before packaging")
     if extension_id(manifest["key"]) != (root / "extension-id").read_text().strip():

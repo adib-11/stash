@@ -1,12 +1,12 @@
 import { selectRegion, validateRegion, cropRegion } from "./region.js";
 
-const defaults = { screenshots: true };
+const defaults = { screenshots: true, details: false };
 const tip = (enabled) => enabled
   ? "Save page and visible screenshot to Stash. Right-click for options."
   : "Save page without a screenshot. Right-click for options.";
 
 chrome.runtime.onInstalled.addListener(async () => {
-  const { screenshots } = await chrome.storage.local.get(defaults);
+  const { screenshots, details } = await chrome.storage.local.get(defaults);
   await chrome.action.setTitle({ title: tip(screenshots) });
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
@@ -29,8 +29,17 @@ chrome.runtime.onInstalled.addListener(async () => {
       id: "selection", title: "Save selected text to Stash", contexts: ["selection"],
     });
     chrome.contextMenus.create({
+      id: "library", title: "Search Stash library…", contexts: ["action", "page"],
+    });
+    // Chromium allows six top-level toolbar items.
+    chrome.contextMenus.create({ id: "options", title: "Options", contexts: ["action"] });
+    chrome.contextMenus.create({
       id: "screenshots", title: "Enable screenshots (toolbar and regions)",
-      contexts: ["action"], type: "checkbox", checked: screenshots,
+      contexts: ["action"], type: "checkbox", checked: screenshots, parentId: "options",
+    });
+    chrome.contextMenus.create({
+      id: "details", title: "Add notes and collection before saving",
+      contexts: ["action"], type: "checkbox", checked: details, parentId: "options",
     });
   });
 });
@@ -40,6 +49,10 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     await chrome.storage.local.set({ screenshots: info.checked });
     await chrome.contextMenus.update("region", { enabled: info.checked });
     await chrome.action.setTitle({ title: tip(info.checked) });
+  } else if (info.menuItemId === "details") {
+    await chrome.storage.local.set({ details: info.checked });
+  } else if (info.menuItemId === "library") {
+    await popup("library");
   } else if (tab && (!info.pageUrl || info.pageUrl === tab.url)) {
     await save(tab, info.menuItemId, info.selectionText, info.srcUrl);
   }
@@ -52,15 +65,24 @@ async function requireSameTab(tab) {
     throw new Error("Tab changed. Try again.");
 }
 
-async function review({ id, windowId, url, title, groupId, incognito }) {
+function popup(hash) {
+  return chrome.windows.create({
+    type: "popup", url: chrome.runtime.getURL("review.html#" + hash),
+    width: 510, height: 680, incognito: false,
+  });
+}
+
+// item is a finished capture waiting for notes. Session storage stays in memory,
+// is closed to web pages and holds 10 MB, so an oversized screenshot is refused.
+async function review({ id, windowId, url, title, groupId, incognito }, item) {
+  // Chromium cannot show this page in a private window. Do not move a private
+  // address into a normal one.
+  if (incognito) throw new Error("Notes and tab review are unavailable in private windows. Nothing was saved.");
   // Avoid putting potentially sensitive URLs in extension history.
   const token = crypto.randomUUID();
-  await chrome.storage.session.set({ [token]: { id, windowId, url, title, groupId, incognito } });
+  await chrome.storage.session.set({ [token]: { id, windowId, url, title, groupId, incognito, item } });
   try {
-    await chrome.windows.create({
-      type: "popup", url: chrome.runtime.getURL("review.html#" + token),
-      width: 510, height: 680, incognito: !!incognito,
-    });
+    await popup(token);
   } catch (error) {
     await chrome.storage.session.remove(token);
     throw error;
@@ -106,9 +128,7 @@ async function saveRegion(tab) {
     await verify();
     const capture = await cropRegion(frame, rect);
     await check();
-    return chrome.runtime.sendNativeMessage("local.adib.stash", {
-      url: tab.url, title: tab.title, capture,
-    });
+    return { url: tab.url, title: tab.title, capture };
   } finally {
     chrome.tabs.onActivated.removeListener(activated);
     chrome.tabs.onUpdated.removeListener(updated);
@@ -119,8 +139,11 @@ async function save(tab, mode, selection, srcUrl) {
   const badge = (text) => chrome.action.setBadgeText({ tabId: tab.id, text });
   try {
     if (!/^https?:\/\//.test(tab.url)) throw new Error("Open a website first");
-    const res = mode === "region" ? await saveRegion(tab) : await saveItem(tab, mode, selection, srcUrl);
-    if (!res) return;
+    const { details } = await chrome.storage.local.get(defaults);
+    const item = mode === "region" ? await saveRegion(tab) : await saveItem(tab, mode, selection, srcUrl);
+    if (!item) return;
+    if (details) return await review(tab, item);
+    const res = await chrome.runtime.sendNativeMessage("local.adib.stash", item);
     if (res.error) throw new Error(res.error);
     await badge("✓");
     await chrome.action.setTitle({ tabId: tab.id, title: "" });
@@ -183,5 +206,5 @@ async function saveItem(tab, mode, selection, srcUrl) {
     }
   }
   await requireSameTab(tab);
-  return chrome.runtime.sendNativeMessage("local.adib.stash", item);
+  return item;
 }

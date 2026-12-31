@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 
 const event = () => ({ addListener(fn) { this.fire = fn; }, removeListener(fn) { assert.equal(this.fire, fn); delete this.fire; } });
 const tab = {id:1,windowId:2,url:"https://example.org/",title:"Read"};
-let active=tab, screenshots=true, images=0, scripts=0, badge;
-const sent=[];
+let active=tab, screenshots=true, details=false, images=0, scripts=0, badge;
+const sent=[], opened=[];
+let session;
 const chrome = {
   action:{onClicked:event(),setTitle(){},setBadgeText({text}){badge=text;}},
   contextMenus:{onClicked:event(),update(){}},
-  storage:{local:{get:()=>({screenshots}),set:v=>{screenshots=v.screenshots;}}},
-  runtime:{onInstalled:event(),sendNativeMessage(_,item){sent.push(item);return {};}},
+  storage:{local:{get:()=>({screenshots,details}),set:v=>{({screenshots=screenshots,details=details}=v);}},
+    session:{set:v=>{session=v;},remove(){session=null;}}},
+  windows:{create(options){opened.push(options);}},
+  runtime:{getURL:path=>"chrome-extension://stash/"+path,onInstalled:event(),sendNativeMessage(_,item){sent.push(item);return {};}},
   scripting:{executeScript(){scripts++;return [{result:"text"}];}},
   tabs:{query:()=>[active],captureVisibleTab(){images++;return "jpeg";}},
 };
@@ -62,6 +65,24 @@ assert.equal(sent.length, 5);
 await menu("image", {srcUrl:"https://example.org/art.png"});
 assert.deepEqual(sent[5], {url:"https://example.org/art.png"});
 
+// Notes before saving: the finished capture waits in memory, nothing is sent yet.
+await menu("details", {checked:true});
+await menu("image", {srcUrl:"https://example.org/art.png"});
+assert.equal(sent.length, 6);
+const [[token, waiting]] = Object.entries(session);
+assert.deepEqual(waiting.item, {url:"https://example.org/art.png"});
+assert.equal(opened[0].url, "chrome-extension://stash/review.html#" + token);
+assert.ok(!opened[0].url.includes("example.org"));
+// A private page never reaches a normal window or session storage.
+session = null;
+badge = "";
+await chrome.contextMenus.onClicked.fire({menuItemId:"url"}, {...tab, incognito:true});
+assert.deepEqual([sent.length, opened.length, session, badge], [6, 1, null, "!"]);
+await menu("details", {checked:false});
+await menu("library");
+assert.equal(opened[1].url, "chrome-extension://stash/review.html#library");
+assert.equal(opened[1].incognito, false);
+
 const { snapshot, captureTabs } = await import("../extension/tabs.js");
 const source = {...tab, active:true, groupId:5, incognito:false};
 const peer = {...source, active:false, id:2, url:"https://example.org/peer", title:"পড়া"};
@@ -80,11 +101,14 @@ assert.deepEqual(snapshot(tabs, source, "group"), [
 ]);
 assert.equal(snapshot(tabs, source, "window").length, 3);
 assert.throws(()=>snapshot(tabs, {...source, groupId:-1}, "group"));
+const groups = [{id:5, title:" Thesis "}, {id:6, title:""}];
+assert.deepEqual(snapshot(tabs, source, "window", groups).map(t=>t.group), ["Thesis","Thesis",undefined]);
 let granted = false, reads = 0, releases = 0;
 chrome.permissions = {
-  request(access) { assert.deepEqual(access, {permissions:["tabs"]}); return granted; },
+  request(access) { assert.deepEqual(access, {permissions:["tabs","tabGroups"]}); return granted; },
   remove() { releases++; return true; },
 };
+chrome.tabGroups = {query:()=>groups};
 chrome.tabs.query = ({windowId}) => { reads++; assert.equal(windowId, 2); return tabs; };
 await assert.rejects(captureTabs(source, "window"), /denied/);
 assert.equal(reads, 0);
