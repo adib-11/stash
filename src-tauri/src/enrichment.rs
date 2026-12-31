@@ -1,4 +1,5 @@
-//! Limits apply to the saved URL, not every third-party request a page might make.
+//! Limits apply to the saved URL and the sites it redirects to, not every third-party request
+//! a page might make.
 use super::*;
 use rusqlite::functions::FunctionFlags;
 
@@ -11,6 +12,11 @@ const PAUSED: i64 = 2;
 const NO_RENDER: i64 = 1;
 // The default for sites without a rule. No hostname can collide with it.
 const DEFAULT: &str = "*";
+
+// What `withhold` records on a link, and what a redirect to a limited site records.
+pub const HOLD_FETCH: &str =
+    "stage=1,tries=0,due=0,note='rule',data=json_set(data,'$.previewAttempt',2)";
+pub const HOLD_RENDER: &str = "due=0,data=json_set(data,'$.previewAttempt',2)";
 
 fn level_sql(site: &str) -> String {
     format!(
@@ -72,6 +78,11 @@ pub fn allowed(c: &Connection, url: &Url, render: bool) -> R<bool> {
     Ok(level(c, url)? < if render { NO_RENDER } else { PAUSED })
 }
 
+/// Whether a saved page may redirect to this address. Its own site was checked already.
+pub fn follows(c: &Connection, saved: &Url, to: &Url, render: bool) -> R<bool> {
+    Ok(host(saved)? == host(to)? || allowed(c, to, render)?)
+}
+
 /// Lets limited links finish locally from the text they already have. `note='rule'` records
 /// an owed fetch and `previewAttempt=2` an owed render, so `release` can queue them again.
 // ponytail: rechecks every waiting URL per pass, but only while rules exist.
@@ -95,8 +106,8 @@ pub fn withhold(c: &Connection) -> R<()> {
         .map_err(err)?;
     if found {
         c.execute_batch(&format!(
-            "UPDATE links SET stage=1,tries=0,due=0,note='rule',data=json_set(data,'$.previewAttempt',2) WHERE {fetch};
-            UPDATE links SET due=0,data=json_set(data,'$.previewAttempt',2) WHERE {render};"
+            "UPDATE links SET {HOLD_FETCH} WHERE {fetch};
+            UPDATE links SET {HOLD_RENDER} WHERE {render};"
         ))
         .map_err(err)?;
     }
@@ -146,7 +157,7 @@ fn hostname(raw: &str) -> R<String> {
     host(&clean(raw)?)
 }
 
-fn rules(c: &Connection) -> R<Vec<(String, i64)>> {
+pub fn rules(c: &Connection) -> R<Vec<(String, i64)>> {
     let mut stmt = c
         .prepare("SELECT site,level FROM enrichment_rules ORDER BY site")
         .map_err(err)?;
@@ -161,8 +172,8 @@ pub async fn enrichment_rules(update: Option<(String, Option<i64>)>) -> R<Vec<(S
     tauri::async_runtime::spawn_blocking(move || {
         let mut c = db()?;
         if let Some((raw, level)) = update {
-            // Requests already running may finish. Waiting for the network lock here
-            // could take as long as a model download or a busy import queue.
+            // A running render stops by itself, but other requests may finish. Waiting for
+            // the network lock here could take as long as a busy import queue.
             change(&mut c, &raw, level)?;
         }
         rules(&c)
@@ -245,9 +256,9 @@ mod tests {
         drop(c);
         let mut c = init(Connection::open(path).unwrap()).unwrap();
         assert!(rules(&c).unwrap().is_empty());
-        assert_eq!(fetch_candidate(&c, &[], 0, 0).unwrap().unwrap().id, 1);
+        assert_eq!(pending_fetch(&c, &[], 0).unwrap().unwrap().id, 1);
         change(&mut c, "example.org", Some(NO_RENDER)).unwrap();
-        assert_eq!(fetch_candidate(&c, &[], 0, 0).unwrap().unwrap().id, 1);
+        assert_eq!(pending_fetch(&c, &[], 0).unwrap().unwrap().id, 1);
     }
 
     #[test]
@@ -295,8 +306,11 @@ mod tests {
         requeue(&c, &[2, 3]).unwrap();
         withhold(&c).unwrap();
         assert_eq!(get(&c, 2), (1, "[2]".into(), "rule".into(), 0));
-        assert_eq!(fetch_candidate(&c, &[], 0, 0).unwrap().unwrap().id, 1);
-        assert!(fetch_candidate(&c, &[], 0, 3).unwrap().is_none());
+        assert_eq!(pending_fetch(&c, &[], 0).unwrap().unwrap().id, 1);
+        // A limited link does not hold up others, even when the user retried it.
+        c.execute("UPDATE links SET due=? WHERE id=3", [NOW])
+            .unwrap();
+        assert_eq!(pending_fetch(&c, &[], 0).unwrap().unwrap().id, 1);
 
         // Allowing only the fetch keeps the render withheld afterwards.
         change(&mut c, "blocked.test", Some(NO_RENDER)).unwrap();
@@ -311,7 +325,35 @@ mod tests {
         // Page details were already loaded for link 2, so only its render is owed.
         assert_eq!(get(&c, 2).0, 4);
         assert!(read(&c, 2).unwrap()["previewAttempt"].is_null());
-        assert_eq!(fetch_candidate(&c, &[], 0, 0).unwrap().unwrap().id, 3);
+        assert_eq!(pending_fetch(&c, &[], 0).unwrap().unwrap().id, 3);
+    }
+
+    #[test]
+    fn redirects_to_limited_sites_are_withheld_until_rules_change() {
+        let mut c = init(Connection::open_in_memory().unwrap()).unwrap();
+        save(&c, json!({"url":"short.test/a"})).unwrap();
+        let u = clean("short.test/a").unwrap();
+        change(&mut c, "blocked.test", Some(PAUSED)).unwrap();
+        change(&mut c, "shots.test", Some(NO_RENDER)).unwrap();
+        let may = |c: &Connection, to, render| follows(c, &u, &clean(to).unwrap(), render).unwrap();
+        assert!(!may(&c, "www.blocked.test/x", false));
+        assert!(may(&c, "shots.test", false) && !may(&c, "shots.test", true));
+        assert!(may(&c, "other.test", true));
+
+        loaded(&mut c, 1, &u, Err(Fail::Rule), "", 0, None).unwrap();
+        let row = |c: &Connection| -> (i64, i64, String) {
+            c.query_row("SELECT stage,tries,note FROM links", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap()
+        };
+        assert_eq!(row(&c), (1, 0, "rule".into()));
+        change(&mut c, "blocked.test", None).unwrap();
+        assert_eq!(row(&c), (0, 0, String::new()));
+        // With everything else limited, the saved site can still redirect to itself.
+        change(&mut c, "short.test", Some(0)).unwrap();
+        change(&mut c, "*", Some(PAUSED)).unwrap();
+        assert!(may(&c, "http://www.short.test/b", true) && !may(&c, "other.test", false));
     }
 
     #[test]
@@ -332,7 +374,7 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(queued(&c), 2);
-        assert!(fetch_candidate(&c, &[], 0, 2).unwrap().is_none());
+        assert_eq!(pending_fetch(&c, &[], 0).unwrap().unwrap().id, 3);
         // Removing the exception falls back to the default.
         change(&mut c, "open.test", None).unwrap();
         assert_eq!(queued(&c), 1);
@@ -364,6 +406,6 @@ mod tests {
         change(&mut c, "blocked.test", None).unwrap();
         dispatch_fetches(&c, &mut active, &send, |_, _| panic!("offline"), dir.path()).unwrap();
         assert!(active.is_empty());
-        assert_eq!(fetch_candidate(&c, &[], 0, 0).unwrap().unwrap().id, 3);
+        assert_eq!(pending_fetch(&c, &[], 0).unwrap().unwrap().id, 3);
     }
 }

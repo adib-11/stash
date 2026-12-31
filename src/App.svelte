@@ -1509,7 +1509,7 @@
   {:else if mode === "Offline reader"}
     <Reader id={current.id ?? 0} title={current.title || current.url || ""} changed={() => refresh()} />
   {:else if mode === "Network access"}
-    <p>When online, Stash visits saved sites and image hosts for previews. Offline mode waits for active work to finish, blocks new previews, website launches and model downloads, and stays on after restart.</p>
+    <p>When online, Stash visits saved sites and image hosts for previews. Offline mode stops a running browser preview or model download, waits for other active requests to finish, blocks new previews, website launches and model downloads, and stays on after restart.</p>
     <p>Local search, edits and backups still work. Browser extensions have separate screenshot settings. Resume to process queued links.</p>
     <button class="primary" disabled={switching} onclick={() => networkMode(!offline)}>
       {switching ? (offline ? "Resuming…" : "Pausing…") : offline ? "Resume network access" : "Work offline"}

@@ -63,7 +63,7 @@ fn describe(dom: &str) -> V {
     let text: String = words.join(" ").chars().take(600).collect();
     json!({"image":"","title":title.trim(),"description":description,"text":text})
 }
-pub fn render(input: &str) -> Option<String> {
+pub fn render(input: &str, stop: &dyn Fn() -> bool) -> Option<String> {
     let profile = tempfile::tempdir().ok()?;
     let post = input.bytes().all(|b| b.is_ascii_digit());
     let path = profile.path().join("preview.png");
@@ -97,17 +97,9 @@ pub fn render(input: &str) -> Option<String> {
         .stderr(Stdio::null())
         .stdout(fs::File::create(&dom).ok()?);
     let mut child = cmd.spawn().ok()?;
-    let start = std::time::Instant::now();
-    loop {
-        if child.try_wait().ok()?.is_some() {
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(50) {
-            let _ = child.kill();
-            let _ = child.wait();
-            break;
-        }
-        thread::sleep(Duration::from_millis(150));
+    platform::wait(&mut child, Duration::from_secs(50), stop).ok()?;
+    if stop() {
+        return None;
     }
     let html = String::from_utf8_lossy(&fs::read(dom).ok()?).into_owned();
     // Chromium's own error page is not a preview of the link.
@@ -151,7 +143,7 @@ mod tests {
     fn live_render() {
         println!(
             "{}",
-            render(&std::env::var("STASH_RENDER").unwrap()).unwrap()
+            render(&std::env::var("STASH_RENDER").unwrap(), &|| false).unwrap()
         );
     }
 }

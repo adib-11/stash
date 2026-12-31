@@ -420,6 +420,46 @@ fn slow_throttled_and_dropped_sites_share_the_queue_fairly() {
     assert_eq!(row(&c, "dropped"), (1, 0, false, true));
 }
 
+#[test]
+fn limited_retries_and_refused_redirects_leave_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = init(Connection::open_in_memory().unwrap()).unwrap();
+    queue(
+        &c,
+        [
+            "http://entry.test/p?to=refused.test".to_owned(),
+            "http://refused.test/p".into(),
+            "http://entry.test/p?later=1".into(),
+        ]
+        .into_iter(),
+    );
+    // Requests in progress read the rules from the app's own library.
+    let rule = "INSERT OR IGNORE INTO enrichment_rules VALUES('refused.test',2)";
+    db().unwrap().execute(rule, []).unwrap();
+    c.execute(rule, []).unwrap();
+    c.execute("UPDATE links SET due=? WHERE id<3", [NOW])
+        .unwrap();
+    drain(&mut c, dir.path());
+    let rows = |c: &Connection| -> Vec<(i64, i64, i64, String)> {
+        c.prepare("SELECT stage,tries,due,note FROM links ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let held = (1, 0, 0, "rule".to_owned());
+    let loaded = (1, 0, 0, String::new());
+    assert_eq!(rows(&c), [held.clone(), held, loaded.clone()]);
+    assert_eq!(mock::seen("refused.test").total, 0);
+    assert!(!previews::busy().contains(&"entry.test".to_owned()));
+    // Only the links that still lack a page are queued again.
+    c.execute("DELETE FROM enrichment_rules", []).unwrap();
+    enrichment::release(&c).unwrap();
+    let owed = (0, 0, 0, String::new());
+    assert_eq!(rows(&c), [owed.clone(), owed, loaded]);
+}
+
 /// One measured process: loads STASH_LINKS links with the budgets from the environment.
 #[test]
 #[ignore = "Started by preview_budgets"]
@@ -559,7 +599,9 @@ fn browser_sessions() {
                             break;
                         }
                         let url = format!("http://view{i}-{sessions}.test/p?delay=300");
-                        if chromium::render(&url).is_some_and(|p| p.contains("Visible words")) {
+                        if chromium::render(&url, &|| false)
+                            .is_some_and(|p| p.contains("Visible words"))
+                        {
                             done.fetch_add(1, atomic::Ordering::Relaxed);
                         }
                     })

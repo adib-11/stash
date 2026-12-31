@@ -4,9 +4,14 @@ use std::{env, path::PathBuf, process::Command};
 const HOST: &str = "local.adib.stash";
 pub fn root() -> PathBuf {
     #[cfg(test)]
-    if let Some(dir) = env::var_os("STASH_TEST_DATA") {
-        return PathBuf::from(dir).join(HOST);
-    }
+    // Tests must never open the real library.
+    return env::var_os("STASH_TEST_DATA")
+        .map_or_else(
+            || env::temp_dir().join(format!("stash-test-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join(HOST);
+    #[cfg(not(test))]
     dirs::data_local_dir()
         .expect("User data directory unavailable")
         .join(HOST)
@@ -81,6 +86,24 @@ fn discharging() -> bool {
     let mut status = Status::default();
     // SAFETY: the struct has the documented SYSTEM_POWER_STATUS layout and outlives the call.
     unsafe { GetSystemPowerStatus(&mut status) != 0 && status.ac == 0 }
+}
+/// Waits for a renderer. It is killed and reaped at the time limit, or as soon as `stop` is true.
+pub fn wait(
+    child: &mut std::process::Child,
+    limit: Duration,
+    stop: &dyn Fn() -> bool,
+) -> std::io::Result<std::process::ExitStatus> {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if stop() || start.elapsed() > limit {
+            let _ = child.kill();
+            return child.wait();
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
 }
 
 pub fn visit(url: &Url) -> R<()> {

@@ -109,15 +109,33 @@ fn post_details(v: &V, id: &str) -> PageMetadata {
 #[cfg(not(target_os = "macos"))]
 use crate::chromium::render;
 #[cfg(target_os = "macos")]
-fn render(input: &str) -> Option<String> {
+fn render(input: &str, stop: &dyn Fn() -> bool) -> Option<String> {
+    use std::io::Seek;
     let bin = std::env::current_exe()
         .ok()?
         .with_file_name("stash-preview");
-    let output = platform::command(bin).arg(input).output().ok()?;
-    if !output.status.success() {
+    // The helper sees every redirect of the page, including those made by scripts.
+    let rules: std::collections::HashMap<_, _> =
+        with_reader(enrichment::rules).ok()?.into_iter().collect();
+    // A file, because nothing reads a pipe while waiting.
+    let mut out = tempfile::tempfile().ok()?;
+    let mut child = platform::command(bin)
+        .arg(input)
+        .env("STASH_RULES", json!(rules).to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(out.try_clone().ok()?)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    // The helper has its own, shorter deadlines.
+    let status = platform::wait(&mut child, Duration::from_secs(90), stop).ok()?;
+    if !status.success() {
         return None;
     }
-    String::from_utf8(output.stdout).ok()
+    let mut text = String::new();
+    out.rewind().ok()?;
+    out.read_to_string(&mut text).ok()?;
+    Some(text)
 }
 /// What the browser render found. Any field can be empty.
 #[derive(Default)]
@@ -147,18 +165,22 @@ fn page(out: &str) -> Option<Shot> {
     })
 }
 /// The browser counts toward the limit of the site it opens.
-fn render_at(host: &str, input: &str) -> Option<String> {
+fn render_at(host: &str, input: &str, stop: &dyn Fn() -> bool) -> Option<String> {
     let _destination = Slot::host(host);
-    render(input)
+    // Waiting for the site can take a while.
+    if stop() {
+        return None;
+    }
+    render(input, stop)
 }
-fn capture(u: &Url) -> Result<Shot, Fail> {
+fn capture(u: &Url, stop: &dyn Fn() -> bool) -> Result<Shot, Fail> {
     // Without a browser there is nothing to wait for. Retry works once one is installed.
     #[cfg(not(target_os = "macos"))]
     if !crate::chromium::available() {
         return Ok(Shot::default());
     }
     if let Some(id) = status(u) {
-        let out = render_at("platform.twitter.com", &id).ok_or(Fail::Retry)?;
+        let out = render_at("platform.twitter.com", &id, stop).ok_or(Fail::Retry)?;
         let result: V = serde_json::from_str(&out).map_err(|_| Fail::Retry)?;
         let mut outcome = Ok(Shot::default());
         for value in result["images"].as_array().into_iter().flatten().take(3) {
@@ -193,7 +215,7 @@ fn capture(u: &Url) -> Result<Shot, Fail> {
         };
     }
     let mut site = u.clone();
-    let failure = match fetch_page(u.clone(), 65536) {
+    let failure = match fetch_page(u.clone(), 65536, Some(true)) {
         Ok((bytes, _))
             if !String::from_utf8_lossy(&bytes)
                 .to_lowercase()
@@ -205,12 +227,16 @@ fn capture(u: &Url) -> Result<Shot, Fail> {
             site = redirect.unwrap_or(site);
             Fail::Retry
         }
+        Err(Fail::Rule) => return Err(Fail::Rule),
         // The macOS helper refuses private addresses and HTTP errors itself, so it can still try
         // pages that are too slow for, or closed to, a plain request. Chromium cannot do that.
         Err(f) if cfg!(target_os = "macos") => f,
         Err(f) => return Err(f),
     };
-    let out = render_at(site.host_str().unwrap_or_default(), u.as_str()).ok_or(failure)?;
+    let out = render_at(site.host_str().unwrap_or_default(), u.as_str(), stop).ok_or(failure)?;
+    if out.trim() == "limited" {
+        return Err(Fail::Rule);
+    }
     page(&out).ok_or(Fail::Final)
 }
 
@@ -238,6 +264,13 @@ fn store(c: &mut Connection, id: i64, u: &Url, shot: Result<Shot, Fail>, now: i6
             tx.execute("UPDATE links SET thumb=CASE WHEN thumb='' THEN ?1 ELSE thumb END,due=0,data=json_set(data,'$.previewAttempt',1) WHERE id=?2",params![shot.pic,id]).map_err(err)?;
             fill(&tx, id, &shot.title, &shot.text)?;
         }
+        Err(Fail::Rule) => {
+            tx.execute(
+                &format!("UPDATE links SET {} WHERE id=?", enrichment::HOLD_RENDER),
+                [id],
+            )
+            .map_err(err)?;
+        }
         Err(Fail::Retry) if postpone(&tx, id, now)? => {}
         Err(f) => {
             give_up(&tx, id, u, f)?;
@@ -264,7 +297,20 @@ pub fn worker() -> R<()> {
                         if !enrichment::allowed(&c, &u, true)? {
                             return Err("Site rendering paused".into());
                         }
-                        let shot = capture(&u);
+                        // Going offline or limiting the site ends a running render.
+                        let cancelled = std::cell::Cell::new(false);
+                        let shot = capture(&u, &|| {
+                            if network::blocked()
+                                || matches!(enrichment::allowed(&c, &u, true), Ok(false))
+                            {
+                                cancelled.set(true);
+                            }
+                            cancelled.get()
+                        });
+                        if cancelled.get() && shot.is_err() {
+                            // Not a failed attempt, so the link keeps its place in the queue.
+                            return Err("Render cancelled".into());
+                        }
                         store(&mut c, id, &u, shot, now())
                     })
                     .is_ok()
@@ -295,6 +341,25 @@ mod tests {
         assert!(next(&c, 0).is_none());
         c.execute("DELETE FROM enrichment_rules", []).unwrap();
         assert_eq!(next(&c, 0).unwrap().0, 1);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_renders_are_killed_and_reaped() {
+        let start = std::time::Instant::now();
+        let run = |limit, stop: &dyn Fn() -> bool| {
+            let mut child = platform::command("sleep").arg("30").spawn().unwrap();
+            let status = platform::wait(&mut child, Duration::from_millis(limit), stop).unwrap();
+            assert!(!status.success());
+            // Signal 0 only succeeds while the process exists.
+            let alive = platform::command("kill")
+                .args(["-0", &child.id().to_string()])
+                .output()
+                .unwrap();
+            assert!(!alive.status.success());
+        };
+        run(20_000, &|| start.elapsed() > Duration::from_millis(300));
+        run(300, &|| false);
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
     #[test]
     fn render_supplies_missing_text() {
@@ -418,11 +483,13 @@ fn configure(
     }
     Ok(())
 }
+/// Waiting fetches, waiting renders, and all links that a website rule does not hold back.
+// ponytail: scans the library for held links, but only while rules exist and Settings is open.
 fn counts(c: &Connection) -> R<(i64, i64, i64)> {
     c.query_row(&format!("SELECT
        (SELECT count(*) FROM links INDEXED BY pending_fetch WHERE stage=0),
        (SELECT count(*) FROM links INDEXED BY pending_render WHERE stage>0 AND ((thumb='' AND json_extract(data,'$.previewAttempt') IS NULL) OR {NEEDS_TEXT})),
-       (SELECT count(*) FROM links)"),[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)
+       (SELECT count(*) FROM links)-(SELECT count(*) FROM links WHERE EXISTS(SELECT 1 FROM enrichment_rules) AND stage>0 AND json_extract(data,'$.previewAttempt')=2)"),[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)
 }
 #[tauri::command]
 pub async fn preview_queue(
@@ -495,6 +562,11 @@ mod queue_tests {
         c.execute("UPDATE links SET stage=1 WHERE id=1", [])
             .unwrap();
         assert_eq!(counts(&c).unwrap(), (2, 1, 3));
+        // Links held back by a website rule are neither waiting nor part of the total.
+        c.execute("INSERT INTO enrichment_rules VALUES('b.org',2)", [])
+            .unwrap();
+        enrichment::withhold(&c).unwrap();
+        assert_eq!(counts(&c).unwrap(), (1, 1, 2));
     }
     #[test]
     fn battery_reduces_or_pauses_previews() {

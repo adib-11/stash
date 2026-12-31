@@ -188,6 +188,8 @@ pub enum Fail {
     Gone,
     Retry,
     Final,
+    /// A redirect led to a site that the user's website rules limit.
+    Rule,
 }
 /// Seconds to wait after each temporary failure. After the last one the link stops.
 const BACKOFF: [i64; 4] = [60, 300, 1800, 7200];
@@ -224,7 +226,7 @@ fn give_up(c: &Connection, id: i64, u: &Url, f: Fail) -> R<()> {
     let note = match f {
         _ if private => "private",
         Fail::Retry => "offline",
-        Fail::Final | Fail::Limited | Fail::Gone => "blocked",
+        Fail::Final | Fail::Limited | Fail::Gone | Fail::Rule => "blocked",
     };
     c.execute(
         "UPDATE links SET due=min(due,0),note=?1,data=json_set(data,'$.failureKind',?3) WHERE id=?2",
@@ -780,12 +782,15 @@ fn addresses(host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, Fail> {
         .collect())
 }
 fn fetch(u: Url, limit: u64) -> Result<Vec<u8>, Fail> {
-    fetch_page(u, limit).map(|(bytes, _)| bytes)
+    fetch_page(u, limit, None).map(|(bytes, _)| bytes)
 }
 
 const PAGE_BYTES: u64 = 1_500_000;
 /// Also returns the final address after a redirect.
-fn fetch_page(mut u: Url, limit: u64) -> Result<(Vec<u8>, Option<Url>), Fail> {
+/// `page` marks a saved page, which must not redirect to a limited site. It holds whether the
+/// page is wanted for a browser render.
+fn fetch_page(mut u: Url, limit: u64, page: Option<bool>) -> Result<(Vec<u8>, Option<Url>), Fail> {
+    let saved = u.clone();
     for redirects in 0..5 {
         let host = u.host_str().ok_or(Fail::Final)?;
         if !matches!(u.scheme(), "http" | "https") || u.port().is_some() {
@@ -821,6 +826,12 @@ fn fetch_page(mut u: Url, limit: u64) -> Result<(Vec<u8>, Option<Url>), Fail> {
             u = header("location")
                 .and_then(|l| u.join(l).ok())
                 .ok_or(Fail::Final)?;
+            if let Some(render) = page {
+                with_reader(|c| enrichment::follows(c, &saved, &u, render))
+                    .map_err(|_| Fail::Retry)?
+                    .then_some(())
+                    .ok_or(Fail::Rule)?;
+            }
             continue;
         }
         if !res.status().is_success() {
@@ -1062,7 +1073,7 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
             ));
         }
     }
-    let (bytes, redirected) = fetch_page(u.clone(), PAGE_BYTES)?;
+    let (bytes, redirected) = fetch_page(u.clone(), PAGE_BYTES, Some(false))?;
     // Keep only the fact of a redirect. The destination may contain secrets.
     let details = |mut facts: Vec<String>| {
         if redirected.is_some() {
@@ -1395,6 +1406,16 @@ fn loaded(
             )
             .map_err(err)?;
             fill_details(&tx, id, &title, &description, Some((facts, now)))?;
+        }
+        Err(Fail::Rule) => {
+            tx.execute(
+                &format!(
+                    "UPDATE links SET {} WHERE id=? AND stage=0",
+                    enrichment::HOLD_FETCH
+                ),
+                [id],
+            )
+            .map_err(err)?;
         }
         Err(Fail::Retry | Fail::Limited) if postpone(&tx, id, now)? => {}
         Err(f) => {
