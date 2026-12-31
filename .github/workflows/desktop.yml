@@ -29,6 +29,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - run: bash tests/pr-checks.sh
+      - run: bash tests/package.sh
       - id: changes
         if: github.event_name == 'pull_request'
         run: bash .github/pr-checks.sh >> "$GITHUB_OUTPUT"
@@ -129,7 +130,7 @@ jobs:
           python tests/find_binary.py cargo-output.txt >> "$GITHUB_ENV"
           if [[ -n "${engine_pid:-}" ]]; then wait "$engine_pid"; fi
       - shell: bash
-        run: npm run tauri -- build --bundles ${{ matrix.bundles }} --config src-tauri/tauri.${{ matrix.config }}.conf.json --config '{"build":{"beforeBuildCommand":""}}'
+        run: bash .github/package.sh build --bundles ${{ matrix.bundles }} --config src-tauri/tauri.${{ matrix.config }}.conf.json --config '{"build":{"beforeBuildCommand":""}}'
       - uses: ./.github/actions/verify
 
   intel-build:
@@ -211,7 +212,7 @@ jobs:
           echo "TEST_BINARY=$PWD/intel/suite" >> "$GITHUB_ENV"
           wait "$npm_pid"
           if [[ -n "${engine_pid:-}" ]]; then wait "$engine_pid"; fi
-      - run: npm run tauri -- bundle --bundles dmg --config src-tauri/tauri.engine.macos.conf.json
+      - run: bash .github/package.sh bundle --bundles dmg --config src-tauri/tauri.engine.macos.conf.json
       - uses: ./.github/actions/verify
 
   release:

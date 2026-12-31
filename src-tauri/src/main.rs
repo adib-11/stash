@@ -3,17 +3,21 @@ mod ai;
 mod backup;
 #[cfg(test)]
 mod bench;
+mod boards;
 #[cfg(any(not(target_os = "macos"), test))]
 #[cfg_attr(test, allow(dead_code))]
 mod chromium;
+mod cli;
 mod launcher;
 mod library;
 mod organize;
 mod platform;
 mod reader;
 use platform::{origins, root};
+mod developer;
 mod network;
 mod previews;
+mod snapshots;
 mod visual;
 use base64::{engine::general_purpose::STANDARD as B, Engine};
 use rusqlite::{params, Connection};
@@ -37,6 +41,7 @@ fn db() -> R<Connection> {
     init(c)
 }
 fn init(mut c: Connection) -> R<Connection> {
+    library::register_search(&c)?;
     c.busy_timeout(Duration::from_secs(5)).map_err(err)?;
     if schema_version(&c)? == 5
         && c.table_exists(None, "reader_versions").map_err(err)?
@@ -691,9 +696,13 @@ fn read_body(
         Err(Fail::Retry)
     }
 }
-fn fetch(mut u: Url, limit: u64) -> Result<Vec<u8>, Fail> {
+fn fetch(u: Url, limit: u64) -> Result<Vec<u8>, Fail> {
+    fetch_page(u, limit).map(|(bytes, _)| bytes)
+}
+
+fn fetch_page(mut u: Url, limit: u64) -> Result<(Vec<u8>, bool), Fail> {
     use std::net::ToSocketAddrs;
-    for _ in 0..5 {
+    for redirects in 0..5 {
         let host = u.host_str().ok_or(Fail::Final)?;
         if !matches!(u.scheme(), "http" | "https") || u.port().is_some() {
             return Err(Fail::Final);
@@ -744,7 +753,8 @@ fn fetch(mut u: Url, limit: u64) -> Result<Vec<u8>, Fail> {
             read_body(flate2::read::MultiGzDecoder::new(res), limit, html, time)
         } else {
             read_body(res, limit, html, time)
-        };
+        }
+        .map(|bytes| (bytes, redirects > 0));
     }
     Err(Fail::Final)
 }
@@ -944,13 +954,20 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
             ));
         }
     }
-    let bytes = fetch(u.clone(), 1500000)?;
+    let (bytes, redirected) = fetch_page(u.clone(), 1500000)?;
+    // Keep only the fact of a redirect. The destination may contain secrets.
+    let details = |mut facts: Vec<String>| {
+        if redirected {
+            facts.push("Redirected".into())
+        }
+        facts
+    };
     if bytes.starts_with(b"%PDF-") {
         return Ok((
             u.path().rsplit('/').next().unwrap_or_default().into(),
             String::new(),
             String::new(),
-            vec!["PDF".into()],
+            details(vec!["PDF".into()]),
         ));
     }
     if bytes.starts_with(b"\x89PNG")
@@ -962,12 +979,14 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
             u.path().rsplit('/').next().unwrap_or_default().into(),
             String::new(),
             u.to_string(),
-            image::ImageReader::new(std::io::Cursor::new(&bytes))
-                .with_guessed_format()
-                .ok()
-                .and_then(|reader| reader.into_dimensions().ok())
-                .map(|(w, h)| vec![format!("{w} × {h} px")])
-                .unwrap_or_default(),
+            details(
+                image::ImageReader::new(std::io::Cursor::new(&bytes))
+                    .with_guessed_format()
+                    .ok()
+                    .and_then(|reader| reader.into_dimensions().ok())
+                    .map(|(w, h)| vec![format!("{w} × {h} px")])
+                    .unwrap_or_default(),
+            ),
         ));
     }
     let page = Html::parse_document(&String::from_utf8_lossy(&bytes));
@@ -1015,11 +1034,11 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
             "article figure img[src]",
             "main figure img[src]",
         ]),
-        if shell(&get("title")) {
+        details(if shell(&get("title")) {
             vec![]
         } else {
             page_facts(&page, u)
-        },
+        }),
     ))
 }
 /// The text that the category, embedding and summary are made from.
@@ -1469,7 +1488,7 @@ fn browser_bookmarks(raw: &str) -> Vec<V> {
 }
 
 #[tauri::command]
-async fn transfer(app: tauri::AppHandle, export: bool) -> R<String> {
+async fn transfer(app: tauri::AppHandle, export: bool, snapshot: Option<String>) -> R<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _transfer = backup::Transfer::begin()?;
         let progress = |n, total| backup::progress(&app, n, total);
@@ -1483,6 +1502,10 @@ async fn transfer(app: tauri::AppHandle, export: bool) -> R<String> {
             };
             return backup::export(&c, &p, &progress);
         }
+        if let Some(name) = snapshot {
+            let file = snapshots::managed(&root(), &name)?;
+            return snapshots::review(&mut c, file, &progress);
+        }
         let Some(p) = rfd::FileDialog::new()
             .add_filter("Bookmarks", &["html", "htm", "json", "stash"])
             .pick_file()
@@ -1490,7 +1513,7 @@ async fn transfer(app: tauri::AppHandle, export: bool) -> R<String> {
             return Ok(String::new());
         };
         if p.extension().and_then(|x| x.to_str()) == Some("stash") {
-            return backup::restore(&mut c, &p, &progress);
+            return snapshots::review(&mut c, fs::File::open(p).map_err(err)?, &progress);
         }
         let raw = fs::read_to_string(p).map_err(err)?;
         let backup = raw.trim_start().starts_with('[');
@@ -1602,6 +1625,9 @@ fn connect() -> R<String> {
     Ok("Browser connected. Now add the extension folder.".into())
 }
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--cli")) {
+        std::process::exit(cli::run());
+    }
     if let Some(a) = std::env::args()
         .nth(1)
         .filter(|a| a.starts_with("chrome-extension://"))
@@ -1629,6 +1655,7 @@ fn main() {
                 }
                 thread::sleep(Duration::from_secs(5));
             });
+            thread::spawn(snapshots::worker);
             let handle = a.handle().clone();
             thread::spawn(move || {
                 if let Err(e) = worker(handle) {
@@ -1638,6 +1665,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            developer::developer_info,
             launcher::launcher_key,
             library::research,
             library::quick_search,
@@ -1652,10 +1680,14 @@ fn main() {
             edit,
             organize::organize,
             organize::discarded,
+            organize::merge_preview,
             thumbnails,
+            boards::board_sources,
+            boards::save_board_png,
             visit,
             transfer,
             backup::cancel_transfer,
+            snapshots::snapshot_settings,
             connect,
             reader::reader_view,
             retry,

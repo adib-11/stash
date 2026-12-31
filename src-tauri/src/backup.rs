@@ -4,7 +4,6 @@ use super::{clean, err, params, read, s, save, Connection, R, V};
 use flate2::{read::MultiGzDecoder, write::GzEncoder, Compression};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::File,
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
@@ -45,7 +44,11 @@ pub fn progress(app: &tauri::AppHandle, n: usize, total: usize) -> R<()> {
     Ok(())
 }
 
-fn encode(c: &Connection, out: impl Write, progress: &impl Fn(usize, usize) -> R<()>) -> R<usize> {
+pub(super) fn encode(
+    c: &Connection,
+    out: impl Write,
+    progress: &impl Fn(usize, usize) -> R<()>,
+) -> R<usize> {
     let snapshot = c.unchecked_transaction().map_err(err)?;
     let total = snapshot
         .query_row("SELECT count(*) FROM links", [], |r| r.get::<_, i64>(0))
@@ -143,6 +146,9 @@ impl Report {
                     d[key] = item[key].clone()
                 }
             }
+            if !item["developer"].is_null() {
+                d["developer"] = crate::developer::restore(&item["developer"])?;
+            }
             if let Some(versions) = item["readerVersions"].as_array() {
                 super::reader::restore(c, &mut d, versions)?;
             }
@@ -185,11 +191,11 @@ impl Report {
     }
 }
 
-fn decode(
-    c: &mut Connection,
+pub(super) fn visit(
+    mut record: impl FnMut(V) -> R<()>,
     source: impl Read,
     progress: &impl Fn(usize, usize) -> R<()>,
-) -> R<String> {
+) -> R<()> {
     let mut stream = BufReader::new(MultiGzDecoder::new(source));
     let header = String::from_utf8(line(&mut stream, 64)?).map_err(err)?;
     let total: usize = header
@@ -199,33 +205,42 @@ fn decode(
         .parse()
         .map_err(err)?;
     let mut digest = Sha256::new();
-    let tx = c
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(err)?;
-    let mut report = Report::default();
     for i in 0..total {
         progress(i, total)?;
         let bytes = line(&mut stream, LIMIT)?;
         digest.update(&bytes);
         let item: V = serde_json::from_slice(&bytes).map_err(err)?;
-        report.add(&tx, item, true)?;
+        record(item)?;
     }
     let mut checksum = [0u8; 32];
     stream.read_exact(&mut checksum).map_err(err)?;
     if checksum[..] != digest.finalize()[..] || !stream.fill_buf().map_err(err)?.is_empty() {
         return Err("Backup integrity check failed".into());
     }
-    progress(total, total)?;
+    progress(total, total)
+}
+
+pub(super) fn decode(
+    c: &mut Connection,
+    source: impl Read,
+    progress: &impl Fn(usize, usize) -> R<()>,
+) -> R<String> {
+    let tx = c
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(err)?;
+    let mut report = Report::default();
+    visit(|item| report.add(&tx, item, true), source, progress)?;
     tx.commit().map_err(err)?;
     Ok(report.message())
 }
 
+#[cfg(test)]
 pub fn restore(
     c: &mut Connection,
     path: &Path,
     progress: &impl Fn(usize, usize) -> R<()>,
 ) -> R<String> {
-    decode(c, File::open(path).map_err(err)?, progress)
+    decode(c, std::fs::File::open(path).map_err(err)?, progress)
 }
 
 #[cfg(test)]
@@ -255,6 +270,12 @@ mod tests {
         .unwrap();
         let highlights = json!([{"quote":"বাংলা","annotation":"context","captured":345}]);
         c.execute("UPDATE links SET data=json_set(data,'$.highlights',json(?),'$.reading','reading','$.manualTopic',json('true')) WHERE id=1",[highlights.to_string()]).unwrap();
+        let snippet = "    return \"বাংলা\";\n";
+        c.execute(
+            "UPDATE links SET data=json_set(data,'$.developer',json(?)) WHERE id=1",
+            [json!({"code":snippet,"version":"v1","days":1}).to_string()],
+        )
+        .unwrap();
         let mut bytes = vec![];
         assert_eq!(encode(&c, &mut bytes, &ok).unwrap(), 2);
         let mut dest = library();
@@ -266,6 +287,9 @@ mod tests {
         decode(&mut dest, &bytes[..], &ok).unwrap();
         let item = read(&dest, 1).unwrap();
         assert_eq!(item["notes"], "Hi\nthere");
+        assert_eq!(item["developer"]["code"], snippet);
+        assert_eq!(item["developer"]["version"], "v1");
+        assert_eq!(item["developer"]["days"], 0);
         assert_eq!(item["highlights"], highlights);
         assert_eq!(item["manualTopic"], true);
         assert_eq!(item["reading"], "reading");

@@ -42,6 +42,31 @@ fn change(c: &Connection, id: i64, field: &str, value: &V) -> R<()> {
     Ok(())
 }
 
+pub(crate) mod merge;
+
+#[tauri::command]
+pub async fn merge_preview(ids: Vec<i64>) -> R<V> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut c = db()?;
+        let tx = c.transaction().map_err(err)?;
+        merge::preview(&tx, &ids)
+    })
+    .await
+    .map_err(err)?
+}
+
+fn discard(c: &Connection, id: i64) -> R<()> {
+    let n=c.execute("INSERT INTO trash SELECT id,url,data,thumb,stage,tries,due,note,? FROM links WHERE id=?",params![now(),id]).map_err(err)?;
+    if n != 1 {
+        return Err("A selected resource is missing. Nothing moved.".into());
+    }
+    c.execute("INSERT INTO last_edit(id,field) VALUES(?,'trash')", [id])
+        .map_err(err)?;
+    c.execute("DELETE FROM links WHERE id=?", [id])
+        .map_err(err)?;
+    Ok(())
+}
+
 fn undo(c: &Connection) -> R<()> {
     let mut st = c
         .prepare("SELECT id,field,before,after FROM last_edit")
@@ -50,6 +75,10 @@ fn undo(c: &Connection) -> R<()> {
     while let Some(row) = rows.next().map_err(err)? {
         let id: i64 = row.get(0).map_err(err)?;
         let field: String = row.get(1).map_err(err)?;
+        if field == "merge" {
+            merge::undo(c, id, row.get(2).map_err(err)?, row.get(3).map_err(err)?)?;
+            continue;
+        }
         if field == "trash" {
             restore(c, id)?;
             continue;
@@ -80,19 +109,14 @@ fn apply(c: &mut Connection, ids: &[i64], action: &str, value: &str) -> R<()> {
     if action == "undo" {
         return tx.commit().map_err(err);
     }
+    if matches!(action, "merge" | "merge_trash") {
+        merge::apply(&tx, ids, value, action == "merge_trash")?;
+        return tx.commit().map_err(err);
+    }
     for &id in ids {
         match action {
             "restore" => restore(&tx, id)?,
-            "trash" => {
-                let n=tx.execute("INSERT INTO trash SELECT id,url,data,thumb,stage,tries,due,note,? FROM links WHERE id=?",params![now(),id]).map_err(err)?;
-                if n != 1 {
-                    return Err("A selected resource is missing. Nothing moved.".into());
-                }
-                tx.execute("INSERT INTO last_edit(id,field) VALUES(?,'trash')", [id])
-                    .map_err(err)?;
-                tx.execute("DELETE FROM links WHERE id=?", [id])
-                    .map_err(err)?;
-            }
+            "trash" => discard(&tx, id)?,
             "favorite" | "collection" | "tags" => {
                 let data = read(&tx, id)?;
                 let after = match action {
