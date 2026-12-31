@@ -1,0 +1,467 @@
+//! Local, self-contained archives. The manifest is the sole list of managed
+//! files. We never discover deletion candidates by scanning a directory.
+use super::{backup, clean, db, err, fs, json, now, root, s, Connection, R, V};
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{File, OpenOptions},
+    io::{BufWriter, Read, Seek},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tempfile::NamedTempFile;
+
+const INDEX: &str = "snapshots.json";
+const DAY: i64 = 86400;
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Entry {
+    at: i64,
+    count: usize,
+    digest: String,
+}
+impl Entry {
+    fn name(&self) -> R<String> {
+        if self.digest.len() != 64 || !self.digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Invalid snapshot checksum".into());
+        }
+        Ok(format!("auto-{}-{}.stash", self.at, &self.digest[..16]))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Plan {
+    days: i64,
+    keep: usize,
+    entries: Vec<Entry>,
+    error: String,
+}
+
+impl Default for Plan {
+    fn default() -> Self {
+        Self {
+            days: 0,
+            keep: 7,
+            entries: vec![],
+            error: String::new(),
+        }
+    }
+}
+
+fn validate(days: i64, keep: usize) -> R<()> {
+    if !matches!(days, 0 | 1 | 7) || !(2..=30).contains(&keep) {
+        return Err("Choose off, daily or weekly and keep 2 to 30 copies.".into());
+    }
+    Ok(())
+}
+
+fn lock(dir: &Path) -> R<File> {
+    fs::create_dir_all(dir).map_err(err)?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("snapshots.lock"))
+        .map_err(err)?;
+    file.try_lock()
+        .map_err(|_| "Snapshot task busy. Try again shortly.".to_owned())?;
+    Ok(file)
+}
+
+fn load(dir: &Path) -> R<Plan> {
+    let path = dir.join(INDEX);
+    if !path.try_exists().map_err(err)? {
+        return Ok(Plan::default());
+    }
+    let plan: Plan = serde_json::from_reader(File::open(path).map_err(err)?).map_err(err)?;
+    validate(plan.days, plan.keep)?;
+    for entry in &plan.entries {
+        entry.name()?;
+    }
+    Ok(plan)
+}
+
+fn persist(dir: &Path, plan: &Plan) -> R<()> {
+    let mut tmp = NamedTempFile::new_in(dir).map_err(err)?;
+    serde_json::to_writer(&mut tmp, plan).map_err(err)?;
+    tmp.as_file().sync_all().map_err(err)?;
+    tmp.persist(dir.join(INDEX)).map_err(err)?;
+    Ok(())
+}
+
+fn folder(dir: &Path) -> R<PathBuf> {
+    let path = dir.join("snapshots");
+    fs::create_dir_all(&path).map_err(err)?;
+    if !fs::symlink_metadata(&path).map_err(err)?.is_dir() {
+        return Err("Snapshot folder must be a local directory.".into());
+    }
+    Ok(path)
+}
+
+fn hash(file: &mut File) -> R<String> {
+    file.rewind().map_err(err)?;
+    let mut digest = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf).map_err(err)?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buf[..n]);
+    }
+    file.rewind().map_err(err)?;
+    Ok(digest
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+fn verified(path: &Path, entry: &Entry) -> R<File> {
+    if !fs::symlink_metadata(path).map_err(err)?.is_file() {
+        return Err("Expected a regular snapshot file.".into());
+    }
+    let mut file = File::open(path).map_err(err)?;
+    if hash(&mut file)? != entry.digest {
+        return Err("Snapshot contents have changed.".into());
+    }
+    Ok(file)
+}
+
+pub fn managed(dir: &Path, name: &str) -> R<File> {
+    let _guard = lock(dir)?;
+    let plan = load(dir)?;
+    let entry = plan
+        .entries
+        .iter()
+        .find(|e| e.name().as_deref() == Ok(name))
+        .ok_or("Unknown snapshot")?;
+    verified(&folder(dir)?.join(entry.name()?), entry)
+}
+
+fn due(dir: &Path, plan: &Plan, at: i64) -> bool {
+    plan.days > 0
+        && plan.entries.first().is_none_or(|latest| {
+            at.saturating_sub(latest.at) >= plan.days * DAY
+                || latest
+                    .name()
+                    .is_ok_and(|name| !dir.join("snapshots").join(name).is_file())
+        })
+}
+
+// All fallible writes happen before pruning. A crash can strand an
+// unlisted file, which is deliberately left alone on later runs.
+fn rotate(
+    dir: &Path,
+    c: &Connection,
+    plan: &mut Plan,
+    at: i64,
+    progress: &impl Fn(usize, usize) -> R<()>,
+) -> R<()> {
+    let dest = folder(dir)?;
+    let mut tmp = NamedTempFile::new_in(&dest).map_err(err)?;
+    let count = backup::encode(c, BufWriter::new(tmp.as_file_mut()), progress)?;
+    tmp.as_file().sync_all().map_err(err)?;
+    // Verify both the compressed stream and the record checksum on disk.
+    tmp.as_file_mut().rewind().map_err(err)?;
+    backup::visit(|_| Ok(()), tmp.as_file_mut(), progress)?;
+    let entry = Entry {
+        at,
+        count,
+        digest: hash(tmp.as_file_mut())?,
+    };
+    tmp.persist_noclobber(dest.join(entry.name()?))
+        .map_err(err)?;
+    let mut next = Plan {
+        days: plan.days,
+        keep: plan.keep,
+        entries: vec![entry],
+        error: String::new(),
+    };
+    // A missing or replaced newest file must not cause the previous
+    // good copy to be pruned. Verify the first retained predecessor.
+    let mut expired = Vec::new();
+    for old in &plan.entries {
+        let path = dest.join(old.name()?);
+        if next.entries.len() >= plan.keep {
+            expired.push(old);
+        } else if next.entries.len() > 1 || verified(&path, old).is_ok() {
+            next.entries.push(old.clone());
+        } else {
+            next.error = "A missing or changed copy was skipped.".into();
+        }
+    }
+    persist(dir, &next)?;
+    for old in expired {
+        let path = dest.join(old.name()?);
+        if verified(&path, old).is_ok() {
+            if let Err(e) = fs::remove_file(&path) {
+                next.error = format!("An old copy was kept: {e}");
+            }
+        } else if path.exists() {
+            next.error = "A changed or unreadable file was left untouched.".into();
+        }
+    }
+    *plan = next;
+    if !plan.error.is_empty() {
+        persist(dir, plan)?;
+    }
+    Ok(())
+}
+
+fn tick(dir: &Path) -> R<()> {
+    if !dir.join(INDEX).try_exists().map_err(err)? {
+        return Ok(());
+    }
+    let _guard = lock(dir)?;
+    let mut plan = load(dir)?;
+    let at = now();
+    if !due(dir, &plan, at) {
+        return Ok(());
+    }
+    let _transfer = backup::Transfer::begin()?;
+    let result = db().and_then(|c| rotate(dir, &c, &mut plan, at, &|_, _| Ok(())));
+    if let Err(message) = &result {
+        plan.error = message.clone();
+        persist(dir, &plan)?;
+    }
+    result
+}
+
+pub fn worker() {
+    loop {
+        if let Err(e) = tick(&root()) {
+            eprintln!("Scheduled backup: {e}");
+        }
+        std::thread::sleep(Duration::from_secs(15 * 60));
+    }
+}
+
+#[tauri::command]
+pub async fn snapshot_settings(schedule: Option<(i64, usize)>) -> R<V> {
+    tauri::async_runtime::spawn_blocking(move || settings(&root(), schedule))
+        .await
+        .map_err(err)?
+}
+
+fn settings(dir: &Path, schedule: Option<(i64, usize)>) -> R<V> {
+    let _guard = lock(dir)?;
+    let mut plan = load(dir)?;
+    if let Some((days, keep)) = schedule {
+        validate(days, keep)?;
+        plan.days = days;
+        plan.keep = keep;
+        persist(dir, &plan)?;
+    }
+    let entries = plan
+        .entries
+        .iter()
+        .map(|entry| {
+            let name = entry.name()?;
+            let present = dir.join("snapshots").join(&name).is_file();
+            Ok(json!({"name":name,"at":entry.at,"count":entry.count,"present":present}))
+        })
+        .collect::<R<Vec<V>>>()?;
+    let next = if plan.days == 0 {
+        None
+    } else if due(dir, &plan, now()) {
+        Some(now())
+    } else {
+        plan.entries
+            .first()
+            .map(|e| e.at.saturating_add(plan.days * DAY))
+    };
+    Ok(
+        json!({"days":plan.days,"keep":plan.keep,"error":plan.error,"entries":entries,"next":next,"folder":dir.join("snapshots")}),
+    )
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct Preview {
+    new: usize,
+    duplicates: usize,
+    conflicts: usize,
+    invalid: usize,
+}
+
+fn preview(
+    c: &Connection,
+    source: impl Read,
+    progress: &impl Fn(usize, usize) -> R<()>,
+) -> R<Preview> {
+    let mut stats = Preview::default();
+    let mut seen = std::collections::HashSet::new();
+    let mut lookup = c
+        .prepare_cached("SELECT data FROM links WHERE url=?")
+        .map_err(err)?;
+    backup::visit(
+        |item| {
+            let Ok(url) = clean(s(&item, "url")) else {
+                stats.invalid += 1;
+                return Ok(());
+            };
+            if !seen.insert(Sha256::digest(url.as_str().as_bytes())) {
+                stats.duplicates += 1;
+                return Ok(());
+            }
+            let existing: Option<String> = lookup
+                .query_row([url.as_str()], |row| row.get(0))
+                .optional()
+                .map_err(err)?;
+            if let Some(raw) = existing {
+                stats.duplicates += 1;
+                let live: V = serde_json::from_str(&raw).map_err(err)?;
+                if [
+                    "title",
+                    "notes",
+                    "tags",
+                    "collection",
+                    "description",
+                    "favorite",
+                    "highlights",
+                    "developer",
+                ]
+                .iter()
+                .any(|key| live[*key] != item[*key])
+                {
+                    stats.conflicts += 1;
+                }
+            } else {
+                stats.new += 1
+            }
+            Ok(())
+        },
+        source,
+        progress,
+    )?;
+    Ok(stats)
+}
+
+pub fn review(
+    c: &mut Connection,
+    mut file: File,
+    progress: &impl Fn(usize, usize) -> R<()>,
+) -> R<String> {
+    let stats = preview(c, &mut file, progress)?;
+    let message=format!("{} new links, {} duplicate URLs ({} with different fields), {} invalid URLs.\n\nAdd missing links only? Existing links and their notes stay unchanged.",stats.new,stats.duplicates,stats.conflicts,stats.invalid);
+    if rfd::MessageDialog::new()
+        .set_title("Review backup")
+        .set_description(message)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        != rfd::MessageDialogResult::Yes
+    {
+        return Ok(String::new());
+    }
+    file.rewind().map_err(err)?;
+    backup::decode(c, file, progress)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{init, save};
+
+    fn library() -> Connection {
+        let c = init(Connection::open_in_memory().unwrap()).unwrap();
+        save(&c, json!({"url":"example.org","notes":"original"})).unwrap();
+        c
+    }
+    fn ok(_: usize, _: usize) -> R<()> {
+        Ok(())
+    }
+
+    #[test]
+    fn opt_in_restart_and_rotation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert!(!due(dir, &load(dir).unwrap(), 0));
+        assert!(settings(dir, Some((1, 0))).is_err());
+        assert!(settings(dir, Some((2, 7))).is_err());
+        settings(dir, Some((7, 2))).unwrap();
+        let mut plan = load(dir).unwrap();
+        assert!(due(dir, &plan, 0));
+        let c = library();
+        rotate(dir, &c, &mut plan, 1, &ok).unwrap();
+        assert!(!due(dir, &plan, 7 * DAY));
+        assert!(due(dir, &plan, 7 * DAY + 1));
+        let dest = folder(dir).unwrap();
+        let first = dest.join(plan.entries[0].name().unwrap());
+        let other = dest.join("auto-1-0000000000000000.stash");
+        fs::write(&other, b"personal export").unwrap();
+        rotate(dir, &c, &mut plan, 7 * DAY + 1, &ok).unwrap();
+        assert!(first.exists());
+        rotate(dir, &c, &mut plan, 14 * DAY + 1, &ok).unwrap();
+        assert!(!first.exists());
+        assert_eq!(fs::read(&other).unwrap(), b"personal export");
+        assert_eq!(load(dir).unwrap().entries.len(), 2);
+        assert!(managed(dir, "../snapshots.json").is_err());
+        assert!(managed(dir, &plan.entries[0].name().unwrap()).is_ok());
+        settings(dir, Some((0, 2))).unwrap();
+        let plan = load(dir).unwrap();
+        assert!(!due(dir, &plan, 40 * DAY));
+        assert_eq!(plan.entries.len(), 2);
+    }
+
+    #[test]
+    fn interrupted_and_changed_files_preserve_good_predecessor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let c = library();
+        let mut plan = Plan {
+            days: 1,
+            keep: 2,
+            ..Default::default()
+        };
+        rotate(dir, &c, &mut plan, 1, &ok).unwrap();
+        let first = plan.entries[0].name().unwrap();
+        assert!(rotate(dir, &c, &mut plan, 2, &|_, _| Err("cancelled".into())).is_err());
+        assert_eq!(load(dir).unwrap().entries[0].name().unwrap(), first);
+        rotate(dir, &c, &mut plan, 3, &ok).unwrap();
+        let path = folder(dir).unwrap().join(plan.entries[0].name().unwrap());
+        fs::rename(&path, path.with_extension("moved")).unwrap();
+        assert!(due(dir, &plan, 4));
+        fs::write(&path, b"independent file").unwrap();
+        assert!(managed(dir, &plan.entries[0].name().unwrap()).is_err());
+        rotate(dir, &c, &mut plan, 4, &ok).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"independent file");
+        assert!(managed(dir, &first).is_ok());
+    }
+
+    #[test]
+    fn preview_is_read_only_and_checks_integrity() {
+        let c = library();
+        save(&c, json!({"url":"new.example.org"})).unwrap();
+        save(&c, json!({"url":"invalid.example.org"})).unwrap();
+        c.execute(
+            "UPDATE links SET data=json_set(data,'$.url','bad url') WHERE id=3",
+            [],
+        )
+        .unwrap();
+        let mut bytes = vec![];
+        backup::encode(&c, &mut bytes, &ok).unwrap();
+        let mut dest = library();
+        dest.execute(
+            "UPDATE links SET data=json_set(data,'$.notes','keep me')",
+            [],
+        )
+        .unwrap();
+        let stats = preview(&dest, bytes.as_slice(), &ok).unwrap();
+        assert_eq!(
+            stats,
+            Preview {
+                new: 1,
+                duplicates: 1,
+                conflicts: 1,
+                invalid: 1
+            }
+        );
+        assert!(crate::read(&dest, 2).is_err());
+        assert!(preview(&dest, &bytes[..bytes.len() - 1], &ok).is_err());
+        let report = backup::decode(&mut dest, bytes.as_slice(), &ok).unwrap();
+        assert_eq!(report, "1 saved · 1 duplicates · 1 invalid");
+        assert_eq!(crate::read(&dest, 1).unwrap()["notes"], "keep me");
+    }
+}

@@ -3,17 +3,21 @@ mod ai;
 mod backup;
 #[cfg(test)]
 mod bench;
+mod boards;
 #[cfg(any(not(target_os = "macos"), test))]
 #[cfg_attr(test, allow(dead_code))]
 mod chromium;
+mod cli;
 mod launcher;
 mod library;
 mod organize;
 mod platform;
 mod reader;
 use platform::{origins, root};
+mod developer;
 mod network;
 mod previews;
+mod snapshots;
 mod visual;
 use base64::{engine::general_purpose::STANDARD as B, Engine};
 use rusqlite::{params, Connection};
@@ -37,6 +41,7 @@ fn db() -> R<Connection> {
     init(c)
 }
 fn init(mut c: Connection) -> R<Connection> {
+    library::register_search(&c)?;
     c.busy_timeout(Duration::from_secs(5)).map_err(err)?;
     if schema_version(&c)? == 5
         && c.table_exists(None, "reader_versions").map_err(err)?
@@ -691,13 +696,18 @@ fn read_body(
         Err(Fail::Retry)
     }
 }
-fn fetch(mut u: Url, limit: u64) -> Result<Vec<u8>, Fail> {
+fn fetch(u: Url, limit: u64) -> Result<Vec<u8>, Fail> {
+    fetch_page(u, limit).map(|(bytes, _)| bytes)
+}
+
+fn fetch_page(mut u: Url, limit: u64) -> Result<(Vec<u8>, bool), Fail> {
     use std::net::ToSocketAddrs;
-    for _ in 0..5 {
+    for redirects in 0..5 {
         let host = u.host_str().ok_or(Fail::Final)?;
         if !matches!(u.scheme(), "http" | "https") || u.port().is_some() {
             return Err(Fail::Final);
         }
+        let _destination = previews::Destination::acquire(host);
         let addrs: Vec<_> = (host, u.port_or_known_default().ok_or(Fail::Final)?)
             .to_socket_addrs()
             .map_err(|_| Fail::Retry)?
@@ -743,7 +753,8 @@ fn fetch(mut u: Url, limit: u64) -> Result<Vec<u8>, Fail> {
             read_body(flate2::read::MultiGzDecoder::new(res), limit, html, time)
         } else {
             read_body(res, limit, html, time)
-        };
+        }
+        .map(|bytes| (bytes, redirects > 0));
     }
     Err(Fail::Final)
 }
@@ -943,13 +954,20 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
             ));
         }
     }
-    let bytes = fetch(u.clone(), 1500000)?;
+    let (bytes, redirected) = fetch_page(u.clone(), 1500000)?;
+    // Keep only the fact of a redirect. The destination may contain secrets.
+    let details = |mut facts: Vec<String>| {
+        if redirected {
+            facts.push("Redirected".into())
+        }
+        facts
+    };
     if bytes.starts_with(b"%PDF-") {
         return Ok((
             u.path().rsplit('/').next().unwrap_or_default().into(),
             String::new(),
             String::new(),
-            vec!["PDF".into()],
+            details(vec!["PDF".into()]),
         ));
     }
     if bytes.starts_with(b"\x89PNG")
@@ -961,12 +979,14 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
             u.path().rsplit('/').next().unwrap_or_default().into(),
             String::new(),
             u.to_string(),
-            image::ImageReader::new(std::io::Cursor::new(&bytes))
-                .with_guessed_format()
-                .ok()
-                .and_then(|reader| reader.into_dimensions().ok())
-                .map(|(w, h)| vec![format!("{w} × {h} px")])
-                .unwrap_or_default(),
+            details(
+                image::ImageReader::new(std::io::Cursor::new(&bytes))
+                    .with_guessed_format()
+                    .ok()
+                    .and_then(|reader| reader.into_dimensions().ok())
+                    .map(|(w, h)| vec![format!("{w} × {h} px")])
+                    .unwrap_or_default(),
+            ),
         ));
     }
     let page = Html::parse_document(&String::from_utf8_lossy(&bytes));
@@ -1014,11 +1034,11 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
             "article figure img[src]",
             "main figure img[src]",
         ]),
-        if shell(&get("title")) {
+        details(if shell(&get("title")) {
             vec![]
         } else {
             page_facts(&page, u)
-        },
+        }),
     ))
 }
 /// The text that the category, embedding and summary are made from.
@@ -1085,22 +1105,56 @@ struct FetchJob {
 
 type PageMetadata = Result<(String, String, String, Vec<String>), Fail>;
 
+use std::sync::atomic::{AtomicI64, Ordering as AtomicOrder};
+static PRIORITY: AtomicI64 = AtomicI64::new(0);
 fn pending_fetch(c: &Connection, active: &[String], at: i64) -> R<Option<FetchJob>> {
+    let id = PRIORITY.load(AtomicOrder::Relaxed);
+    if id > 0 {
+        if let Some(job) = fetch_candidate(c, active, at, id)? {
+            return Ok(Some(job));
+        }
+        let waiting: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM links WHERE id=? AND stage=0 AND due<=?)",
+                params![id, at],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if !waiting {
+            let _ = PRIORITY.compare_exchange(id, 0, AtomicOrder::Relaxed, AtomicOrder::Relaxed);
+        }
+    }
+    fetch_candidate(c, active, at, 0)
+}
+fn fetch_candidate(
+    c: &Connection,
+    active: &[String],
+    at: i64,
+    priority: i64,
+) -> R<Option<FetchJob>> {
     if active.len() >= MAX_FETCHES {
         return Ok(None);
     }
-    let mut stmt = c
-        .prepare_cached(
-            "SELECT links.id,revision,url,coalesce(json_extract(data,'$.domain'),''),kind
+    let sql = "SELECT links.id,revision,url,coalesce(json_extract(data,'$.domain'),''),kind
         FROM links INDEXED BY pending_fetch JOIN cards USING(id)
         WHERE stage=0 AND due<=?1 AND coalesce(json_extract(data,'$.domain'),'')
           NOT IN (SELECT value FROM json_each(?2))
-        ORDER BY links.id DESC",
-        )
-        .map_err(err)?;
-    let mut rows = stmt
-        .query(params![at, json!(active).to_string()])
-        .map_err(err)?;
+        ORDER BY links.id DESC";
+    let focused;
+    let mut stmt = if priority > 0 {
+        focused = sql.replace("WHERE stage=0", "WHERE links.id=?3 AND stage=0");
+        c.prepare_cached(&focused)
+    } else {
+        c.prepare_cached(sql)
+    }
+    .map_err(err)?;
+    let hosts = json!(active).to_string();
+    let mut rows = if priority > 0 {
+        stmt.query(params![at, hosts, priority])
+    } else {
+        stmt.query(params![at, hosts])
+    }
+    .map_err(err)?;
     while let Some(row) = rows.next().map_err(err)? {
         let Ok(url) = clean(&row.get::<_, String>(2).map_err(err)?) else {
             continue;
@@ -1152,12 +1206,16 @@ fn dispatch_fetches(
     load: fn(&Url, bool) -> (PageMetadata, String),
     dir: &std::path::Path,
 ) -> R<()> {
-    while let Some(job) = pending_fetch(c, active, now())? {
+    while active.len() < previews::limit(dir) {
+        let Some(job) = pending_fetch(c, active, now())? else {
+            break;
+        };
         let Some(permit) = network::permit_at(dir) else {
             break;
         };
         let reply = send.clone();
         let host = job.host.clone();
+        let dispatched = job.id;
         thread::Builder::new()
             .name("stash-metadata".into())
             .spawn(move || {
@@ -1167,6 +1225,8 @@ fn dispatch_fetches(
                 let _ = reply.send((job, page, pic));
             })
             .map_err(err)?;
+        let _ =
+            PRIORITY.compare_exchange(dispatched, 0, AtomicOrder::Relaxed, AtomicOrder::Relaxed);
         active.push(host);
     }
     Ok(())
@@ -1348,7 +1408,11 @@ fn retry(ids: Vec<i64>) -> R<()> {
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(err)?;
     requeue(&tx, &ids)?;
-    tx.commit().map_err(err)
+    tx.commit().map_err(err)?;
+    if let [id] = ids.as_slice() {
+        PRIORITY.store(*id, AtomicOrder::Relaxed);
+    }
+    Ok(())
 }
 fn worker(app: tauri::AppHandle) -> R<()> {
     let mut c = db()?;
@@ -1424,7 +1488,7 @@ fn browser_bookmarks(raw: &str) -> Vec<V> {
 }
 
 #[tauri::command]
-async fn transfer(app: tauri::AppHandle, export: bool) -> R<String> {
+async fn transfer(app: tauri::AppHandle, export: bool, snapshot: Option<String>) -> R<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _transfer = backup::Transfer::begin()?;
         let progress = |n, total| backup::progress(&app, n, total);
@@ -1438,6 +1502,10 @@ async fn transfer(app: tauri::AppHandle, export: bool) -> R<String> {
             };
             return backup::export(&c, &p, &progress);
         }
+        if let Some(name) = snapshot {
+            let file = snapshots::managed(&root(), &name)?;
+            return snapshots::review(&mut c, file, &progress);
+        }
         let Some(p) = rfd::FileDialog::new()
             .add_filter("Bookmarks", &["html", "htm", "json", "stash"])
             .pick_file()
@@ -1445,7 +1513,7 @@ async fn transfer(app: tauri::AppHandle, export: bool) -> R<String> {
             return Ok(String::new());
         };
         if p.extension().and_then(|x| x.to_str()) == Some("stash") {
-            return backup::restore(&mut c, &p, &progress);
+            return snapshots::review(&mut c, fs::File::open(p).map_err(err)?, &progress);
         }
         let raw = fs::read_to_string(p).map_err(err)?;
         let backup = raw.trim_start().starts_with('[');
@@ -1595,6 +1663,9 @@ fn connect() -> R<String> {
     Ok("Browser connected. Now add the extension folder.".into())
 }
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--cli")) {
+        std::process::exit(cli::run());
+    }
     if let Some(a) = std::env::args()
         .nth(1)
         .filter(|a| a.starts_with("chrome-extension://"))
@@ -1622,6 +1693,7 @@ fn main() {
                 }
                 thread::sleep(Duration::from_secs(5));
             });
+            thread::spawn(snapshots::worker);
             let handle = a.handle().clone();
             thread::spawn(move || {
                 if let Err(e) = worker(handle) {
@@ -1631,6 +1703,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            developer::developer_info,
             launcher::launcher_key,
             library::research,
             library::quick_search,
@@ -1645,15 +1718,20 @@ fn main() {
             edit,
             organize::organize,
             organize::discarded,
+            organize::merge_preview,
             thumbnails,
+            boards::board_sources,
+            boards::save_board_png,
             visit,
             transfer,
             backup::cancel_transfer,
+            snapshots::snapshot_settings,
             connect,
             reader::reader_view,
             retry,
             ai::ai_status,
             network::network_mode,
+            previews::preview_queue,
             ai::ai_setup
         ])
         .run(tauri::generate_context!())
@@ -2136,6 +2214,10 @@ mod tests {
         for url in ["other.org", "example.org/1", "www.example.org/2"] {
             save(&c, json!({"url":url})).unwrap();
         }
+        assert_eq!(fetch_candidate(&c, &[], 0, 1).unwrap().unwrap().id, 1);
+        assert!(fetch_candidate(&c, &["other.org".into()], 0, 1)
+            .unwrap()
+            .is_none());
         let job = pending_fetch(&c, &[], 0).unwrap().unwrap();
         assert_eq!(job.id, 3);
         assert_eq!(

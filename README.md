@@ -42,6 +42,8 @@ AI needs a processor with AVX2 on Windows, Linux and Intel Macs (most computers 
 - **Open a card** to edit its details, retry a missing preview or visit the original. Favorite links for quick access or use Rediscover to shuffle older material.
 - **Import bookmarks** accepts browser HTML, .stash backups and older Stash JSON exports. Export a compressed .stash backup with previews before moving computers. Restore skips duplicate URLs and keeps existing previews. Stash checks the archive before committing changes. Backups are not encrypted. Keep them private.
 
+Use the [command line and read-only integrations](docs/cli.md) to search from a launcher, export Markdown or CSV, or connect a single collection to an MCP host.
+
 ### Capture the active tab
 
 1. In Stash, open **Settings → Browser extension** and click **Connect Chrome**. A window opens with the **Stash Extension** folder.
