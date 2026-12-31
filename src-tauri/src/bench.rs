@@ -171,7 +171,7 @@ fn library_scale() {
 fn import(c: &Connection, dir: &std::path::Path, out: &mut V) {
     let ok = |_, _| Ok(());
     let file = dir.join("import.stash");
-    backup::export(c, &file, &ok).unwrap();
+    backup::export(c, &file, None, &ok).unwrap();
     let mut time = |label: &str, work: &dyn Fn(&mut Connection)| {
         let target = tempfile::tempdir_in(dir).unwrap();
         let mut c = init(Connection::open(target.path().join("new.sqlite")).unwrap()).unwrap();
