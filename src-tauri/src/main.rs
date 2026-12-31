@@ -514,14 +514,29 @@ fn edit(id: i64, input: V) -> R<()> {
         .map_err(err)?;
     edit_record(tx, id, input)
 }
-fn highlight_key(h: &V) -> (&str, &str, Option<u64>, bool, &str) {
-    (
-        s(h, "quote"),
-        s(h, "snapshot"),
-        h["start"].as_u64(),
-        h["detached"] == true,
-        s(h, "source"),
-    )
+#[derive(PartialEq, Eq, Hash)]
+struct HighlightKey<'a> {
+    quote: &'a str,
+    snapshot: &'a str,
+    start: Option<u64>,
+    detached: bool,
+    source: &'a str,
+    position: &'a str,
+    prefix: &'a str,
+    suffix: &'a str,
+}
+
+fn highlight_key(h: &V) -> HighlightKey<'_> {
+    HighlightKey {
+        quote: s(h, "quote"),
+        snapshot: s(h, "snapshot"),
+        start: h["start"].as_u64(),
+        detached: h["detached"] == true,
+        source: s(h, "source"),
+        position: s(h, "browserPosition"),
+        prefix: s(h, "prefix"),
+        suffix: s(h, "suffix"),
+    }
 }
 
 fn edit_record(tx: rusqlite::Transaction<'_>, id: i64, input: V) -> R<()> {
@@ -1966,6 +1981,24 @@ fn add_note(tx: &Connection, id: i64, note: &str) -> R<()> {
 fn capture_quote(c: &mut Connection, mut item: V, quote: String) -> R<()> {
     let url = clean(s(&item, "url"))?;
     let annotation = s(&item, "annotation").trim().to_owned();
+    let mut incoming = json!({"quote":quote,"captured":now(),"annotation":annotation,"source":url});
+    if let Some(context) = item.get("context") {
+        let position = s(context, "position");
+        if position.is_empty()
+            || position.len() > 256
+            || !position.split('.').all(|part| part.parse::<u32>().is_ok())
+        {
+            return Err("Invalid selection position".into());
+        }
+        incoming["browserPosition"] = json!(position);
+        for field in ["prefix", "suffix"] {
+            let text = context[field].as_str().ok_or("Invalid selection context")?;
+            if text.chars().count() > 80 {
+                return Err("Selection context exceeds 80 characters".into());
+            }
+            incoming[field] = json!(text);
+        }
+    }
     if quote.chars().count() > 12000 {
         return Err("Select up to 12,000 characters.".into());
     }
@@ -1986,6 +2019,9 @@ fn capture_quote(c: &mut Connection, mut item: V, quote: String) -> R<()> {
     let known = highlights.iter_mut().find(|h| {
         s(h, "quote") == quote
             && !h["snapshot"].is_string()
+            && h["browserPosition"] == incoming["browserPosition"]
+            && s(h, "prefix") == s(&incoming, "prefix")
+            && s(h, "suffix") == s(&incoming, "suffix")
             && h["source"]
                 .as_str()
                 .is_none_or(|source| source == url.as_str())
@@ -1998,8 +2034,7 @@ fn capture_quote(c: &mut Connection, mut item: V, quote: String) -> R<()> {
             changed
         }
         None => {
-            highlights
-                .push(json!({"quote":quote,"captured":now(),"annotation":annotation,"source":url}));
+            highlights.push(incoming);
             true
         }
     };
@@ -2200,6 +2235,36 @@ mod tests {
         }
         assert!(list(&c, "annotation").unwrap().is_empty());
     }
+    #[test]
+    fn browser_context_distinguishes_repeats_and_survives_backup() {
+        let mut c = library(&[]);
+        let mut capture = json!({"url":"example.org","highlight":true,"notes":"বাংলা 👩‍💻","context":{"prefix":"😀".repeat(80),"suffix":" suffix","position":"1.2.3"}});
+        browser_save(&mut c, capture.clone()).unwrap();
+        browser_save(&mut c, capture.clone()).unwrap();
+        capture["context"]["position"] = json!("1.2.4");
+        browser_save(&mut c, capture.clone()).unwrap();
+        capture["context"]["prefix"] = json!("changed ");
+        browser_save(&mut c, capture.clone()).unwrap();
+        capture["context"]["suffix"] = json!("😀".repeat(81));
+        assert!(browser_save(&mut c, capture.clone()).is_err());
+        capture.as_object_mut().unwrap().remove("context");
+        browser_save(&mut c, capture).unwrap();
+        let mut edit = read(&c, 1).unwrap();
+        assert_eq!(edit["highlights"].as_array().unwrap().len(), 4);
+        for i in 0..4 {
+            edit["highlights"][i]["annotation"] = json!(format!("Passage {i}"));
+        }
+        edit_record(c.transaction().unwrap(), 1, edit.clone()).unwrap();
+        let mut out = vec![];
+        backup::encode(&c, &mut out, &|_, _| Ok(())).unwrap();
+        let mut restored = library(&[]);
+        backup::decode(&mut restored, &out[..], &|_, _| Ok(())).unwrap();
+        let data = read(&restored, 1).unwrap();
+        assert_eq!(data["highlights"], edit["highlights"]);
+        assert_eq!(data["highlights"][0]["prefix"], "😀".repeat(80));
+        assert!(data["highlights"][3].get("prefix").is_none());
+    }
+
     #[test]
     fn browser_quote_preserves_other_passages() {
         let mut c = library(&[json!({"url":"example.org"})]);
