@@ -18,6 +18,7 @@ env:
   # `tauri build` sets both of these itself.
   MACOSX_DEPLOYMENT_TARGET: '13.3'
   FEATURES: tauri/custom-protocol
+  STASH_UPDATER_PUBLIC_KEY: ${{ vars.STASH_UPDATER_PUBLIC_KEY }}
 jobs:
   web:
     runs-on: ubuntu-latest
@@ -51,6 +52,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Rehearse updater signing with disposable keys
+        run: |
+          cargo build --locked --manifest-path src-tauri/update-check/Cargo.toml --example verify
+          PYTHONPATH=. python3 tests/sign_updates.py
       - run: node --experimental-strip-types --test tests/*.mjs
       - run: |
           npm run check &
@@ -235,19 +240,35 @@ jobs:
     concurrency: release
     permissions:
       contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           pattern: Stash-*
           path: in
-      - run: |
-          python3 scripts/release_assets.py in out
-          cat out/SHA256SUMS.txt
+      - if: env.STASH_UPDATER_PUBLIC_KEY != ''
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - if: env.STASH_UPDATER_PUBLIC_KEY != ''
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo build --locked --manifest-path src-tauri/update-check/Cargo.toml --example verify
+      - name: Sign and verify tested updates
+        if: env.STASH_UPDATER_PUBLIC_KEY != ''
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: python3 -m scripts.sign_updates
+      - if: env.STASH_UPDATER_PUBLIC_KEY == ''
+        run: python3 scripts/release_assets.py in out
+      - run: cat out/SHA256SUMS.txt
       # Merging a new version number publishes the files that this run tested.
       - if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           tag=v$(jq -r .version src-tauri/tauri.conf.json)
           if gh release view "$tag" >/dev/null 2>&1; then echo "$tag is already published"; exit; fi

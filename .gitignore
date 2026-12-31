@@ -22,3 +22,4 @@ src-tauri/icons/android/
 src-tauri/icons/ios/
 src-tauri/engine/
 *.AppImage
+src-tauri/update-check/target/

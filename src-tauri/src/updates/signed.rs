@@ -215,6 +215,13 @@ pub async fn install(app: AppHandle, version: String, progress: Channel<Progress
         if network::paused(&dir) {
             return Err("Stash went offline before installation began.".into());
         }
+        stash_update_check::verify(
+            &bytes,
+            key,
+            &update.signature,
+            filename,
+            &version.to_string(),
+        )?;
         // restore_update requires a version-bound signature, and install verifies it before
         // touching the installed application.
         update.install(bytes).map_err(err)

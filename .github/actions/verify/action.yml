@@ -59,6 +59,12 @@ runs:
       with:
         name: screenshot-${{ runner.os }}-${{ runner.arch }}
         path: screen*.png
+    - name: Archive the installed Mac application for signed updates
+      if: runner.os == 'macOS' && env.STASH_UPDATER_PUBLIC_KEY != ''
+      shell: bash
+      run: |
+        mkdir -p src-tauri/target/release/bundle/macos
+        COPYFILE_DISABLE=1 tar -czf src-tauri/target/release/bundle/macos/Stash.app.tar.gz -C /Applications Stash.app
     - uses: actions/upload-artifact@v7
       with:
         name: Stash-${{ runner.os }}-${{ runner.arch }}
@@ -67,4 +73,5 @@ runs:
           src-tauri/target/release/bundle/*/*.deb
           src-tauri/target/release/bundle/*/*.AppImage
           src-tauri/target/release/bundle/*/*.dmg
+          src-tauri/target/release/bundle/*/*.app.tar.gz
           src-tauri/target/release/bundle/*/*-setup.exe

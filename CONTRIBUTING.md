@@ -37,17 +37,18 @@ Update the version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml
 
 ### Preparing a signed updater release
 
-To rehearse staging without publishing, set `bundle.createUpdaterArtifacts` to `true` for a build with a disposable [Tauri updater signing key](https://v2.tauri.app/plugin/updater/). Keep the matching public key in `STASH_UPDATER_PUBLIC_KEY` when compiling the client. A production rollout needs a permanent updater key kept as `TAURI_SIGNING_PRIVATE_KEY` in the protected release build environment, its password when set, and the platform signing credentials for macOS and Windows. Keep a recoverable copy of the production updater key. Existing clients trust the embedded public key.
-
-Use the same version and build outputs for the tested installers and updater payloads. The macOS updater needs the app archive and its `.sig` from each architecture, alongside the DMG. Windows and Linux reuse the tested NSIS installer and AppImage, each with its `.sig`. The Debian package follows the manual install path. If signing a prepared bundle with `tauri signer sign`, pass `--app-version` with the configured release version. Check this for the separate Intel bundling step as well.
-
-Arrange the verified build outputs under the same `Stash-*` folders as the workflow, inside `in`. Add the updater archives and sidecars alongside their corresponding platform assets, then run:
+Every Desktop web job signs synthetic packages with a disposable [Tauri updater key](https://v2.tauri.app/plugin/updater/). It verifies the four packages with the same code as the app and checks rejection of a different version, a swapped Mac architecture, and a truncated download. Rehearse locally on macOS or Linux after `npm ci` with
 
 ```sh
-python3 scripts/release_assets.py in out --signed-updates
+cargo build --locked --manifest-path src-tauri/update-check/Cargo.toml --example verify
+PYTHONPATH=. python3 tests/sign_updates.py
 ```
 
-The staging command keeps the existing installer filenames and checksum format. It adds `latest.json`, signed payload sidecars, and the two macOS archives. It checks that each signature file is present, correctly encoded, and names the configured release version. Before enabling publication, verify each payload and its announced version with the pinned key in the updater client, exercise install and recovery on each platform, and configure the main build to retain the signed bundles and call the signed staging mode.
+For production, back up the permanent key securely. Configure GitHub Actions repository secrets `TAURI_SIGNING_PRIVATE_KEY` (encoded key contents) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (if set), then set the repository variable `STASH_UPDATER_PUBLIC_KEY` to the matching encoded public key. Keep the private key out of build jobs and pull requests. Only the main release signing step receives it. Without the public variable, builds use manual updates. With it, a missing or mismatched private key fails staging.
+
+Desktop embeds the public key when compiling, archives the tested application from each installed DMG, and reuses the tested NSIS installer and AppImage. The release job signs each payload using its final filename and app version, verifies the results, and stages the two archives, four signatures, `latest.json`, and checksums. Debian packages use the manual path. Updater signatures are separate from Apple notarization and Windows publisher signing.
+
+Before bumping the version, test a main build with the production public key and verify install and recovery on each supported platform. Older clients without a public key need a manual install to start using signed updates. Keep the same key for future releases unless a trusted migration has shipped.
 
 ### CI scope
 
