@@ -65,12 +65,16 @@ pub fn capture(c: &mut Connection, item: V) -> R<()> {
     let tx = c
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(err)?;
-    save(&tx, json!({"url":url.as_str(),"title":s(&item,"title")}))?;
+    save(
+        &tx,
+        json!({"url":url.as_str(),"title":s(&item,"title"),"collection":s(&item,"collection")}),
+    )?;
     let id = tx
         .query_row("SELECT id FROM links WHERE url=?", [url.as_str()], |r| {
             r.get(0)
         })
         .map_err(err)?;
+    add_note(&tx, id, s(&item, "notes").trim())?;
     let mut data = read(&tx, id)?;
     if !data["readerKey"].is_string() {
         data["readerKey"] = json!(key(&tx)?);

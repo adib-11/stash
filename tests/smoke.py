@@ -52,3 +52,10 @@ with sqlite3.connect(db) as conn:
     assert data["collection"] == "Design" and data["notes"] == "বাংলা"
     assert conn.execute("SELECT count(*) FROM links").fetchone() == (3,)
 print("Reviewed tabs saved together without overwriting an existing link")
+
+
+found = send({"search": "site:example.com design"})
+assert [item["url"] for item in found["items"]] == ["https://example.com/design"]
+lookup = send({"lookup": ["https://example.com/design", "https://example.net/"]})
+assert lookup == {"saved": ["Design", None], "collections": ["Design"]}
+print("The library answers the extension with the app closed")

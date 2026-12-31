@@ -1622,7 +1622,8 @@ async fn transfer(
     .map_err(err)?
 }
 // Commit a reviewed snapshot in one transaction and one host launch.
-// Only URL/title pairs are accepted. Existing bookmarks remain untouched.
+// Only a URL, title and tab group name are read from each tab. The group names
+// the collection when none was typed. Existing bookmarks remain untouched.
 fn browser_tabs(c: &mut Connection, input: &V) -> R<V> {
     let tabs = input["tabs"].as_array().ok_or("Expected a list of tabs")?;
     let collection = s(input, "collection").trim();
@@ -1643,15 +1644,77 @@ fn browser_tabs(c: &mut Connection, input: &V) -> R<V> {
         if !url.starts_with("https://") && !url.starts_with("http://") {
             return Err("Expected a web address".into());
         }
+        let group = s(tab, "group").trim();
+        if group.chars().count() > 120 {
+            return Err("Tab group name too long".into());
+        }
+        let folder = if collection.is_empty() {
+            group
+        } else {
+            collection
+        };
         if save(
             &tx,
-            json!({"url":url,"title":s(tab,"title"),"notes":notes,"collection":collection}),
+            json!({"url":url,"title":s(tab,"title"),"notes":notes,"collection":folder}),
         )? {
             saved += 1;
         }
     }
     tx.commit().map_err(err)?;
     Ok(json!({"saved":saved,"duplicates":tabs.len()-saved}))
+}
+
+// Read-only answers for the extension's own page. main() checks the caller's
+// origin first, and web pages and content scripts cannot open the native host.
+fn browser_library(c: &Connection, input: &V) -> R<V> {
+    use rusqlite::OptionalExtension;
+    if let Some(query) = input.get("search") {
+        let query = query
+            .as_str()
+            .filter(|q| q.chars().count() <= 1024)
+            .ok_or("Shorten the search.")?;
+        return library::cli_search(c, query, 30);
+    }
+    let folder = |url: &Url| {
+        c.query_row(
+            "SELECT id,coalesce(json_extract(data,'$.collection'),'') FROM links WHERE url=?",
+            [url.as_str()],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(err)
+    };
+    if let Some(page) = input.get("related") {
+        let url = clean(s(page, "url"))?;
+        let (id, d) = match folder(&url)? {
+            Some((id, _)) => (id, read(c, id)?),
+            None => (
+                0,
+                json!({"url":url.as_str(),"title":short(s(page,"title"),240),
+                    "domain":url.host_str().unwrap_or_default().trim_start_matches("www.")}),
+            ),
+        };
+        return Ok(json!({"related":library::ideas_for(c, id, &d)?["related"]}));
+    }
+    let urls = input["lookup"]
+        .as_array()
+        .filter(|urls| urls.len() <= 1000)
+        .ok_or("Too many links to check.")?;
+    let saved = urls
+        .iter()
+        .map(|url| match clean(url.as_str().unwrap_or_default()) {
+            Ok(url) => Ok(folder(&url)?.map(|(_, name)| name)),
+            Err(_) => Ok(None),
+        })
+        .collect::<R<Vec<_>>>()?;
+    let collections = c
+        .prepare("SELECT DISTINCT folder FROM cards WHERE folder<>'' ORDER BY folder LIMIT 500")
+        .map_err(err)?
+        .query_map([], |r| r.get(0))
+        .map_err(err)?
+        .collect::<Result<Vec<String>, _>>()
+        .map_err(err)?;
+    Ok(json!({"saved":saved,"collections":collections}))
 }
 
 fn native() -> R<V> {
@@ -1668,12 +1731,44 @@ fn native() -> R<V> {
     if item.get("tabs").is_some() {
         return browser_tabs(&mut db()?, &item);
     }
+    if ["search", "related", "lookup"]
+        .iter()
+        .any(|key| item.get(key).is_some())
+    {
+        return browser_library(&db()?, &item);
+    }
     browser_save(&mut db()?, item)?;
     Ok(json!({"error":null}))
 }
 
+/// Adds a paragraph unless it is already there.
+fn appended(previous: &str, note: &str) -> String {
+    if previous.is_empty() {
+        note.into()
+    } else if note.is_empty() || previous.split("\n\n").any(|text| text == note) {
+        previous.into()
+    } else {
+        format!("{previous}\n\n{note}")
+    }
+}
+
+fn add_note(tx: &Connection, id: i64, note: &str) -> R<()> {
+    let mut data = read(tx, id)?;
+    let notes = appended(s(&data, "notes"), note);
+    if notes != s(&data, "notes") {
+        data["notes"] = json!(notes);
+        tx.execute(
+            "UPDATE links SET data=?,vec='' WHERE id=?",
+            params![data.to_string(), id],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
 fn capture_quote(c: &mut Connection, mut item: V, quote: String) -> R<()> {
     let url = clean(s(&item, "url"))?;
+    let annotation = s(&item, "annotation").trim().to_owned();
     if quote.chars().count() > 12000 {
         return Err("Select up to 12,000 characters.".into());
     }
@@ -1689,8 +1784,20 @@ fn capture_quote(c: &mut Connection, mut item: V, quote: String) -> R<()> {
         .map_err(err)?;
     let mut data = read(&tx, id)?;
     let mut highlights = data["highlights"].as_array().cloned().unwrap_or_default();
-    if !highlights.iter().any(|h| s(h, "quote") == quote) {
-        highlights.push(json!({"quote":quote,"captured":now(),"annotation":""}));
+    let known = highlights.iter_mut().find(|h| s(h, "quote") == quote);
+    let changed = match known {
+        Some(h) => {
+            let text = appended(s(h, "annotation"), &annotation);
+            let changed = text != s(h, "annotation");
+            h["annotation"] = json!(text);
+            changed
+        }
+        None => {
+            highlights.push(json!({"quote":quote,"captured":now(),"annotation":annotation}));
+            true
+        }
+    };
+    if changed {
         data["highlights"] = json!(highlights);
         tx.execute(
             "UPDATE links SET data=? WHERE id=?",
@@ -1702,6 +1809,11 @@ fn capture_quote(c: &mut Connection, mut item: V, quote: String) -> R<()> {
 }
 
 fn browser_save(c: &mut Connection, item: V) -> R<()> {
+    for (key, limit) in [("collection", 120), ("notes", 12000), ("annotation", 2000)] {
+        if s(&item, key).chars().count() > limit {
+            return Err(format!("Shorten the {key} to {limit} characters."));
+        }
+    }
     if item.get("reader").is_some() {
         return reader::capture(c, item);
     }
@@ -1722,20 +1834,7 @@ fn browser_save(c: &mut Connection, item: V) -> R<()> {
                 row.get::<_, i64>(0)
             })
             .map_err(err)?;
-        let mut data = read(&tx, id)?;
-        let previous = s(&data, "notes");
-        if !previous.split("\n\n").any(|text| text == note) {
-            data["notes"] = json!(if previous.is_empty() {
-                note
-            } else {
-                format!("{previous}\n\n{note}")
-            });
-            tx.execute(
-                "UPDATE links SET data=?,vec='' WHERE id=?",
-                params![data.to_string(), id],
-            )
-            .map_err(err)?;
-        }
+        add_note(&tx, id, &note)?;
     }
     tx.commit().map_err(err)
 }
@@ -1757,7 +1856,11 @@ fn main() {
             return;
         }
 
-        let reply = native().unwrap_or_else(|e| json!({"error":e})).to_string();
+        let mut reply = native().unwrap_or_else(|e| json!({"error":e})).to_string();
+        // Chromium disconnects a host that sends more than 1 MiB.
+        if reply.len() > 1 << 20 {
+            reply = json!({"error":"Too much to show. Narrow the search."}).to_string();
+        }
         let mut out = std::io::stdout();
         let _ = out.write_all(&(reply.len() as u32).to_ne_bytes());
         let _ = out.write_all(reply.as_bytes());
@@ -1911,6 +2014,92 @@ mod tests {
             )
             .is_err());
         }
+    }
+    #[test]
+    fn browser_reads_only_what_the_extension_page_shows() {
+        let mut c = library(&[
+            json!({"url":"https://example.org/a","title":"Teapot","collection":"Tea","notes":"secret"}),
+            json!({"url":"https://example.org/b","title":"Kettle"}),
+            json!({"url":"https://example.net/login","title":"Teapot"}),
+        ]);
+        c.execute_batch("UPDATE links SET note='private' WHERE id=3")
+            .unwrap();
+        let found = browser_library(&c, &json!({"search":"teapot tag:none"})).unwrap();
+        assert_eq!(found["total"], 0);
+        let found = browser_library(&c, &json!({"search":"site:example.org teapot"})).unwrap();
+        assert_eq!(found["items"][0]["collection"], "Tea");
+        assert!(!found.to_string().contains("secret"));
+        let state = browser_library(
+            &c,
+            &json!({"lookup":["https://example.org/a?utm_source=x","https://example.org/b","https://example.com/","chrome://settings",7]}),
+        )
+        .unwrap();
+        assert_eq!(
+            state,
+            json!({"saved":["Tea","",null,null,null],"collections":["Tea"]})
+        );
+        for (url, expected) in [
+            ("https://example.org/a", vec!["https://example.org/b"]),
+            ("https://new.example/", vec!["https://example.org/a"]),
+        ] {
+            let page = json!({"related":{"url":url,"title":"Teapot"}});
+            let related = browser_library(&c, &page).unwrap();
+            let urls: Vec<_> = related["related"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| s(r, "url"))
+                .collect();
+            assert_eq!(urls, expected);
+        }
+        for bad in [
+            json!({"search":"a".repeat(1025)}),
+            json!({"search":["a"]}),
+            json!({"lookup":vec!["https://example.org"; 1001]}),
+            json!({"lookup":"https://example.org"}),
+            json!({"related":{"url":"file:///etc/passwd"}}),
+        ] {
+            assert!(browser_library(&c, &bad).is_err());
+        }
+        assert_eq!(list(&c, "").unwrap().len(), 3);
+
+        // Group names file tabs only when no collection was typed.
+        let tabs = json!([{"url":"https://a.example.com","group":" Thesis "},{"url":"https://b.example.com"}]);
+        browser_tabs(&mut c, &json!({"tabs":tabs})).unwrap();
+        assert_eq!(read(&c, 4).unwrap()["collection"], "Thesis");
+        assert_eq!(read(&c, 5).unwrap()["collection"], "");
+        let long = json!({"tabs":[{"url":"https://c.example.com","group":"x".repeat(121)}]});
+        assert!(browser_tabs(&mut c, &long).is_err());
+    }
+    #[test]
+    fn captures_keep_the_reviewed_notes_and_collection() {
+        let mut c = library(&[]);
+        let mut item = json!({"url":"https://example.org/","notes":"Quote","highlight":true,"annotation":"Why","collection":"Tea"});
+        browser_save(&mut c, item.clone()).unwrap();
+        item["annotation"] = json!("Also");
+        item["collection"] = json!("Other");
+        for _ in 0..2 {
+            browser_save(&mut c, item.clone()).unwrap();
+        }
+        let d = read(&c, 1).unwrap();
+        assert_eq!(d["collection"], "Tea");
+        assert_eq!(d["notes"], "");
+        assert_eq!(d["highlights"].as_array().unwrap().len(), 1);
+        assert_eq!(d["highlights"][0]["annotation"], "Why\n\nAlso");
+
+        let article = json!({"url":"https://example.org/b","reader":"Body","notes":"Read","collection":"Tea"});
+        for _ in 0..2 {
+            browser_save(&mut c, article.clone()).unwrap();
+        }
+        let d = &list(&c, "").unwrap()[0];
+        assert_eq!(d["notes"], "Read");
+        assert_eq!(d["collection"], "Tea");
+        for (key, size) in [("collection", 121), ("notes", 12001), ("annotation", 2001)] {
+            let mut bad = json!({"url":"https://example.org/c"});
+            bad[key] = json!("x".repeat(size));
+            assert!(browser_save(&mut c, bad).is_err());
+        }
+        assert_eq!(list(&c, "").unwrap().len(), 2);
     }
     #[test]
     fn selections_keep_existing_notes() {

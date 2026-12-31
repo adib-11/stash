@@ -30,6 +30,30 @@ root and run **check only** against the corresponding trusted revision. A
 matching digest is not a signature. Tests compare the package to the Rust export
 list and simulate browser capture; they do not install or launch Stash.
 
+`python3 tests/extension.py path/to/stash` runs the real extension in an
+installed Chrome with a temporary profile, home and library. It needs Python
+Playwright. It covers denied page access, tab switches, notes, tab groups and
+library search with the desktop app closed. Chrome's own permission prompt
+cannot be clicked headless, so check **Deny** and **Allow** by hand.
+
+## Permissions
+
+| Permission | Use |
+| --- | --- |
+| `activeTab`, `scripting` | Read the page you click on, only after the click |
+| `contextMenus` | Toolbar and page menus |
+| `nativeMessaging` | Talk to the local Stash app |
+| `storage` | Two capture options, and one capture waiting for review in memory |
+| `tabs` (optional) | List tabs after you choose **Tab group** or **This window** |
+| `tabGroups` (optional) | Read group names in that same step, to name collections |
+
+Chrome asks for the two optional permissions together, as "Read your browsing
+history" and "View and manage your tab groups". The extension removes both as
+soon as it has the list, and never changes a tab or group. There are no host
+permissions or content scripts. Library search, saved state and related links
+need no extra permission: the extension page asks the native host, which checks
+the extension ID. Web pages cannot open that page or the host.
+
 ## Connect and test
 
 1. Put Stash in its permanent location. Open **Settings → Browser extension →

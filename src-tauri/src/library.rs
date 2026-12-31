@@ -1050,19 +1050,19 @@ fn suggested_tags(d: &V) -> Vec<&str> {
 }
 
 fn ideas(c: &Connection, id: i64) -> R<V> {
+    ideas_for(c, id, &super::read(c, id)?)
+}
+
+/// Pass id 0 for a page that is not in the library.
+pub(super) fn ideas_for(c: &Connection, id: i64, d: &V) -> R<V> {
     use super::{s, topic};
-    let d = super::read(c, id)?;
-    let domain = s(&d, "domain");
-    let title = s(&d, "title").trim();
-    let tags = suggested_tags(&d);
+    let domain = s(d, "domain");
+    let title = s(d, "title").trim();
+    let tags = suggested_tags(d);
     let mut related = vec![];
     let mut folders = vec![];
     // Query indexed fields only. Bound candidates before inspecting card metadata.
-    for (field, value) in [
-        ("title", title),
-        ("domain", domain),
-        ("category", topic(&d)),
-    ] {
+    for (field, value) in [("title", title), ("domain", domain), ("category", topic(d))] {
         if !value.chars().any(char::is_alphanumeric) {
             continue;
         }
@@ -1077,7 +1077,7 @@ fn ideas(c: &Connection, id: i64) -> R<V> {
             let url: String = row.get(2).map_err(err)?;
             let folder: Option<String> = row.get(3).map_err(err)?;
             if let Some(f) =
-                folder.filter(|f| !f.is_empty() && f != s(&d, "collection") && !folders.contains(f))
+                folder.filter(|f| !f.is_empty() && f != s(d, "collection") && !folders.contains(f))
             {
                 folders.push(f);
             }
@@ -1092,7 +1092,7 @@ fn ideas(c: &Connection, id: i64) -> R<V> {
     }
     folders.truncate(4);
     Ok(
-        json!({"topic":topic(&d),"tags":tags,"folders":folders,"related":related,"rule":destination(c,domain)?}),
+        json!({"topic":topic(d),"tags":tags,"folders":folders,"related":related,"rule":destination(c,domain)?}),
     )
 }
 

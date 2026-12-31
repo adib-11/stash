@@ -14,27 +14,40 @@
   #rows { max-height:31vh; overflow:auto; margin:12px 0; border-block:1px solid #89898966; }
   #rows label { display:flex; gap:8px; align-items:start; padding:8px 0; overflow-wrap:anywhere; }
   small { display:block; opacity:.8; unicode-bidi:plaintext; }
-  input[type=text],textarea { box-sizing:border-box; display:block; width:100%; margin:4px 0 12px; resize:vertical; }
+  input[type=text],input[type=search],textarea { box-sizing:border-box; display:block; width:100%; margin:4px 0 12px; resize:vertical; }
   #save { background:#284fc0; color:white; font-weight:600; }
   #save:disabled { opacity:.6; }
   #status { margin-top:12px; }
+  [hidden] { display:none !important; }
+  h2 { font-size:14px; margin:10px 0 0; }
+  blockquote { white-space:pre-wrap; margin:0; overflow-wrap:anywhere; }
+  img { max-width:100%; }
+  ul { list-style:none; padding:0; }
+  li { padding:7px 0; overflow-wrap:anywhere; }
 </style>
 <h1>Save to Stash</h1>
+<form id="library" hidden>
+  <label>Search<input type="search" id="query" maxlength="1024" placeholder="Words, tag:design or site:example.org"></label>
+  <button>Search</button>
+</form>
 <fieldset id="controls" disabled>
-  <div class="actions">
+  <div class="actions" id="scopes">
     <button id="page">This page</button>
     <button id="group">Tab group</button>
     <button id="window">This window</button>
   </div>
-  <p>Group and window need temporary tab access. Review the captured links below. Stash may fetch previews later.</p>
+  <p id="hint">Group and window need temporary access to tabs and group names. Review the captured links below. Stash may fetch previews later.</p>
   <div id="rows"></div>
-  <label>Collection<input type="text" id="collection" maxlength="120" placeholder="Project name or leave blank for filing rules"></label>
-  <label>Notes for new links<textarea rows="2" id="notes" maxlength="2000"></textarea></label>
+  <label>Collection for new links<input type="text" id="collection" list="collections" maxlength="120" placeholder="Blank uses the tab group name, then filing rules"></label>
+  <datalist id="collections"></datalist>
+  <label><span id="noteLabel">Notes for new links</span><textarea rows="2" id="notes" maxlength="2000"></textarea></label>
   <div class="actions">
     <button id="save">Save</button>
-    <span>Existing links stay unchanged.</span>
+    <span id="existing">Existing links stay unchanged.</span>
   </div>
+  <details id="related"><summary>Related in your library</summary></details>
 </fieldset>
 <div role="status" id="status"></div>
+<ul id="results"></ul>
 <script type="module" src="review.js"></script>
 </html>
