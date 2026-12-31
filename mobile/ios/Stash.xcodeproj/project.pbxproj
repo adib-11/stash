@@ -1,0 +1,94 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		A00000000000000000000001 = {isa = PBXProject; buildConfigurationList = A00000000000000000000002; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; knownRegions = (en, Base); mainGroup = A00000000000000000000003; productRefGroup = A00000000000000000000004; projectDirPath = ""; targets = (A0000000000000000000000A, A00000000000000000000014);};
+		A00000000000000000000003 = {isa = PBXGroup; children = (A0000000000000000000001F, A00000000000000000000020, A00000000000000000000021, A00000000000000000000022, A00000000000000000000023, A00000000000000000000024, A00000000000000000000025, A00000000000000000000004); sourceTree = "<group>";};
+		A00000000000000000000004 = {isa = PBXGroup; children = (A0000000000000000000000F, A00000000000000000000019); name = Products; sourceTree = "<group>";};
+		A0000000000000000000001F = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Inbox.swift"; sourceTree = "<group>";};
+		A00000000000000000000020 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shared.swift"; sourceTree = "<group>";};
+		A00000000000000000000021 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Stash.swift"; sourceTree = "<group>";};
+		A00000000000000000000022 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ShareViewController.swift"; sourceTree = "<group>";};
+		A00000000000000000000023 = {isa = PBXFileReference; lastKnownFileType = text; path = "../inbox.sql"; sourceTree = "<group>";};
+		A00000000000000000000024 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "Stash.entitlements"; sourceTree = "<group>";};
+		A00000000000000000000025 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Share.plist"; sourceTree = "<group>";};
+		A0000000000000000000000A = {isa = PBXNativeTarget; buildConfigurationList = A0000000000000000000000B; buildPhases = (A0000000000000000000000C, A0000000000000000000000D, A0000000000000000000000E); buildRules = (); dependencies = (A00000000000000000000010); name = Stash; productName = Stash; productReference = A0000000000000000000000F; productType = "com.apple.product-type.application";};
+		A0000000000000000000000F = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Stash.app; sourceTree = BUILT_PRODUCTS_DIR;};
+		A00000000000000000000032 = {isa = PBXBuildFile; fileRef = A0000000000000000000001F;};
+		A00000000000000000000033 = {isa = PBXBuildFile; fileRef = A00000000000000000000020;};
+		A00000000000000000000034 = {isa = PBXBuildFile; fileRef = A00000000000000000000021;};
+		A00000000000000000000035 = {isa = PBXBuildFile; fileRef = A00000000000000000000023;};
+		A0000000000000000000000C = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000032, A00000000000000000000033, A00000000000000000000034); runOnlyForDeploymentPostprocessing = 0;};
+		A0000000000000000000000D = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000035); runOnlyForDeploymentPostprocessing = 0;};
+		A00000000000000000000014 = {isa = PBXNativeTarget; buildConfigurationList = A00000000000000000000015; buildPhases = (A00000000000000000000016, A00000000000000000000017); buildRules = (); dependencies = (); name = Share; productName = Share; productReference = A00000000000000000000019; productType = "com.apple.product-type.app-extension";};
+		A00000000000000000000019 = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = Share.appex; sourceTree = BUILT_PRODUCTS_DIR;};
+		A0000000000000000000003C = {isa = PBXBuildFile; fileRef = A0000000000000000000001F;};
+		A0000000000000000000003D = {isa = PBXBuildFile; fileRef = A00000000000000000000020;};
+		A0000000000000000000003E = {isa = PBXBuildFile; fileRef = A00000000000000000000022;};
+		A0000000000000000000003F = {isa = PBXBuildFile; fileRef = A00000000000000000000023;};
+		A00000000000000000000016 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A0000000000000000000003C, A0000000000000000000003D, A0000000000000000000003E); runOnlyForDeploymentPostprocessing = 0;};
+		A00000000000000000000017 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A0000000000000000000003F); runOnlyForDeploymentPostprocessing = 0;};
+		A0000000000000000000000E = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (A00000000000000000000011); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0;};
+		A00000000000000000000011 = {isa = PBXBuildFile; fileRef = A00000000000000000000019; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); };};
+		A00000000000000000000010 = {isa = PBXTargetDependency; target = A00000000000000000000014; targetProxy = A00000000000000000000012;};
+		A00000000000000000000012 = {isa = PBXContainerItemProxy; containerPortal = A00000000000000000000001; proxyType = 1; remoteGlobalIDString = A00000000000000000000014; remoteInfo = Share;};
+		A00000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000066, A000000000000000000000CA); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+		A00000000000000000000066 = {isa = XCBuildConfiguration; buildSettings = {
+			SDKROOT = iphoneos;
+			ALWAYS_SEARCH_USER_PATHS = NO;
+			IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+			TARGETED_DEVICE_FAMILY = "1,2";
+			SWIFT_VERSION = 5.0;
+			SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			CODE_SIGN_ENTITLEMENTS = Stash.entitlements;
+			INFOPLIST_KEY_CFBundleDisplayName = Stash;
+			GENERATE_INFOPLIST_FILE = YES;
+			CURRENT_PROJECT_VERSION = 1;
+			MARKETING_VERSION = 0.1;
+			PRODUCT_NAME = "$(TARGET_NAME)";
+		}; name = Debug;};
+		A000000000000000000000CA = {isa = XCBuildConfiguration; buildSettings = {
+			SDKROOT = iphoneos;
+			ALWAYS_SEARCH_USER_PATHS = NO;
+			IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+			TARGETED_DEVICE_FAMILY = "1,2";
+			SWIFT_VERSION = 5.0;
+			SWIFT_OPTIMIZATION_LEVEL = "-O";
+			CODE_SIGN_ENTITLEMENTS = Stash.entitlements;
+			INFOPLIST_KEY_CFBundleDisplayName = Stash;
+			GENERATE_INFOPLIST_FILE = YES;
+			CURRENT_PROJECT_VERSION = 1;
+			MARKETING_VERSION = 0.1;
+			PRODUCT_NAME = "$(TARGET_NAME)";
+		}; name = Release;};
+		A0000000000000000000000B = {isa = XCConfigurationList; buildConfigurations = (A0000000000000000000006F, A000000000000000000000D3); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+		A0000000000000000000006F = {isa = XCBuildConfiguration; buildSettings = {
+			PRODUCT_BUNDLE_IDENTIFIER = app.stash.capture;
+			INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+			INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+			INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+		}; name = Debug;};
+		A000000000000000000000D3 = {isa = XCBuildConfiguration; buildSettings = {
+			PRODUCT_BUNDLE_IDENTIFIER = app.stash.capture;
+			INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+			INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+			INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+		}; name = Release;};
+		A00000000000000000000015 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000079, A000000000000000000000DD); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+		A00000000000000000000079 = {isa = XCBuildConfiguration; buildSettings = {
+			PRODUCT_BUNDLE_IDENTIFIER = app.stash.capture.Share;
+			INFOPLIST_FILE = Share.plist;
+			SKIP_INSTALL = YES;
+			APPLICATION_EXTENSION_API_ONLY = YES;
+		}; name = Debug;};
+		A000000000000000000000DD = {isa = XCBuildConfiguration; buildSettings = {
+			PRODUCT_BUNDLE_IDENTIFIER = app.stash.capture.Share;
+			INFOPLIST_FILE = Share.plist;
+			SKIP_INSTALL = YES;
+			APPLICATION_EXTENSION_API_ONLY = YES;
+		}; name = Release;};
+	};
+	rootObject = A00000000000000000000001;
+}

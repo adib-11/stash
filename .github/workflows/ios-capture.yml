@@ -1,0 +1,30 @@
+name: iOS capture
+on:
+  pull_request:
+    paths: ['mobile/ios/**', 'mobile/inbox.sql', '.github/workflows/ios-capture.yml']
+  push:
+    branches: [main]
+    paths: ['mobile/ios/**', 'mobile/inbox.sql', '.github/workflows/ios-capture.yml']
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: mobile/ios
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the app and share extension without signing
+        run: |
+          xcodebuild -project Stash.xcodeproj -scheme Stash -destination 'generic/platform=iOS' \
+            -derivedDataPath ./build CODE_SIGNING_ALLOWED=NO build
+          app=build/Build/Products/Debug-iphoneos/Stash.app
+          cmp ../inbox.sql "$app/inbox.sql"
+          cmp ../inbox.sql "$app/PlugIns/Share.appex/inbox.sql"
+      - name: Test inbox persistence
+        run: |
+          xcrun swiftc Inbox.swift InboxTest.swift -o build/inbox-test
+          build/inbox-test
