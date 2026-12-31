@@ -14,6 +14,30 @@ fn default_root() -> R<PathBuf> {
 
 mod location;
 pub mod preferences;
+#[cfg(target_os = "macos")]
+pub(crate) use location::locking::lock_selected;
+
+#[tauri::command]
+pub fn lock_and_quit(app: tauri::AppHandle) -> R<()> {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        let location = location::active();
+        location.check_mount()?;
+        let volume = location.protected_id()?;
+        Command::new(env::current_exe().map_err(err)?)
+            .args(["--lock-after-quit", volume])
+            .current_dir("/")
+            .spawn()
+            .map_err(err)?;
+        app.exit(0);
+        Ok(())
+    }
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    {
+        let _ = app;
+        Err("Locking requires a protected macOS library.".into())
+    }
+}
 
 pub fn protected() -> bool {
     #[cfg(all(target_os = "macos", not(test)))]

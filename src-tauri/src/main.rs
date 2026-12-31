@@ -2076,6 +2076,22 @@ fn connect() -> R<String> {
     Ok("Browser connected. Now add the extension folder.".into())
 }
 fn main() {
+    #[cfg(target_os = "macos")]
+    if let [flag, id] = std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
+        if flag == "--lock-after-quit" {
+            let Some(id) = id.to_str() else {
+                return;
+            };
+            if let Err(error) = platform::lock_selected(Some(id)) {
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("Stash could not confirm the volume lock")
+                    .set_description(&error)
+                    .show();
+            }
+            return;
+        }
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--cli")) {
         std::process::exit(cli::run());
     }
@@ -2142,6 +2158,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            platform::lock_and_quit,
             platform::preferences::protected_preferences,
             platform::preferences::save_protected_preference,
             updates::check_app_update,

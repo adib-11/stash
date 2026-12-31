@@ -10,6 +10,8 @@ use std::{
 };
 
 #[cfg(target_os = "macos")]
+pub(crate) mod locking;
+#[cfg(target_os = "macos")]
 mod protection;
 
 const LOCATION: &str = "local.adib.stash-location.json";
@@ -26,6 +28,13 @@ pub(super) struct Location {
 
 #[cfg(all(target_os = "macos", not(test)))]
 impl Location {
+    pub fn protected_id(&self) -> R<&str> {
+        self.protection
+            .as_ref()
+            .map(|v| v.id.as_str())
+            .ok_or_else(|| "Select a protected library first.".into())
+    }
+
     pub fn protected(&self) -> bool {
         self.protection.is_some()
     }
