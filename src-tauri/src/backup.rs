@@ -4,7 +4,6 @@ use super::{clean, err, params, read, s, save, Connection, R, V};
 use flate2::{read::MultiGzDecoder, write::GzEncoder, Compression};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::File,
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
@@ -45,7 +44,11 @@ pub fn progress(app: &tauri::AppHandle, n: usize, total: usize) -> R<()> {
     Ok(())
 }
 
-fn encode(c: &Connection, out: impl Write, progress: &impl Fn(usize, usize) -> R<()>) -> R<usize> {
+pub(super) fn encode(
+    c: &Connection,
+    out: impl Write,
+    progress: &impl Fn(usize, usize) -> R<()>,
+) -> R<usize> {
     let snapshot = c.unchecked_transaction().map_err(err)?;
     let total = snapshot
         .query_row("SELECT count(*) FROM links", [], |r| r.get::<_, i64>(0))
@@ -185,11 +188,11 @@ impl Report {
     }
 }
 
-fn decode(
-    c: &mut Connection,
+pub(super) fn visit(
+    mut record: impl FnMut(V) -> R<()>,
     source: impl Read,
     progress: &impl Fn(usize, usize) -> R<()>,
-) -> R<String> {
+) -> R<()> {
     let mut stream = BufReader::new(MultiGzDecoder::new(source));
     let header = String::from_utf8(line(&mut stream, 64)?).map_err(err)?;
     let total: usize = header
@@ -199,33 +202,42 @@ fn decode(
         .parse()
         .map_err(err)?;
     let mut digest = Sha256::new();
-    let tx = c
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(err)?;
-    let mut report = Report::default();
     for i in 0..total {
         progress(i, total)?;
         let bytes = line(&mut stream, LIMIT)?;
         digest.update(&bytes);
         let item: V = serde_json::from_slice(&bytes).map_err(err)?;
-        report.add(&tx, item, true)?;
+        record(item)?;
     }
     let mut checksum = [0u8; 32];
     stream.read_exact(&mut checksum).map_err(err)?;
     if checksum[..] != digest.finalize()[..] || !stream.fill_buf().map_err(err)?.is_empty() {
         return Err("Backup integrity check failed".into());
     }
-    progress(total, total)?;
+    progress(total, total)
+}
+
+pub(super) fn decode(
+    c: &mut Connection,
+    source: impl Read,
+    progress: &impl Fn(usize, usize) -> R<()>,
+) -> R<String> {
+    let tx = c
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(err)?;
+    let mut report = Report::default();
+    visit(|item| report.add(&tx, item, true), source, progress)?;
     tx.commit().map_err(err)?;
     Ok(report.message())
 }
 
+#[cfg(test)]
 pub fn restore(
     c: &mut Connection,
     path: &Path,
     progress: &impl Fn(usize, usize) -> R<()>,
 ) -> R<String> {
-    decode(c, File::open(path).map_err(err)?, progress)
+    decode(c, std::fs::File::open(path).map_err(err)?, progress)
 }
 
 #[cfg(test)]

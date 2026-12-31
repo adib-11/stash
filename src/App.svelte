@@ -40,6 +40,7 @@
   import Windowed from "./Windowed.svelte";
   import Reader from "./Reader.svelte";
   import Picture from "./Picture.svelte";
+  import Snapshots from "./Snapshots.svelte";
   import Visual from "./Visual.svelte";
   import Suggestions from "./Suggestions.svelte";
   type Item = {
@@ -1260,6 +1261,8 @@
     {#if moreTrash}<button class="ghost" disabled={working} onclick={() => trashPage(true)}>Show more</button>{/if}
   {:else if mode === "Visual search"}
     <Visual source={current.id} inspect={(item:Item)=>show("Resource",item)} />
+  {:else if mode === "Scheduled backups"}
+    <Snapshots restore={snapshot => act("transfer",{export:false,snapshot})}/>
   {:else if mode === "Settings"}
     <button class="option" disabled={working} onclick={() => {removed = []; moreTrash = false; show("Trash"); trashPage();}}><Trash2 />Trash</button>
     {#if canUndo}<button class="option" disabled={working} onclick={() => organize("undo")}>Undo last organization change</button>{/if}
@@ -1275,6 +1278,7 @@
     <button class="option" onclick={() => act("transfer", { export: true })}>
       <Upload />Export backup with previews
     </button>
+    <button class="option" onclick={() => show("Scheduled backups")}><Upload />Scheduled backups</button>
     <button class="option" onclick={() => show("Network access")}>
       <Globe />Network access · {offline ? "Offline" : "Online"}
     </button>
