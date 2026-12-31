@@ -39,6 +39,7 @@
   import Research from "./Research.svelte";
   import Windowed from "./Windowed.svelte";
   import Reader from "./Reader.svelte";
+  import PreviewQueue from "./PreviewQueue.svelte";
   import Picture from "./Picture.svelte";
   import Visual from "./Visual.svelte";
   import Suggestions from "./Suggestions.svelte";
@@ -1349,6 +1350,7 @@
     <button class="primary" disabled={switching} onclick={() => networkMode(!offline)}>
       {switching ? (offline ? "Resuming…" : "Pausing…") : offline ? "Resume network access" : "Work offline"}
     </button>
+    <PreviewQueue />
   {:else if mode === "On-device AI"}
     <p>
       Writes short summaries, picks topics and finds links by meaning. It is
