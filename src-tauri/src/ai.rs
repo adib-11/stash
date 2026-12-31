@@ -67,6 +67,7 @@ pub fn ai_status() -> V {
         })
         .sum();
     json!({
+        "researchModel": ready("research"),
         "ready": MODELS.iter().all(|m| ready(m.name)),
         "running": RUNNING.load(SeqCst),
         "done": done,
