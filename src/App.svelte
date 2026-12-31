@@ -55,7 +55,7 @@
   import EncryptedBackup from "./EncryptedBackup.svelte";
   import Snapshots from "./Snapshots.svelte";
   import AppUpdate, { type UpdateStatus } from "./AppUpdate.svelte";
-  import Collections, { type Scope } from "./Collections.svelte";
+  import Collections, { collectionTarget, type Scope } from "./Collections.svelte";
   type Item = {
     hasDeveloper?:boolean;
     confirmTopic?: boolean;
@@ -181,6 +181,8 @@
     inspector = $state(localStorage.inspector === "yes"),
     hoverable = $state(localStorage.hoverPreview === "yes"),
     failed = $state(""),
+    pagingError = $state(""),
+    meaningPending = $state(false),
     mode = $state(""),
     message = $state(""),
     error = $state(""),
@@ -204,15 +206,27 @@
   let ai = $state<AI | null>(null),
     aiHidden = $state(localStorage.aiHidden === "1"),
     aiTimer: any;
+  let aiStatusError = $state("");
+  let startingAI = $state(false);
+  let aiSetupError = $state("");
+  let aiRequest = 0;
   const gb = (n: number) => (n / 1e9).toFixed(2);
   async function checkAI() {
     clearTimeout(aiTimer);
+    const request = ++aiRequest;
     const was = ai?.running;
-    ai = await invoke<AI>("ai_status");
-    if (ai.running) aiTimer = setTimeout(checkAI, 1000);
-    else if (was && ai.ready)
-      announce("On-device AI is ready. Summaries will appear as links are processed.");
-    else if (was && ai.error) announce(`AI setup stopped. ${ai.error}`);
+    try {
+      const status = await invoke<AI>("ai_status");
+      if (request !== aiRequest) return;
+      ai = status;
+      aiStatusError = "";
+      if (ai.running) aiTimer = setTimeout(checkAI, 1000);
+      else if (was && ai.ready)
+        announce("On-device AI is ready. Summaries will appear as links are processed.");
+      else if (was && ai.error) announce(`AI setup stopped. ${ai.error}`);
+    } catch (e) {
+      if (request === aiRequest) aiStatusError = String(e);
+    }
   }
   let offline = $state(false), switching = $state(false);
   const day = 24 * 60 * 60 * 1000;
@@ -298,8 +312,17 @@
     } finally { switching = false; }
   }
   async function setupAI() {
-    await invoke("ai_setup");
-    await checkAI();
+    if (startingAI) return;
+    startingAI = true;
+    aiSetupError = "";
+    try {
+      await invoke("ai_setup");
+      await checkAI();
+    } catch (e) {
+      aiSetupError = String(e);
+    } finally {
+      startingAI = false;
+    }
   }
   function say(m: string) {
     message = m;
@@ -322,6 +345,8 @@
   }
   let windowWidth = $state(innerWidth);
   let windowed = $state<ReturnType<typeof Windowed>>();
+  let collections = $state<ReturnType<typeof Collections>>();
+  let expandedProjects = $state.raw(new Set<string>());
   let hover = $state<ReturnType<typeof HoverPreview>>();
   // Below this width the dialog is more useful than a third column.
   const docked = $derived(inspector && windowWidth >= 1100);
@@ -379,16 +404,20 @@
       });
       if (version !== serial) return;
       failed = "";
+      if (append) pagingError = "";
       const next = append ? new Map(previous) : new Map<number, Item>();
       for (const x of result.changed) previous.set(x.id, x);
       for (const id of result.ids) {
         const row = previous.get(id);
         if (row) next.set(id, row);
       }
-      const waiting = append ? [] : items.filter(x => x.state === "working");
-      items = [...next.values()];
-      if (waiting.length && waiting.every(x => next.has(x.id)) && !items.some(x => x.state === "working"))
-        announce("Finished processing links in this view");
+      const nextItems = [...next.values()];
+      if (nextItems.length !== items.length || nextItems.some((item, i) => item !== items[i])) {
+        const waiting = append ? [] : items.filter(x => x.state === "working");
+        items = nextItems;
+        if (waiting.length && waiting.every(x => next.has(x.id)) && !items.some(x => x.state === "working"))
+          announce("Finished processing links in this view");
+      }
       loaded = (append ? loaded : 0) + (result.loaded ?? result.ids.length);
       cursor = result.cursor;
       total = result.total;
@@ -416,8 +445,12 @@
         await new Promise(requestAnimationFrame);
         // The bundled font can shift the heading and every card below it.
         await document.fonts.ready;
+        if (groupsView) {
+          await collections?.ready();
+          await tick();
+        }
         if (version !== serial || !restoring) return;
-        const { at, y, count } = restoring;
+        const { at, y, count, focusCollection } = restoring;
         // Stop near the old length if the card is gone, so a large library is never loaded whole.
         const missing = at ? !next.has(at.id) && items.length < count + 48
           : document.documentElement.scrollHeight < y + innerHeight;
@@ -426,6 +459,13 @@
           return;
         }
         if (!at || !windowed?.reveal(at)) window.scrollTo(0, y);
+        // The in-view Back button is gone. Put focus on the collection it led from,
+        // unless the user has already moved focus elsewhere while the view loaded.
+        if (focusCollection !== undefined &&
+            (document.activeElement === heading || document.activeElement === document.body)) {
+          const target = document.querySelector<HTMLElement>(`[data-collection-target="${CSS.escape(focusCollection)}"]`);
+          (target?.getClientRects().length ? target : heading)?.focus({preventScroll:true});
+        }
         restoring = null;
       }
       savePlace();
@@ -434,12 +474,13 @@
     } catch (e) {
       if (version === serial) {
         // Keep the position for Try again.
-        if (!items.length) failed = String(e);
+        if (append && items.length) { restoring = null; pagingError = String(e); }
+        else if (!items.length && (busy || loading || failed || meaningPending)) failed = String(e);
         else { restoring = null; say(String(e)); }
       }
     } finally {
       if (version === serial) {
-        pending = busy = loading = false;
+        pending = busy = loading = meaningPending = false;
         if (dirty) scheduleRefresh();
       }
     }
@@ -473,10 +514,12 @@
     ++serial;
     clearTimeout(refreshTimer);
     pending = busy = true;
+    meaningPending = !!q && meaning;
     items = [];
     total = 0;
     cursor = null;
     failed = "";
+    pagingError = "";
     loaded = 0;
     const wait = setTimeout(() => refresh(false, !!q && meaning), q ? 90 : 0);
     return () => clearTimeout(wait);
@@ -499,10 +542,19 @@
     (next || heading || searchBox).focus({preventScroll:true});
   }
   $effect(() => { if (!working) keepFocus(); });
-  async function showMore() {
+  async function showMore(event: MouseEvent) {
+    if (pending || !cursor) return;
+    const button = event.currentTarget;
+    const active = document.activeElement;
     const count = items.length;
-    await refresh(true);
+    const request = refresh(true);
+    const version = serial;
+    await request;
     await tick();
+    const focus = document.activeElement;
+    const removed = button instanceof HTMLElement && button === active && !button.isConnected;
+    const fallback = focus === heading || focus === document.body;
+    if (version !== serial || (focus !== active && !(removed && fallback))) return;
     await windowed?.focusCard(count);
   }
   onMount(() => {
@@ -524,6 +576,7 @@
     });
     return () => {
       ++serial;
+      ++aiRequest;
       observer.disconnect();
       stop.then((fn) => fn());
       stopUpdate.then((fn) => fn());
@@ -624,9 +677,9 @@
     query = saved.query;
   }
   const isSaved = $derived(searches.some(x => x.query === query.trim() && x.semantic === semantic));
-  type View = ReturnType<typeof snapshot>;
+  type View = ReturnType<typeof snapshot> & {collectionTarget?: string};
   let back = $state.raw<View[]>([]), forward = $state.raw<View[]>([]);
-  let restoring: Pick<View, "y" | "at" | "count"> | null = null;
+  let restoring: (Pick<View, "y" | "at" | "count"> & {focusCollection?: string}) | null = null;
   let typing = false;
   function snapshot() {
     return { tab, filter, scope, query, kind, semantic, seed, pick, project, savedDay,
@@ -647,25 +700,26 @@
     try {
       const x = JSON.parse(localStorage.place);
       const text = [x.filter, x.project, x.savedDay].every(v => typeof v === "string");
-      const numbers = [x.seed, x.y, x.count, ...(x.at ? [x.at.id, x.at.offset] : [])]
-        .every(v => Number.isFinite(v) && v >= 0);
-      return text && numbers && tabs.some(t => t.label === x.tab) && kinds.includes(x.kind) && Object.hasOwn(choices, x.pick)
+      const numbers = [x.seed, x.y, x.count].every(v => Number.isFinite(v) && v >= 0);
+      // A scroll position may be in the gap just above its anchor.
+      const anchor = !x.at || (Number.isInteger(x.at.id) && x.at.id > 0 && Number.isFinite(x.at.offset));
+      return text && numbers && anchor && tabs.some(t => t.label === x.tab) && kinds.includes(x.kind) && Object.hasOwn(choices, x.pick)
         ? { ...x, query:"", semantic:false } : null;
     } catch { return null; }
   }
   const stored = readPlace();
   if (stored) restore(stored);
-  function remember() {
-    back = [...back.slice(-49), snapshot()];
+  function remember(collectionTarget?: string) {
+    back = [...back.slice(-49), {...snapshot(), collectionTarget}];
     forward = [];
     restoring = null;
     typing = false;
   }
-  function restore(view: View) {
+  function restore(view: View, focusCollection?: string) {
     ({ tab, filter, scope, query, kind, semantic, seed, pick, project, savedDay } = view);
-    restoring = view;
+    restoring = { ...view, focusCollection };
   }
-  function travel(next: boolean) {
+  function travel(next: boolean, focusCollection = false) {
     const stack = next ? forward : back;
     const view = stack.at(-1);
     if (!view || dialog.open) return;
@@ -677,13 +731,13 @@
       back = stack.slice(0,-1);
     }
     typing = false;
-    restore(view);
+    restore(view, focusCollection ? view.collectionTarget ?? "" : undefined);
     // A repeated view can have the same filters but a different scroll position.
     navigation++;
   }
   let navigation = $state(0);
-  function go(t: string, g = "", s: Scope | null = null) {
-    remember();
+  function go(t: string, g = "", s: Scope | null = null, fromCollection?: string) {
+    remember(fromCollection);
     tab = t;
     filter = g;
     scope = s;
@@ -691,6 +745,14 @@
     kind = "All";
     seed = Math.random();
     window.scrollTo(0, 0);
+  }
+  function enterCollection(name: string, target: Scope | null = null) {
+    go("Collections", name, target, collectionTarget(name, target));
+  }
+  function allCollections() {
+    const previous = back.at(-1);
+    if (previous?.tab === "Collections" && !previous.filter && !previous.query.trim()) travel(false, true);
+    else go("Collections");
   }
   const linkCount = $derived(
     current.url?.trim().split(/\s+/).filter(Boolean).length ?? 0,
@@ -735,11 +797,13 @@
     current = { ...x, highlights:x.highlights?.map(h => ({...h})) };
     if (name==="Edit resource") current.reading ??= "unread";
     await tick();
+    if (mode !== name) return;
+    dialog.scrollTop = 0;
     if (!dialog.open) dialog.showModal();
-    else dialog.querySelector("button")?.focus();
-    dialog
-      .querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea")
-      ?.focus();
+    else dialog.querySelector("button")?.focus({preventScroll:true});
+    dialog.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+      "input:not([type]), input[type='text'], input[type='search'], input[type='url'], input[type='password'], textarea",
+    )?.focus();
   }
   function close() {
     dialog.close();
@@ -1286,12 +1350,14 @@
     </div>
 {/snippet}
 {#snippet progress(a: AI)}
-  <progress aria-label="AI download" max={a.total} value={a.done}></progress>
-  <small>
-    {a.done >= a.total
-      ? "Checking the models…"
-      : `${gb(a.done)} of ${gb(a.total)} GB`}
-  </small>
+  <div class="ai-progress">
+    <progress aria-label="AI download" max={a.total} value={a.total ? a.done : undefined}></progress>
+    <small>
+      {!a.total ? "Preparing download…" : a.done >= a.total
+        ? "Checking the models…"
+        : `${gb(a.done)} of ${gb(a.total)} GB`}
+    </small>
+  </div>
 {/snippet}
 <div class="shell">
 <Sidebar {tabs} {tab} {go} />
@@ -1302,22 +1368,26 @@
       <span>{switching ? "Waiting for network activity to settle…" : "Previews and model downloads are paused."}</span>
       <button class="ghost" disabled={switching} onclick={() => show("Network access")}>Manage</button>
     </section>
-  {:else if ai && !ai.ready && (ai.running || !aiHidden)}
+  {:else if ai?.running || (!aiHidden && (aiStatusError || (ai && !ai.ready)))}
     <section class="setup" aria-label="On-device AI setup">
       <Sparkles />
       <div>
         <strong>
-          {ai.running ? "Setting up on-device AI" : "Turn on AI summaries"}
+          {aiStatusError ? "Could not check AI status" : ai?.running ? "Setting up on-device AI" : "Turn on AI summaries"}
         </strong>
-        {#if ai.running}{@render progress(ai)}{:else}<span>
-            {ai.error ||
+        {#if ai?.running && !aiStatusError}{@render progress(ai)}{:else}<span>
+            {aiStatusError || aiSetupError || ai?.error ||
               "Automatic summaries, topics and search by meaning. Free, and everything runs on this computer."}
           </span>{/if}
       </div>
-      {#if !ai.running}
-        <button class="primary" disabled={offline || switching} onclick={setupAI}>
-          {ai.done ? "Resume" : `Set up · ${gb(ai.total)} GB`}
+      {#if aiStatusError}
+        <button class="ghost" onclick={checkAI}>Retry AI status</button>
+      {:else if ai && !ai.running}
+        <button class="primary" disabled={startingAI} onclick={setupAI}>
+          {startingAI ? "Starting…" : ai.done ? "Resume" : `Set up · ${gb(ai.total)} GB`}
         </button>
+      {/if}
+      {#if !ai?.running}
         <button
           class="round"
           title="Hide. You can set up AI later in Settings."
@@ -1331,11 +1401,11 @@
       {/if}
     </section>
   {/if}
-  {#if !loading && !failed && !size && tab === "Library" && !query}
+  {#if !busy && !loading && !failed && !size && tab === "Library" && !narrowed}
     <div class="welcome">
       <section class="intro">
         <div class="eyebrow"><b></b>Personal library</div>
-        <h1>Keep the good<br />parts of the web.</h1>
+        <h1 bind:this={heading} tabindex="-1">Keep the good<br />parts of the web.</h1>
         <p>
           Save a link to get a visual preview, a short description and
           searchable topics on this device.
@@ -1372,12 +1442,12 @@
         {#if filter}<button
             class="round"
             title="All collections"
-            onclick={() => go("Collections")}
+            onclick={allCollections}
           >
             <ArrowLeft />
           </button>{/if}
         <h1 bind:this={heading} tabindex="-1">{filter || tab}</h1>
-        <small>{groupsView ? groups.length : total}</small>
+        <small>{busy || loading ? "" : groupsView ? groups.length : total}</small>
         <button class="ghost" disabled={!!matching} onclick={() => show("Boards")}>Boards</button>
       </div>
       {#if !groupsView && items.length}
@@ -1457,23 +1527,28 @@
         <button class="round" title="Clear selection" onclick={clearSelection}><X /></button>
       </div>
     {/if}
+    <div aria-busy={busy || loading}>
     {#if failed}
       <div class="empty" role="alert">
         <strong>Could not load this view</strong>
         <p>{failed}</p>
-        <button class="primary" disabled={pending} onclick={() => { loading = true; refresh(); }}>Try again</button>
+        <button class="primary" aria-disabled={pending} onclick={() => {
+          if (!pending) { loading = true; void refresh(); }
+        }}>Try again</button>
       </div>
     {:else if busy || loading}
       <div class={["skeletons", layout, { dense }]} aria-hidden="true">
         {#each {length:8}}<article><div class="picture"></div><div class="body"><i></i><i></i><i></i></div></article>{/each}
       </div>
     {:else if groupsView}
-      <Collections {groups} {say} changed={scheduleRefresh} open={(name, scope) => go("Collections", name, scope)} />
+      <Collections bind:this={collections} bind:expanded={expandedProjects}
+        {groups} {say} changed={scheduleRefresh} open={enterCollection} />
       <div class="grid">
         {#each groups as [g, count], i}
           <button
             class={"group tone" + (i % 4)}
-            onclick={() => go("Collections", g)}
+            data-collection-target={collectionTarget(g, null)}
+            onclick={() => enterCollection(g)}
           >
             <span class="line"><Layers /><ArrowUpRight /></span><strong>
               {g}
@@ -1492,7 +1567,7 @@
           {#if review.some(([key]) => query.trim() === key)}
             <button class="ghost" onclick={reviewLibrary}><Activity />Library health</button>
           {/if}
-          <small>{combined ? "Keyword and meaning" : semantic && pending ? "Searching by meaning…" : "Keyword and field filters"}</small>
+          <small>{combined ? "Keyword and meaning" : meaningPending ? "Searching by meaning…" : "Keyword and field filters"}</small>
           <button class="ghost" onclick={() => show("Search tips")}>Saved searches</button>
           {#if !isSaved}
             <button class="ghost" onclick={() => setSearches([{query: query.trim(),semantic}, ...searches])}>
@@ -1582,23 +1657,29 @@
         </Windowed>
       {:else}
         <div class="empty">
-          <strong>{semantic && pending ? "Looking for similar links…" : narrowed ? "No matching resources" : "Nothing here"}</strong>
-          <p>{visualQuery ? "Index previews in Visual search first." : narrowed ? "Try another search or filter." : empty[tab]}</p>
+          <strong>{meaningPending ? "Looking for similar links…" : narrowed ? "No matching resources" : "Nothing here"}</strong>
+          <p>{meaningPending ? "No keyword matches yet." : visualQuery ? "Open Visual search to index previews or try another image." : narrowed ? "Try another search or filter." : empty[tab]}</p>
+          {#if visualQuery}
+            <button class="ghost" onclick={() => show("Visual search")}><PictureIcon />Open visual search</button>
+          {/if}
           {#if narrowed}
             <button class="ghost" onclick={() => { remember(); query = ""; kind = "All"; }}>Clear search and filters</button>
-          {:else if tab !== "Rediscover"}
+          {:else if tab === "Library" || tab === "Collections" || tab === "Recent"}
             <button class="ghost" onclick={() => show("Save links")}><Plus />Save a link</button>
+          {:else if tab !== "Rediscover"}
+            <button class="ghost" onclick={() => go("Library")}><Library />Browse library</button>
           {/if}
         </div>
       {/if}
-      {#if cursor && items.length < total}<button
-          class="primary more"
-          disabled={pending}
-          onclick={showMore}
-        >
-          Show more
-        </button>{/if}
+      {#if cursor && items.length < total}
+        <div class="page-more">
+          {#if pagingError}<p role="alert">Could not load more links. {pagingError}</p>{/if}
+          <button class="primary" aria-disabled={pending} aria-busy={pending}
+            onclick={showMore}>{pagingError ? "Retry loading more" : "Show more"}</button>
+        </div>
+      {/if}
     {/if}
+    </div>
   {/if}
 </main>
 {#if docked}
@@ -1899,7 +1980,10 @@
       free, needs no account and runs on this computer. Works best with English
       text.
     </p>
-    {#if ai?.ready}<p><Check /> Ready</p>
+    {#if aiStatusError}
+      <p role="alert">Could not check AI status. {aiStatusError}</p>
+      <button class="ghost" onclick={checkAI}>Retry AI status</button>
+    {:else if ai?.ready}<p><Check /> Ready</p>
     {:else if ai?.running}{@render progress(ai)}
       <p>You can close this and keep using Stash while it downloads.</p>
     {:else if ai}
@@ -1907,9 +1991,9 @@
         Downloads {gb(ai.total)} GB once. If the connection drops, setup continues
         from where it stopped.
       </p>
-      {#if ai.error}<p role="alert">{ai.error}</p>{/if}
-      <button class="primary" disabled={offline || switching} onclick={setupAI}>
-        <Download />{ai.done ? "Resume setup" : "Set up AI"}
+      {#if aiSetupError || ai.error}<p role="alert">{aiSetupError || ai.error}</p>{/if}
+      <button class="primary" disabled={offline || switching || startingAI} onclick={setupAI}>
+        <Download />{startingAI ? "Starting…" : ai.done ? "Resume setup" : "Set up AI"}
       </button>
     {/if}
     <AiPower />

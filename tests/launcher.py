@@ -412,6 +412,7 @@ def exercise(page):
 # A 400-card library, so paging and windowing are both in use.
 LIBRARY = """
 window.requests = []; window.on = {}; window.fail = {}; window.held = {}; window.empty = false;
+window.projects = [["Design", 20], ["Design / References", 15], ["Design / Work", 5]];
 const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const rows = Array.from({length:400}, (_,i) => ({
   id:i+1, title:'Item '+(i+1)+(i%3 ? '' : ' with a title that needs more than one line'), url:'https://site'+i%2+'.org/'+(i+1),
@@ -427,6 +428,7 @@ window.__TAURI_INTERNALS__ = {
     if (fail[cmd]) throw fail[cmd];
     if (cmd === 'ai_status') return {ready:true, running:false};
     if (cmd === 'network_mode') return false;
+    if (cmd === 'collections') return {projects, smart: []};
     if (cmd === 'thumbnails') return args.keys.map((_,i) => [i, pixel]);
     if (cmd === 'icons') return args.domains.filter(x => x === 'site1.org').map(x => [x, pixel]);
     if (cmd === 'suggestions') return [];
@@ -643,6 +645,53 @@ def layouts(browser, theme):
     assert page.evaluate("scrollY") == 0
     page.close()
 
+    # A saved anchor can sit below the viewport edge when the previous row's gap is visible.
+    page = load(view="list")
+    page.evaluate("""localStorage.place = JSON.stringify({
+      tab:'Library', filter:'', scope:null, kind:'All', seed:0, pick:'random', project:'',
+      savedDay:'2026-01-01', y:1000, at:{id:49, offset:-6}, count:96
+    })""")
+    page.reload()
+    page.wait_for_function("""() => {
+      const row = document.querySelector('[data-resource-id="49"]');
+      return row && Math.abs(row.getBoundingClientRect().top - 6) < 2;
+    }""")
+    page.close()
+
+    # Returning from a nested project restores its expanded parent, scroll and focus.
+    page = load()
+    page.evaluate("for (let i = 0; i < 28; i++) projects.unshift(['Archive ' + i, 0])")
+    page.get_by_role("button", name="Collections", exact=True).click()
+    projects = page.get_by_role("region", name="Projects")
+    projects.get_by_label("2 inside Design").click()
+    nested = projects.locator('[data-collection-target="project:Design / References"]')
+    nested.scroll_into_view_if_needed()
+    top = nested.bounding_box()["y"]
+    assert page.evaluate("scrollY") > 0
+    nested.focus()
+    page.keyboard.press("Enter")
+    page.get_by_role("heading", name="Design / References", exact=True).wait_for()
+    page.get_by_role("button", name="All collections", exact=True).focus()
+    page.keyboard.press("Enter")
+    projects.locator('[data-collection-target="project:Design / References"]:focus').wait_for()
+    assert abs(nested.bounding_box()["y"] - top) < 3
+    page.close()
+
+    # A failed next page leaves the windowed results available and can be retried in place.
+    page = load()
+    button = page.get_by_role("button", name="Show more")
+    button.focus()
+    page.evaluate("fail.page = 'Disk is busy'")
+    page.keyboard.press("Enter")
+    page.get_by_text("Could not load more links. Disk is busy", exact=True).wait_for()
+    retry = page.get_by_role("button", name="Retry loading more")
+    assert retry.evaluate("e => document.activeElement === e")
+    assert page.locator(".windowed article").count() > 0
+    page.evaluate("delete fail.page")
+    page.keyboard.press("Enter")
+    arrive(page, 49)
+    page.close()
+
     # Saving, loading, failure and empty states.
     page = load()
     press = page.keyboard.press
@@ -660,10 +709,13 @@ def layouts(browser, theme):
     page.evaluate("held.add()")
     page.locator('[data-resource-id="1000"]').get_by_text("Fetching preview…").first.wait_for()
     page.evaluate("held.page = true")
+    page.emulate_media(reduced_motion="reduce")
     page.get_by_role("button", name="Inbox", exact=True).click()
     skeletons = page.locator(".skeletons")
     skeletons.wait_for()
     assert skeletons.get_attribute("aria-hidden") == "true"
+    assert skeletons.evaluate("e => getComputedStyle(e).animationTimingFunction") == "steps(1)"
+    assert skeletons.locator("article").first.evaluate("e => getComputedStyle(e).animationName") == "none"
     tone = skeletons.locator("i").first.evaluate("e => getComputedStyle(e).backgroundColor")
     assert tone != skeletons.locator("article").first.evaluate("e => getComputedStyle(e).backgroundColor")
     page.wait_for_function("typeof held.page === 'function'")

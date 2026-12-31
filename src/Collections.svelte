@@ -1,3 +1,10 @@
+<script module lang="ts">
+  export type Scope = { project: string } | { smart: number };
+  export function collectionTarget(name: string, scope: Scope | null) {
+    return !scope ? `topic:${name}` : "project" in scope ? `project:${scope.project}` : `smart:${scope.smart}`;
+  }
+</script>
+
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { tick } from "svelte";
@@ -6,19 +13,23 @@
   type Rules = { any: boolean; groups: { any: boolean; rules: string[] }[] };
   type Smart = { id: number; name: string; rules: Rules; count: number | null };
   type Project = { path: string; name: string; count: number };
-  export type Scope = { project: string } | { smart: number };
-  let { groups, open, changed, say }: {
+  let { groups, open, changed, say, expanded = $bindable() }: {
     groups: unknown; // A new list means the library changed.
     open: (name: string, scope: Scope) => void;
     changed: () => void;
     say: (message: string) => void;
+    expanded: Set<string>;
   } = $props();
 
   let smart = $state.raw<Smart[]>([]);
   let children = $state.raw(new Map<string, Project[]>());
+  let loaded = $state(false);
+  let loading = $state(false);
+  let loadError = $state("");
   let serial = 0;
   async function load() {
     const version = ++serial;
+    loading = true;
     try {
       const found = await invoke<{ projects: [string, number][]; smart: Smart[] }>("collections");
       if (version !== serial) return;
@@ -33,9 +44,25 @@
       }
       children = next;
       smart = found.smart;
-    } catch (e) { say(String(e)); }
+      loadError = "";
+      loaded = true;
+    } catch (e) {
+      if (version === serial) loadError = String(e);
+    } finally {
+      if (version === serial) loading = false;
+    }
   }
-  $effect(() => { void groups; void load(); });
+  let lastLoad: Promise<void> | undefined;
+  $effect(() => { void groups; lastLoad = load(); });
+  export const ready = () => lastLoad;
+
+  function toggleProject(path: string, open: boolean) {
+    if (expanded.has(path) === open) return;
+    const next = new Set(expanded);
+    if (open) next.add(path);
+    else next.delete(path);
+    expanded = next;
+  }
 
   let working = $state(false);
   let error = $state("");
@@ -161,7 +188,8 @@
       {const inside = $derived(children.get(project.path)?.length ?? 0)}
       <li>
         <div class="row">
-          <button class="name" onclick={() => open(project.path, { project: project.path })}>
+          <button class="name" data-collection-target={collectionTarget(project.path, { project: project.path })}
+            onclick={() => open(project.path, { project: project.path })}>
             <strong>{project.name}</strong><small>{project.count} saved</small>
           </button>
           <button class="round" aria-label={`Move ${project.path} up`} aria-disabled={i === 0}
@@ -179,7 +207,7 @@
           {/if}
         {/if}
         {#if inside}
-          <details>
+          <details open={expanded.has(project.path)} ontoggle={e => toggleProject(project.path, e.currentTarget.open)}>
             <summary aria-label={`${inside} inside ${project.path}`}>{inside} inside</summary>
             {@render tree(project.path)}
           </details>
@@ -189,7 +217,15 @@
   </ul>
 {/snippet}
 
-<section class="panel" aria-labelledby="smart-heading">
+{#if loadError}
+  <div class="empty">
+    <p role="alert">Could not load projects and smart collections. {loadError}</p>
+    <button class="ghost" aria-disabled={loading} onclick={() => { if (!loading) void load(); }}>
+      Retry collections
+    </button>
+  </div>
+{/if}
+<section class="panel" aria-labelledby="smart-heading" aria-busy={loading}>
   <div class="row">
     <h2 id="smart-heading">Smart collections</h2>
     <button class="ghost" bind:this={addSmart} onclick={() => compose()}><Plus />New smart collection</button>
@@ -267,29 +303,31 @@
   <ul>
     {#each smart as row (row.id)}
       <li class="row">
-        <button class="name" onclick={() => open(row.name, { smart: row.id })}>
+        <button class="name" data-collection-target={collectionTarget(row.name, { smart: row.id })}
+          onclick={() => open(row.name, { smart: row.id })}>
           <strong>{row.name}</strong><small>{row.count === null ? "Rules need editing" : `${row.count} matching`}</small>
         </button>
         <button class="round" aria-label={`Edit ${row.name}`} onclick={() => compose(row)}><Pencil /></button>
       </li>
     {:else}
-      {#if !draft}<li><p>Save a set of filters here and matching links appear on their own.</p></li>{/if}
+      {#if !draft && loaded}<li><p>Save a set of filters here and matching links appear on their own.</p></li>{/if}
     {/each}
   </ul>
 </section>
 
-<section class="panel" aria-labelledby="projects-heading">
+<section class="panel" aria-labelledby="projects-heading" aria-busy={loading}>
   <div class="row">
     <h2 id="projects-heading">Projects</h2>
     <button class="ghost" bind:this={addProject} onclick={() => edit("")}><Plus />New project</button>
   </div>
   {#if editing === ""}{@render pathForm()}{/if}
-  {#if children.size}{@render tree("")}{:else}<p>Collections become projects. Use “ / ” to nest them, as in Work / Reading.</p>{/if}
+  {#if children.size}{@render tree("")}
+  {:else if loaded}<p>Collections become projects. Use “ / ” to nest them, as in Work / Reading.</p>{/if}
 </section>
 <h2 class="all">All collections and topics</h2>
 
 <style>
-  .panel { padding: 20px; margin-bottom: 18px; }
+  .panel { padding: var(--panel-padding); margin-bottom: var(--section-gap); }
   h2 { font-size: 20px; margin-right: auto; }
   .all { margin: 26px 0 14px; }
   .row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; }

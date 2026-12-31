@@ -31,6 +31,17 @@ python3 tests/performance.py results.json --app src-tauri/target/release/stash
 
 The app gets a temporary home, starts offline and runs in a sandbox that denies access to the real library. Use the built binary, not the installed app. Nothing enforces a threshold. See the [first baseline](performance-baseline.md) for results and known gaps.
 
+### Navigation and loading, v0.7.0
+
+Before and after on Apple M5, macOS 27.3 (26C62), headless Chrome 159.0.8154.113. Both builds started with all synthetic links loaded, scrolled 14,400 pixels in 360 animation frames and applied and cleared a kind filter ten times after two warmups. The filter kept 10% of the links. Times run from the filter click handler to the first animation frame with the new count and cards. The baseline is `294ed61`.
+
+| Library | Scroll frame p95, before → after | Apply filter p95 | Clear filter p95 |
+| ---: | ---: | ---: | ---: |
+| 10,000 | 16.8 → 16.8 ms | 16.9 → 17.4 ms | 16.8 → 17.4 ms |
+| 100,000 | 16.8 → 16.7 ms | 27.4 → 21.3 ms | 77.4 → 76.8 ms |
+
+None of the measured scroll frames exceeded 25 ms. The small differences are within the variability of a single run. Clearing the filter on an already fully loaded 100k library still takes about 70 ms at the median in this mock. Normal views load 48 cards per page. These timings cover the browser, mocked IPC and JSON handling. Native database and model times are outside the measurement.
+
 ## Preview budgets
 
 ```sh
