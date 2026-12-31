@@ -1115,7 +1115,7 @@ pub async fn quick_search(query: String) -> R<Vec<V>> {
 
 // Questions are scoped to the explicit selection, never to the whole library.
 // Only saved passages are eligible, not automatically generated summaries.
-fn passage(d: &V, words: &[String]) -> Option<(String, String)> {
+fn passage(d: &V, reader: &str, words: &[String]) -> Option<(String, String)> {
     use super::s;
     let mut fields = vec![
         ("Description", s(d, "description")),
@@ -1127,6 +1127,7 @@ fn passage(d: &V, words: &[String]) -> Option<(String, String)> {
             fields.push(("Annotation", s(row, "annotation")));
         }
     }
+    fields.push(("Reader copy", reader));
     let mut best = None;
     let mut score = 0;
     for (label, text) in fields {
@@ -1211,8 +1212,19 @@ fn passages(c: &Connection, ids: &[i64], question: &str) -> R<Vec<V>> {
             continue;
         }
         let d = super::read(&tx, id)?;
-        if let Some((field, excerpt)) = passage(&d, &words) {
-            evidence.push(json!({"id":id,"date":d["date"],"field":field,"excerpt":excerpt,"title":d["title"],"url":d["url"]}));
+        use rusqlite::OptionalExtension;
+        // Read at most one bounded snapshot after checking the selection and privacy.
+        let snapshot:Option<(String,i64)>=match d["readerKey"].as_str().filter(|key|!key.is_empty()){
+            Some(key)=>tx.query_row("SELECT body,captured FROM reader_versions WHERE owner=? ORDER BY id DESC LIMIT 1",[key],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(err)?,
+            None=>None,
+        };
+        let body = snapshot.as_ref().map(|r| r.0.as_str()).unwrap_or_default();
+        if let Some((field, excerpt)) = passage(&d, body, &words) {
+            let date = match (&snapshot, field.as_str()) {
+                (Some((_, captured)), "Reader copy") => json!(captured),
+                _ => d["date"].clone(),
+            };
+            evidence.push(json!({"id":id,"date":date,"field":field,"excerpt":excerpt,"title":d["title"],"url":d["url"]}));
         }
     }
     evidence.sort_by_key(|row| row["date"].as_i64().unwrap_or_default());
@@ -1760,6 +1772,26 @@ mod tests {
         if let Some(answer) = conflict {
             assert_eq!(answer["sources"].as_array().unwrap().len(), 2);
         }
+    }
+    #[test]
+    fn research_uses_latest_selected_nonprivate_reader_copy() {
+        let c = fixture(3);
+        c.execute_batch(
+            "UPDATE links SET data=json_set(data,'$.readerKey','copy'||id);
+            UPDATE links SET note='private' WHERE id=2;
+            INSERT INTO reader_versions(owner,captured,body) VALUES
+            ('copy1',120,'Old estimate.'),('copy1',130,'New estimate বাংলা.'),
+            ('copy2',140,'Private estimate.'),('copy3',150,'Other estimate.');",
+        )
+        .unwrap();
+        let rows = super::passages(&c, &[1, 2], "estimate").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["excerpt"], "New estimate বাংলা.");
+        assert_eq!(rows[0]["date"], 130);
+        assert_eq!(rows[0]["field"], "Reader copy");
+        c.execute_batch("DELETE FROM reader_versions WHERE owner='copy1'")
+            .unwrap();
+        assert!(super::passages(&c, &[1, 2], "estimate").unwrap().is_empty());
     }
     #[test]
     fn research_keeps_conflicts_and_rejects_invalid_citations() {
