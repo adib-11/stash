@@ -16,6 +16,10 @@
   --orange: #ff641a;
   --focus: #c94a00;
   --alert: #c23c0e;
+  --motion-fast: 160ms;
+  --motion-preview: 250ms;
+  --panel-padding: 20px;
+  --section-gap: 18px;
 }
 .dark {
   color-scheme: dark;
@@ -77,7 +81,7 @@ main {
   flex: 0 0 340px;
   max-height: calc(100vh - 36px);
   overflow: auto;
-  padding: 20px;
+  padding: var(--panel-padding);
   overflow-wrap: anywhere;
 }
 header {
@@ -98,9 +102,9 @@ button {
   padding: 0;
   justify-content: center;
   transition:
-    background 0.16s,
-    transform 0.16s,
-    box-shadow 0.16s;
+    background var(--motion-fast),
+    transform var(--motion-fast),
+    box-shadow var(--motion-fast);
 }
 button:hover {
   background: var(--soft);
@@ -112,9 +116,7 @@ button:disabled {
   opacity: 0.6;
   cursor: wait;
 }
-button:focus-visible,
-input:focus-visible,
-textarea:focus-visible {
+:is(button, input, textarea, select, summary, [tabindex]):focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
@@ -484,7 +486,7 @@ article {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transition: transform 0.25s;
+  transition: transform var(--motion-preview);
 }
 .card:hover img {
   transform: scale(1.025);
@@ -715,7 +717,7 @@ article {
   grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
   align-items: start;
   gap: clamp(14px, 1.55vw, 28px);
-  animation: appear 0.2s 0.15s both;
+  animation: appear var(--motion-fast) 150ms both;
 }
 .skeletons.dense {
   grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));
@@ -734,6 +736,15 @@ article {
 }
 .skeletons.list.dense article {
   height: 62px;
+}
+.skeletons.list.dense {
+  gap: 6px;
+}
+.skeletons:not(.list, .masonry) .body {
+  min-height: 224px;
+}
+.skeletons.dense:not(.list, .masonry) .body {
+  min-height: 138px;
 }
 .skeletons .picture {
   background: var(--soft);
@@ -763,16 +774,16 @@ article {
 @keyframes appear {
   from { opacity: 0; }
 }
-@media (prefers-reduced-motion: no-preference) {
-  .skeletons article {
-    animation: pulse 1.4s ease-in-out infinite alternate;
-  }
-  @keyframes pulse {
-    to { opacity: 0.55; }
-  }
+.page-more {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  margin-block: 24px;
+  text-align: center;
 }
-.more {
-  margin: 24px auto;
+:is(.page-more, .empty) button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: wait;
 }
 dialog {
   width: min(490px, 92vw);
@@ -792,7 +803,7 @@ dialog::backdrop {
   letter-spacing: -1px;
 }
 :is(dialog, .inspector) :is(.line, p, .picture) {
-  margin-bottom: 18px;
+  margin-bottom: var(--section-gap);
 }
 :is(dialog, .inspector) .picture {
   border-radius: 15px;
@@ -823,17 +834,6 @@ textarea {
   padding: 16px;
   border-radius: 14px;
 }
-aside {
-  position: fixed;
-  bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: var(--text);
-  color: var(--bg);
-  padding: 14px 24px;
-  border-radius: 30px;
-  box-shadow: var(--shadow);
-}
 [role="alert"] {
   color: var(--alert);
   margin-top: 12px;
@@ -852,6 +852,7 @@ aside {
 .setup > div {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .setup strong,
 .setup span {
@@ -868,6 +869,19 @@ aside {
 }
 .setup button {
   flex-shrink: 0;
+}
+.ai-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+}
+.ai-progress progress {
+  flex: 1 1 115px;
+  margin: 0;
+}
+.ai-progress small {
+  font-variant-numeric: tabular-nums;
 }
 progress {
   width: 100%;
@@ -956,6 +970,10 @@ dialog li {
   .hover {
     animation: none !important;
   }
+  .skeletons {
+    animation-duration: 1ms;
+    animation-timing-function: step-end;
+  }
 }
 
 .sr-only {
@@ -981,7 +999,7 @@ dialog li {
   }
 }
 @media (forced-colors: active) {
-  button:focus-visible {
+  :is(button, input, textarea, select, summary, [tabindex]):focus-visible {
     outline-color: Highlight;
   }
   [aria-pressed="true"], [aria-current="page"], [aria-current="true"] {
@@ -1038,6 +1056,22 @@ dialog li {
 .card[aria-pressed="true"] {
   box-shadow: inset 0 0 0 4px var(--orange);
 }
+.card:active {
+  transform: none;
+}
+.card:hover:not([aria-current="true"]):not([aria-pressed="true"]),
+.card.dragged {
+  box-shadow: inset 0 0 0 2px var(--edge);
+}
+.card.dragged {
+  cursor: grabbing;
+}
+.tools .favorite[aria-disabled="true"] {
+  cursor: progress;
+}
+.tools .favorite[aria-disabled="true"] svg {
+  opacity: 0.55;
+}
 .card[aria-current="true"]::after {
   content: "";
   position: absolute;
@@ -1056,8 +1090,42 @@ dialog li {
   overflow-wrap: anywhere;
 }
 .restore small { display: block; }
-aside { display: flex; gap: 16px; z-index: 3; }
-aside button { text-decoration: underline; }
+.action-feedback {
+  position: fixed;
+  z-index: 3;
+  inset: auto 16px 16px;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.action-notice:not(:empty), .undo-notice {
+  max-width: min(460px, 100%);
+  padding: 10px 16px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+.action-notice:empty {
+  position: absolute;
+}
+.undo-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-block: 4px;
+  pointer-events: auto;
+}
+.undo-notice button:not(.round) {
+  min-height: 36px;
+  padding-inline: 10px;
+  border-radius: 8px;
+  text-decoration: underline;
+}
 .search-summary { margin: 0 0 18px; }
 .search-summary small { margin-right: auto; }
 .saved-query { flex: 1; overflow-wrap: anywhere; }
@@ -1148,12 +1216,18 @@ aside button { text-decoration: underline; }
   overflow: auto;
   padding: 16px;
   border-radius: 22px;
+  border: 1px solid var(--edge);
   background: var(--bg);
   box-shadow: var(--shadow);
   user-select: none;
   overflow-wrap: anywhere;
+  cursor: grabbing;
 }
 .destinations div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
   margin-top: 8px;
   padding: 12px;
   border-radius: 14px;
@@ -1161,5 +1235,6 @@ aside button { text-decoration: underline; }
 }
 .destinations .over {
   outline: 2px solid var(--focus);
+  outline-offset: -2px;
   background: var(--panel);
 }

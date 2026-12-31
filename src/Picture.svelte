@@ -3,6 +3,7 @@
   import { pictureWidth, subscribePicture } from "./thumbnails";
   let { item } = $props();
   let pic = $state("");
+  let shown = $state("");
   let width = $state(0);
   let height = $state(0);
   const size = $derived(pictureWidth(width, height, devicePixelRatio.current ?? 1));
@@ -15,27 +16,37 @@
 </script>
 
 <div bind:clientWidth={width} bind:clientHeight={height} class={"picture tone" + (item.id % 4) + (item.kind === "Post" ? " post" : "")}>
-  {#if pic}<img src={pic} alt="" loading="lazy" decoding="async" />
-  {:else}
-    <div class="excerpt">
-      <small>
-        {item.kind === "Post"
-          ? "𝕏  /  " + (item.title || item.domain)
-          : item.domain}
-      </small>
-      <span>
-        {item.description ||
-          item.title ||
-          item.notes ||
-          (item.state === "working" ? "Fetching preview…" : item.url.split("?")[0])}
-      </span>
-    </div>
+  <div class="excerpt" aria-hidden={!!pic && shown === pic}>
+    <small>
+      {item.kind === "Post"
+        ? "𝕏  /  " + (item.title || item.domain)
+        : item.domain}
+    </small>
+    <span>
+      {item.description ||
+        item.title ||
+        item.notes ||
+        (item.state === "working" ? "Fetching preview…" : item.url.split("?")[0])}
+    </span>
+  </div>
+  {#if pic}
+    {#key pic}
+      <img class={{ready: shown === pic}} src={pic} alt="" loading="lazy" decoding="async"
+        onload={() => shown = pic} onerror={() => pic = ""} />
+    {/key}
   {/if}
 </div>
 
 <style>
   .picture {
     container-type: inline-size;
+  }
+  img {
+    opacity: 0;
+    transition: opacity var(--motion-fast) ease-out, transform var(--motion-preview);
+  }
+  img.ready {
+    opacity: 1;
   }
   .post {
     background: linear-gradient(135deg, #252830, #0c0d10);

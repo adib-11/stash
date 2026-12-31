@@ -13,6 +13,8 @@ Run with VoiceOver on macOS, NVDA on Windows and Orca on Linux. Repeat at 200% z
 
 - Use Space on a card to preview, then Escape to close. Copy the link and verify it in a local text editor.
 - Load a second page and scroll into it. Switch to Favorites, then use Alt+Left and Alt+Right or Cmd+[ and Cmd+] to check position and filter history.
+- Open a nested project and activate All collections. The project tree should still be expanded, with focus and scroll returned to that project.
+- Interrupt Show more in a test library. Verify the loaded results remain usable, the retry control keeps focus, and a successful retry focuses the first new card.
 - With a test library, simulate a failed edit. The heart should change immediately, then revert and announce the error.
 
 ## Library views

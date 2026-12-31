@@ -86,13 +86,15 @@ const pictures = Array.from({length:8}, (_,i) => picture(i+1));
 window.fetched = 0;
 const answer = (cmd, p) => {
   if (cmd === 'page') {
-    const {known, cursor} = p.request;
-    const from = cursor ? rows.findIndex(x => x.id === cursor[1]) + 1 : 0;
+    const {known, cursor, kind} = p.request;
+    const matching = kind === 'Video' ? rows.filter(x => x.id % 10 === 0) : rows;
+    const from = cursor ? matching.findIndex(x => x.id === cursor[1]) + 1 : 0;
     const count = cursor ? 48 : Math.max(LOADED, Math.ceil(known.length/48)*48);
-    const hits = rows.slice(from, from+count), seen = new Map(known);
+    const hits = matching.slice(from, from+count), seen = new Map(known);
     return {ids:hits.map(x => x.id), changed:hits.filter(x => seen.get(x.id) !== x.revision), suggest:null,
-      combined:false, selected:null, total:SIZE, size:SIZE, retry:0,
-      groups:Array.from({length:25}, (_,i) => ['Project '+i, SIZE/25]), cursor:['0', hits.at(-1).id]};
+      combined:false, selected:null, total:matching.length, size:SIZE, retry:0,
+      groups:Array.from({length:25}, (_,i) => ['Project '+i, SIZE/25]),
+      cursor:from+hits.length < matching.length ? ['0', hits.at(-1).id] : null};
   }
   if (cmd === 'thumbnails') { fetched += p.keys.length; return p.keys.map(([id], i) => [i, pictures[id%8]]); }
   if (cmd === 'edit') { const x = rows[SIZE-p.id]; Object.assign(x, p.input); x.revision += 2; return null; }
@@ -153,6 +155,33 @@ PREVIEWS = """async () => {
   return {times, fetched: fetched-before};
 }"""
 
+FILTERS = """async size => {
+  const frame = () => new Promise(requestAnimationFrame);
+  const controls = [...document.querySelectorAll('.filters button')];
+  const apply = [], clear = [];
+  const measure = async (name, expected) => {
+    await frame();
+    const start = performance.now();
+    controls.find(button => button.textContent.trim() === name).click();
+    for (let i = 0; i < 120; i++) {
+      await frame();
+      if (document.querySelector('.title small')?.textContent === String(expected) &&
+          (!expected || document.querySelector('.windowed article'))) return performance.now() - start;
+    }
+    throw Error('Filter never settled: ' + name);
+  };
+  scrollTo(0, 0);
+  for (let i = 0; i < 12; i++) {
+    const filtered = await measure('Videos', Math.floor(size / 10));
+    const reset = await measure('All', size);
+    if (i >= 2) {
+      apply.push(filtered);
+      clear.push(reset);
+    }
+  }
+  return {apply, clear};
+}"""
+
 
 def frontend(size):
     from playwright.sync_api import sync_playwright
@@ -181,6 +210,7 @@ def frontend(size):
             previews = page.evaluate(PREVIEWS)
             favorite = page.evaluate(FAVORITE)
             scroll = page.evaluate(SCROLL)
+            filters = page.evaluate(FILTERS, size)
             if errors:
                 raise RuntimeError(errors)
             result[name] = {
@@ -193,6 +223,8 @@ def frontend(size):
                 "favorite_settled_ms": summary(favorite["settled"]),
                 "cached_previews_ms": summary(previews["times"]),
                 "cached_previews_fetched": previews["fetched"],
+                "apply_kind_filter_ms": summary(filters["apply"]),
+                "clear_kind_filter_ms": summary(filters["clear"]),
             }
             page.close()
         browser.close()
