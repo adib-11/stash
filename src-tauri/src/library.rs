@@ -140,7 +140,9 @@ pub(super) fn index_fields(c: &Connection) -> R<()> {
     let projection = |source: &str| {
         fields
             .iter()
-            .map(|key| format!("json_extract({source},'$.{key}')"))
+            .map(|key| if *key=="notes" {
+                format!("coalesce(json_extract({source},'$.notes'),'') || ' ' || coalesce((SELECT group_concat(json_extract(h.value,'$.quote') || ' ' || coalesce(json_extract(h.value,'$.annotation'),''),' ') FROM json_each({source},'$.highlights') h WHERE h.type='object'),'')")
+            }else{format!("json_extract({source},'$.{key}')")})
             .collect::<Vec<_>>()
             .join(",")
     };
@@ -164,7 +166,7 @@ pub(super) fn index_fields(c: &Connection) -> R<()> {
         INSERT OR REPLACE INTO idx(rowid,{columns}) VALUES(new.id,{new});
       END;
       CREATE TRIGGER del AFTER DELETE ON links BEGIN DELETE FROM idx WHERE rowid=old.id; END;
-      PRAGMA user_version=4;"
+      PRAGMA user_version=5;"
     ))
     .map_err(err)
 }
@@ -235,6 +237,10 @@ fn terms(query: &str) -> Terms {
         let condition = match part {
             "is:broken" => Some("links.note IN ('offline','blocked')"),
 
+            "has:highlights" => Some("json_array_length(links.data,'$.highlights')>0"),
+            "is:unread" => Some("coalesce(json_extract(links.data,'$.reading'),'unread')='unread'"),
+            "is:reading" => Some("json_extract(links.data,'$.reading')='reading'"),
+            "is:read" => Some("json_extract(links.data,'$.reading')='read'"),
             "has:notes" => Some("coalesce(json_extract(links.data,'$.notes'),'')<>''"),
             "has:preview" => Some("links.thumb<>''"),
             _ => REVIEW
@@ -1010,7 +1016,7 @@ mod tests {
         )
         .unwrap();
         let c = init(init(c).unwrap()).unwrap();
-        assert_eq!(schema_version(&c).unwrap(), 4);
+        assert_eq!(schema_version(&c).unwrap(), 5);
         assert_eq!(load(&c, &Request::default())["ids"], json!([3, 2, 1]));
     }
 

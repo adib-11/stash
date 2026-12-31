@@ -19,6 +19,7 @@ await menu("url");
 assert.deepEqual(Object.keys(sent[0]),["url"]);
 await menu("selection",{selectionText:"highlight"});
 assert.equal(sent[1].notes,"highlight");
+assert.equal(sent[1].highlight,true);
 assert.equal(scripts+images,0);
 await chrome.action.onClicked.fire(tab);
 assert.equal(sent[2].capture,"jpeg");

@@ -496,6 +496,22 @@ article {
   gap: 7px;
   overflow: hidden;
 }
+dialog blockquote {
+  margin: 12px 0;
+  border-left: 3px solid #ff641c;
+  padding: 8px 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--soft);
+}
+dialog select {
+  font: inherit;
+  padding: 8px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+}
 .source svg {
   width: 16px;
 }

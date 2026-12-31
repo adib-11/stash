@@ -36,7 +36,7 @@ fn db() -> R<Connection> {
 }
 fn init(mut c: Connection) -> R<Connection> {
     c.busy_timeout(Duration::from_secs(5)).map_err(err)?;
-    if schema_version(&c)? == 4
+    if schema_version(&c)? == 5
         && c.table_exists(None, "filing_rules").map_err(err)?
         && library::vectors_current(&c, ai::embedding_model())?
     {
@@ -78,7 +78,7 @@ fn init(mut c: Connection) -> R<Connection> {
     )
     .map_err(err)?;
     library::migrate_vectors(&tx, ai::embedding_model())?;
-    if schema_version(&tx)? < 4 {
+    if schema_version(&tx)? < 5 {
         library::index_fields(&tx)?;
     }
     tx.commit().map_err(err)?;
@@ -89,7 +89,7 @@ fn schema_version(c: &Connection) -> R<i64> {
         .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
         .map_err(err)?
     {
-        version @ 0..=4 => Ok(version),
+        version @ 0..=5 => Ok(version),
         _ => Err("This library requires a newer version of Stash".into()),
     }
 }
@@ -448,6 +448,28 @@ fn edit_record(tx: rusqlite::Transaction<'_>, id: i64, input: V) -> R<()> {
         && (input["category"] != d["category"] || input["confirmTopic"] == true)
     {
         d["manualTopic"] = json!(true);
+    }
+    if let Some(status) = input["reading"]
+        .as_str()
+        .filter(|v| matches!(*v, "unread" | "reading" | "read"))
+    {
+        d["reading"] = json!(status);
+    }
+    // Apply annotation edits by quote identity so a browser capture arriving
+    // while this dialog is open cannot be lost.
+    if let (Some(existing), Some(edits)) = (
+        d["highlights"].as_array_mut(),
+        input["highlights"].as_array(),
+    ) {
+        let by_quote: std::collections::HashMap<_, _> = edits
+            .iter()
+            .map(|h| (s(h, "quote"), s(h, "annotation")))
+            .collect();
+        for h in existing {
+            if let Some(note) = by_quote.get(s(h, "quote")) {
+                h["annotation"] = json!(note);
+            }
+        }
     }
     let before = short(&body(&d), 380);
     for k in [
@@ -1451,8 +1473,40 @@ fn native() -> R<()> {
     browser_save(&mut db()?, serde_json::from_slice(&bytes).map_err(err)?)
 }
 
+fn capture_quote(c: &mut Connection, mut item: V, quote: String) -> R<()> {
+    let url = clean(s(&item, "url"))?;
+    if quote.chars().count() > 12000 {
+        return Err("Select up to 12,000 characters.".into());
+    }
+    let tx = c
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(err)?;
+    item["notes"] = json!("");
+    save(&tx, item)?;
+    let id = tx
+        .query_row("SELECT id FROM links WHERE url=?", [url.as_str()], |r| {
+            r.get(0)
+        })
+        .map_err(err)?;
+    let mut data = read(&tx, id)?;
+    let mut highlights = data["highlights"].as_array().cloned().unwrap_or_default();
+    if !highlights.iter().any(|h| s(h, "quote") == quote) {
+        highlights.push(json!({"quote":quote,"captured":now(),"annotation":""}));
+        data["highlights"] = json!(highlights);
+        tx.execute(
+            "UPDATE links SET data=? WHERE id=?",
+            params![data.to_string(), id],
+        )
+        .map_err(err)?;
+    }
+    tx.commit().map_err(err)
+}
+
 fn browser_save(c: &mut Connection, item: V) -> R<()> {
     let note = s(&item, "notes").trim().to_owned();
+    if item["highlight"] == true && !note.is_empty() {
+        return capture_quote(c, item, note);
+    }
     if note.is_empty() {
         return save(c, item).map(|_| ());
     }
@@ -1553,6 +1607,32 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn annotated_selections_are_searchable_and_survive_concurrent_capture() {
+        let mut c = library(&[json!({"url":"example.org","notes":"Original"})]);
+        let capture = |c: &mut Connection, text: &str| {
+            browser_save(
+                c,
+                json!({"url":"example.org","notes":text,"highlight":true}),
+            )
+            .unwrap()
+        };
+        capture(&mut c, "Résumé বাংলা");
+        capture(&mut c, "Résumé বাংলা");
+        let mut edit = read(&c, 1).unwrap();
+        edit["reading"] = json!("read");
+        edit["highlights"][0]["annotation"] = json!("argument");
+        capture(&mut c, "Second");
+        edit_record(c.transaction().unwrap(), 1, edit).unwrap();
+        let d = read(&c, 1).unwrap();
+        assert_eq!(d["notes"], "Original");
+        assert_eq!(d["highlights"].as_array().unwrap().len(), 2);
+        assert_eq!(d["reading"], "read");
+        for term in ["resume", "argument", "Second"] {
+            assert_eq!(list(&c, term).unwrap().len(), 1);
+        }
+        assert!(list(&c, "annotation").unwrap().is_empty());
+    }
     #[test]
     fn selections_keep_existing_notes() {
         let mut c = library(&[json!({"url":"example.org","notes":"mine"})]);
