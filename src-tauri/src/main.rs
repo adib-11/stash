@@ -523,6 +523,9 @@ fn visit(url: String) -> R<()> {
     platform::visit(&clean(&url)?)
 }
 fn model(name: &str, prompt: &str) -> String {
+    run_model(name, prompt, None)
+}
+fn run_model(name: &str, prompt: &str, schema: Option<&str>) -> String {
     let file = root().join(format!("{name}.gguf"));
     if !file.exists() {
         return String::new();
@@ -548,6 +551,9 @@ fn model(name: &str, prompt: &str) -> String {
         ]);
     } else {
         cmd.args(["--no-display-prompt", "--temp", "0", "-n", "110", "-no-cnv"]);
+    }
+    if let Some(json) = schema {
+        cmd.args(["--json-schema", json]);
     }
     cmd.args(["-p", prompt])
         .output()
@@ -1581,6 +1587,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             launcher::launcher_key,
+            library::research,
             library::quick_search,
             library::suggestions,
             library::filing_rule,
