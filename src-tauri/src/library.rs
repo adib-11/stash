@@ -175,6 +175,7 @@ pub(super) fn index_fields(c: &Connection) -> R<()> {
 // lexical and vector candidates, including when the model is unavailable.
 #[derive(Default)]
 struct Terms {
+    ocr: Vec<String>,
     text: String,
     fields: String,
     conditions: Vec<&'static str>,
@@ -451,6 +452,10 @@ fn terms(query: &str) -> Terms {
                 out.params.push(Value::Text(value.into()));
                 continue;
             }
+            if name == "ocr" && !keyword(value).is_empty() {
+                out.ocr.push(keyword(value));
+                continue;
+            }
             if name == "reader" && !keyword(value).is_empty() {
                 out.conditions.push("json_extract(links.data,'$.readerKey') IN (SELECT owner FROM reader_versions JOIN reader_fts ON reader_fts.rowid=reader_versions.id WHERE reader_fts MATCH ?)");
                 out.params.push(Value::Text(keyword(value)));
@@ -712,20 +717,30 @@ struct Matches {
     order: String,
 }
 impl Matches {
-    fn new(req: &Request) -> Self {
-        Self::from_cards(req, "FROM cards")
+    fn new(c: &Connection, req: &Request) -> Self {
+        Self::from_cards(req, "FROM cards", Some(c))
     }
 
-    fn from_cards(req: &Request, source: &str) -> Self {
+    fn from_cards(req: &Request, source: &str, db: Option<&Connection>) -> Self {
         let mut args = Vec::new();
         let mut from = String::from(source);
         let mut filters = vec!["1"];
         let Terms {
             text,
             fields: constraints,
-            conditions,
-            params,
+            mut conditions,
+            mut params,
+            ocr,
         } = terms(&req.query);
+        if !ocr.is_empty() {
+            // Older libraries have no OCR table until a user opens visual search.
+            if db.is_some_and(|c| !c.table_exists(None, "visual_text").unwrap_or(false)) {
+                conditions.push("0");
+            } else {
+                conditions.push("links.note<>'private' AND links.id IN (SELECT rowid FROM visual_text WHERE visual_text MATCH ?)");
+                params.push(Value::Text(ocr.join(" AND ")));
+            }
+        }
         let term = [
             constraints,
             if req.semantic {
@@ -878,6 +893,7 @@ pub(super) fn visual_filter(query: &str) -> (String, Vec<Value>) {
             ..Default::default()
         },
         "FROM cards JOIN visual v ON v.id=cards.id",
+        None,
     );
     (matches.from, matches.args)
 }
@@ -1068,7 +1084,7 @@ pub(super) fn cli_search(c: &Connection, query: &str, limit: usize) -> R<V> {
         query: query.into(),
         ..Default::default()
     };
-    let (total, hits) = Matches::new(&req).window(&tx, &req, limit)?;
+    let (total, hits) = Matches::new(&tx, &req).window(&tx, &req, limit)?;
     let mut items = Vec::with_capacity(hits.len());
     for hit in hits {
         let item = super::read(&tx, hit.id)?;
@@ -1082,10 +1098,13 @@ pub(super) fn reader_hits(c: &Connection, query: &str) -> usize {
     quick_hits(c, query).unwrap().len()
 }
 fn quick_hits(c: &Connection, query: &str) -> R<Vec<V>> {
-    let parts = Matches::new(&Request {
-        query: query.into(),
-        ..Default::default()
-    });
+    let parts = Matches::new(
+        c,
+        &Request {
+            query: query.into(),
+            ..Default::default()
+        },
+    );
     let order = if parts.order == "0.0" {
         "cards.id DESC"
     } else {
@@ -1311,7 +1330,7 @@ fn evidence(c: &Connection, id: i64, term: &str) -> R<Option<String>> {
 
 fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
     let tx = c.unchecked_transaction().map_err(err)?;
-    let matches = Matches::new(req);
+    let matches = Matches::new(&tx, req);
     let limit = if req.cursor.is_some() {
         PAGE
     } else {
@@ -1332,7 +1351,7 @@ fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
                 preferred: req.preferred.clone(),
                 ..Default::default()
             };
-            let (_, lexical) = Matches::new(&exact).window(&tx, &exact, 30)?;
+            let (_, lexical) = Matches::new(&tx, &exact).window(&tx, &exact, 30)?;
             let hits = fuse(semantic, lexical);
             (hits.len(), hits)
         } else {
@@ -1341,13 +1360,20 @@ fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
     };
     let known: HashMap<_, _> = req.known.iter().copied().collect();
     let term = evidence_term(&req.query);
+    let ocr = terms(&req.query).ocr.join(" AND ");
     let mut changed = vec![];
     let mut ids = vec![];
     for hit in &hits {
         ids.push(hit.id);
         if known.get(&hit.id) != Some(&(hit.revision * 2 + i64::from(ai))) {
             let mut row = card(&tx, hit.id, ai)?.ok_or("Missing card")?;
-            if !term.is_empty() {
+            if !ocr.is_empty() {
+                let snippet:String=tx.query_row("SELECT snippet(visual_text,0,char(2),char(3),'…',16) FROM visual_text WHERE rowid=? AND visual_text MATCH ?",rusqlite::params![hit.id,ocr],|r|r.get(0)).map_err(err)?;
+                row["evidence"] = json!(format!(
+                    "Screenshot · {}",
+                    snippet.chars().take(480).collect::<String>()
+                ));
+            } else if !term.is_empty() {
                 row["evidence"] = json!(evidence(&tx, hit.id, &term)?);
             }
             changed.push(row);
@@ -1466,6 +1492,29 @@ mod tests {
         read_page(c, req, &[], false).unwrap()
     }
 
+    #[test]
+    fn screenshot_filter_never_initiates_ocr_and_respects_private_links() {
+        let c = fixture(4);
+        let req = Request {
+            query: "ocr:résumé ocr:launch collection:Shared".into(),
+            ..Default::default()
+        };
+        assert_eq!(load(&c, &req)["total"], 0);
+        assert!(!c.table_exists(None, "visual_text").unwrap());
+        c.execute_batch("CREATE VIRTUAL TABLE visual_text USING fts5(body);
+        INSERT INTO visual_text(rowid,body) VALUES(1,'Launch résumé'),(2,'launch'),(3,'launch resume'),(4,'launch resume');
+        UPDATE links SET note='private' WHERE id=3;
+        UPDATE links SET data=json_set(data,'$.collection','Elsewhere') WHERE id=4;").unwrap();
+        let page = load(&c, &req);
+        assert_eq!(page["total"], 1);
+        assert!(page["changed"][0]["evidence"]
+            .as_str()
+            .unwrap()
+            .contains("Screenshot · "));
+        assert_eq!(super::quick_hits(&c, &req.query).unwrap().len(), 1);
+        c.execute_batch("DELETE FROM visual_text").unwrap();
+        assert_eq!(load(&c, &req)["total"], 0);
+    }
     #[test]
     fn upgrade_existing_cards_once() {
         let c = fixture(3);
