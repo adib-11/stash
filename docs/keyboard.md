@@ -21,3 +21,10 @@ Run with VoiceOver on macOS, NVDA on Windows and Orca on Linux. Repeat at 200% z
 2. Choose Organize to set favorites, move to a collection, add comma-separated tags or move the selection to Trash. Check the count before confirming.
 3. Undo the latest batch using the notification or Settings during the session. An intervening edit to the same field blocks undo. The next batch or a restore replaces the undo history.
 4. Open Settings → Trash to restore individual resources after a restart. Trash retains previews locally indefinitely. It is excluded from library exports. Restores never replace an existing URL.
+
+## Quick search
+
+- Press Cmd/Ctrl+Shift+P to search up to eight local results. Arrow keys change the selection. Enter inspects a resource, Cmd/Ctrl+Enter opens its URL. Press Tab to reach Save links, Paste links and Undo when available. Review pasted links before saving.
+- In Settings → Shortcuts and saved searches, choose Cmd/Ctrl+Shift+J, U or L to summon Stash from another app while Stash is running. Off is the default. Some desktop environments reserve shortcuts or restrict global hotkeys.
+- Verify a shortcut conflict keeps the previous binding. Select Off, restart and check the shortcut is released. Trigger the shortcut during an edit and verify the draft remains intact.
+- Check copying Markdown, editing tags, changing favorites, moving to Trash and undo. Use the browser extension shortcut to save an active browser tab.

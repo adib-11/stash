@@ -245,12 +245,15 @@
     networkMode();
     checkAI();
     const stop = listen("changed", scheduleRefresh);
+    const stopQuick = listen("quick-search", () => { if (!dialog.open) launch(); });
+    if (localStorage.launchKey) configure(localStorage.launchKey);
     const stopProgress = listen<[number, number]>("transfer-progress", ({ payload }) => {
       if (transferProgress) transferProgress = payload;
     });
     return () => {
       ++serial;
       stop.then((fn) => fn());
+      stopQuick.then((fn) => fn());
       stopProgress.then((fn) => fn());
       clearTimeout(refreshTimer);
       clearTimeout(aiTimer);
@@ -424,11 +427,12 @@
     }
   }
   let copied = $state(false);
-  async function copyLink() {
+  async function copyLink(markdown = false) {
     const url = current.url;
     if (!url) return;
     try {
-      await navigator.clipboard.writeText(url);
+      const title = (current.title || url).replace(/[\\[\]]/g, "\\$&").replace(/[\r\n]+/g," ");
+      await navigator.clipboard.writeText(markdown ? `[${title}](<${url}>)` : url);
       if (current.url === url) copied = true;
     } catch {
       if (current.url === url) error = "Copy failed. Select the URL above and copy it manually.";
@@ -483,6 +487,68 @@
       else say(String(e));
     } finally { working = false; }
   }
+  let launchKey = $state(""), registering = $state(false);
+  let phrase = $state(""), hits = $state.raw<Item[]>([]), activeHit = $state(0);
+  let searching = $state(false);
+  async function configure(key: string) {
+    if (registering) return;
+    registering = true;
+    try {
+      await invoke("launcher_key", { key });
+      launchKey = key;
+      localStorage.launchKey = key;
+      error = "";
+    } catch (e) {
+      if (dialog.open) error = String(e);
+      else say(String(e));
+    } finally { registering = false; }
+  }
+  function launch() {
+    phrase = "";
+    hits = [];
+    show("Quick search");
+  }
+  $effect(() => {
+    if (mode !== "Quick search") return;
+    const q = phrase.trim();
+    let live = true;
+    searching = true;
+    hits = [];
+    activeHit = 0;
+    const wait = setTimeout(async () => {
+      try {
+        const rows = await invoke<Item[]>("quick_search", {query:q});
+        if (live) hits = rows;
+      } catch (e) {
+        if (live) error = String(e);
+      } finally { if (live) searching = false; }
+    }, 70);
+    return () => { live = false; clearTimeout(wait); };
+  });
+  function quickKeys(e: KeyboardEvent) {
+    if (e.isComposing || !hits.length) return;
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      activeHit = (activeHit + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length;
+      document.getElementById("quick-" + activeHit)?.scrollIntoView({block:"nearest"});
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const item = hits[activeHit];
+      if (e.metaKey || e.ctrlKey) act("visit", {url:item.url});
+      else show("Resource", item);
+    }
+  }
+  async function pasteLinks() {
+    try {
+      const url = await navigator.clipboard.readText();
+      if (mode === "Quick search") show("Save links", {url});
+    } catch {
+      if (mode === "Quick search") {
+        await show("Save links");
+        error = "Clipboard unavailable. Paste your links into the box.";
+      }
+    }
+  }
   function keys(e: KeyboardEvent) {
     if (e.key === "Escape" && selecting && !dialog.open) clearSelection();
     if (e.isComposing || e.defaultPrevented) return;
@@ -506,6 +572,10 @@
       return;
     }
     if ((e.metaKey || e.ctrlKey) && !dialog.open) {
+      if (e.key.toLowerCase() === "p" && e.shiftKey) {
+        e.preventDefault();
+        launch();
+      }
       if (e.key === "k") {
         e.preventDefault();
         searchBox.focus();
@@ -836,6 +906,24 @@
       {transferProgress[1] ? `${transferProgress[0]} of ${transferProgress[1]} links` : "Preparing transfer…"}
     </p>
     <button class="ghost" onclick={() => invoke("cancel_transfer")}>Cancel transfer</button>
+  {:else if mode === "Quick search"}
+    <label>Find a resource
+      <input bind:value={phrase} onkeydown={quickKeys} placeholder="Title, tag, URL or notes"
+        role="combobox" aria-expanded="true" aria-controls="quick-results"
+        aria-activedescendant={hits.length ? "quick-" + activeHit : undefined} />
+    </label>
+    <div id="quick-results" role="listbox" aria-label="Local results">
+      {#each hits as item,i (item.id)}
+        <button role="option" id={"quick-" + i} class="option quick-result" aria-selected={i === activeHit}
+          onclick={() => show("Resource",item)}>{item.title || item.url}<small>{item.domain}</small></button>
+      {:else}<p role="status">{searching ? "Searching…" : "No matches"}</p>{/each}
+    </div>
+    <small>↑ ↓ to choose · Enter to inspect · {modKey}Enter to open</small>
+    <div class="actions">
+      <button class="ghost" onclick={() => show("Save links")}><Plus />Save links</button>
+      <button class="ghost" onclick={pasteLinks}>Paste links</button>
+      {#if canUndo}<button class="ghost" onclick={() => organize("undo")}>Undo</button>{/if}
+    </div>
   {:else if mode === "Save links" || mode === "Edit resource"}
     <form
       onsubmit={(e) => {
@@ -942,7 +1030,7 @@
       </button><button
         class="round"
         title={copied ? "Copied" : "Copy link"}
-        onclick={copyLink}
+        onclick={() => copyLink()}
       >
         {#if copied}<Check />{:else}<Copy />{/if}
       </button><span class="sr-only" role="status">{copied ? "Link copied" : ""}</span><button
@@ -957,6 +1045,12 @@
         onclick={() => show("Move to Trash?", current)}
       >
         <Trash2 />
+      </button>
+    </div>
+    <div class="actions">
+      <button class="ghost" onclick={() => copyLink(true)}>Copy Markdown</button>
+      <button class="ghost" onclick={() => organize("favorite", String(!current.favorite), [current.id!])}>
+        <Heart />{current.favorite ? "Unfavorite" : "Favorite"}
       </button>
     </div>
   {:else if mode === "Organize"}
@@ -1006,6 +1100,7 @@
     <button class="option" onclick={() => show("Browser extension")}>
       <Puzzle />Browser extension
     </button>
+    <button class="option" onclick={launch}><Search />Quick search · {modKey}Shift+P</button>
     <button class="option" onclick={() => show("Search tips")}>
       <Command />Shortcuts and saved searches
     </button>
@@ -1068,6 +1163,16 @@
       <p role="status">Checking local records…</p>
     {/if}
   {:else if mode === "Search tips"}
+    <h3>Global quick search</h3>
+    <p>Bring Stash forward from another app while it is running. Choose Off to release the shortcut.</p>
+    <div class="actions">
+      {#each ["","J","U","L"] as key}
+        <button disabled={registering} class={launchKey === key ? "primary" : "ghost"}
+          aria-pressed={launchKey === key} onclick={() => configure(key)}>
+          {key ? modKey + "Shift+" + key : "Off"}
+        </button>
+      {/each}
+    </div>
     {#if searches.length}
       <h3>Saved searches</h3>
       {#each searches as saved}
