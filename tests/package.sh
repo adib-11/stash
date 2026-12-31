@@ -23,7 +23,7 @@ set -eu
 [[ "$*" == 'run tauri -- build --bundles dmg' ]]
 echo attempt >> "$RUNNER_TEMP/attempts"
 if [[ -n "${BUSY:-}" ]]; then
-  echo 'hdiutil: create failed - Resource busy' >&2
+  echo "hdiutil: ${BUSY_ERROR:-create failed} - Resource busy" >&2
   if [[ $BUSY == always || ! -f "$RUNNER_TEMP/packaging" ]]; then
     touch "$RUNNER_TEMP/packaging"
     exit 8
@@ -52,7 +52,14 @@ cat > "$RUNNER_TEMP/sleep" <<'SLEEP'
 #!/usr/bin/env bash
 if [[ $1 != 5 ]]; then exec /bin/sleep "$@"; fi
 SLEEP
-chmod +x "$RUNNER_TEMP/sleep"
+cat > "$RUNNER_TEMP/hdiutil" <<'HDIUTIL'
+#!/usr/bin/env bash
+echo "$*" >> "$RUNNER_TEMP/detached"
+HDIUTIL
+chmod +x "$RUNNER_TEMP/sleep" "$RUNNER_TEMP/hdiutil"
 BUSY=once check_build 0 0 0
 BUSY=always check_build 0 0 8
 [[ $(wc -l < "$RUNNER_TEMP/attempts") -eq 7 ]]
+[[ ! -e "$RUNNER_TEMP/detached" ]]
+BUSY=once BUSY_ERROR="couldn't eject \"disk2\"" check_build 0 0 0
+[[ $(cat "$RUNNER_TEMP/detached") == 'detach -force /dev/disk2' ]]
