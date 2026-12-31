@@ -43,6 +43,7 @@
   import type { Highlight } from "./highlights";
   import Reader from "./Reader.svelte";
   import PreviewQueue from "./PreviewQueue.svelte";
+  import SiteRules from "./SiteRules.svelte";
   import Picture from "./Picture.svelte";
   import Developer from "./Developer.svelte";
   import Visual from "./Visual.svelte";
@@ -1498,6 +1499,7 @@
       {switching ? (offline ? "Resuming…" : "Pausing…") : offline ? "Resume network access" : "Work offline"}
     </button>
     <PreviewQueue />
+    <SiteRules />
   {:else if mode === "On-device AI"}
     <p>
       Writes short summaries, picks topics and finds links by meaning. It is

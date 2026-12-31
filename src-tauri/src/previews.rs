@@ -215,7 +215,7 @@ fn capture(u: &Url) -> Result<Shot, Fail> {
 }
 
 fn next(c: &Connection, now: i64) -> Option<(i64, String)> {
-    let sql = format!("SELECT id,url FROM links INDEXED BY pending_render WHERE stage>0 AND due<=? AND ((thumb='' AND json_extract(data,'$.previewAttempt') IS NULL) OR {NEEDS_TEXT}) ORDER BY id DESC LIMIT 1");
+    let sql = format!("SELECT id,url FROM links INDEXED BY pending_render WHERE stage>0 AND due<=? AND ((thumb='' AND json_extract(data,'$.previewAttempt') IS NULL) OR {NEEDS_TEXT}) AND {} ORDER BY id DESC LIMIT 1", enrichment::eligible(true));
     [NOW, now].into_iter().find_map(|due| {
         c.query_row(&sql, [due], |r| Ok((r.get(0)?, r.get(1)?)))
             .ok()
@@ -261,6 +261,9 @@ pub fn worker() -> R<()> {
                 };
                 clean(&raw)
                     .and_then(|u| {
+                        if !enrichment::allowed(&c, &u, true)? {
+                            return Err("Site rendering paused".into());
+                        }
                         let shot = capture(&u);
                         store(&mut c, id, &u, shot, now())
                     })
@@ -280,6 +283,18 @@ mod tests {
         save(&c, json!({"url":"a.com","title":title})).unwrap();
         c.execute("UPDATE links SET stage=2,vec='[1]'", []).unwrap();
         (c, clean("a.com").unwrap())
+    }
+    #[test]
+    fn render_queue_skips_restricted_sites() {
+        let (c, _) = link("example");
+        c.execute("INSERT INTO enrichment_rules VALUES('a.com',1)", [])
+            .unwrap();
+        assert!(next(&c, 0).is_none());
+        c.execute("UPDATE enrichment_rules SET level=2", [])
+            .unwrap();
+        assert!(next(&c, 0).is_none());
+        c.execute("DELETE FROM enrichment_rules", []).unwrap();
+        assert_eq!(next(&c, 0).unwrap().0, 1);
     }
     #[test]
     fn render_supplies_missing_text() {

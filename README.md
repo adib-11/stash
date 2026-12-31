@@ -99,6 +99,8 @@ Stash keeps the SQLite database, cached previews and optional models on your mac
 
 Saving or importing links contacts their source sites and image hosts. X and YouTube links may use their public embed services. YouTube video pages are also read for the duration and date. Screenshot fallbacks can run web scripts and load third-party resources in a temporary browsing session. They do not reuse your browser login. Some pages block previews or require sign-in. Use the extension for those. Stash stores a thumbnail and metadata, not an archive of the page or video.
 
+To limit one website, open **Settings → Network access → Website rules**. **No browser previews** stops Stash from opening its pages to take a screenshot. **No automatic requests** also stops page details, preview images and release checks. Rules match the saved address, ignoring `www.`. Subdomains need their own rule, and a link saved from another site can still redirect to or load content from a limited one. Rules stay on this device and are not part of backups.
+
 ## Inside Stash
 
 The Svelte interface calls a Rust core through Tauri. SQLite FTS5 indexes saved metadata. Background workers enrich links and cache thumbnails without blocking the save dialog. Installers include [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). AI setup downloads [BGE small English](https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf) and [Qwen3 1.7B](https://huggingface.co/unsloth/Qwen3-1.7B-GGUF) from Hugging Face and checks their SHA-256 before use. Their respective licenses apply.

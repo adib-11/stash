@@ -1,7 +1,8 @@
 //! Developer notes travel with the bookmark. Checking public release feeds
 //! requires a fresh opt-in on this device, including after a backup restore.
 use super::{
-    clean, db, err, fetch, json, network, now, params, read, s, Connection, Fail, Url, R, V,
+    clean, db, enrichment, err, fetch, json, network, now, params, read, s, Connection, Fail, Url,
+    R, V,
 };
 use serde::{Deserialize, Serialize};
 
@@ -109,6 +110,9 @@ fn check(
     load: impl FnOnce(Url) -> Result<Vec<u8>, Fail>,
 ) -> R<()> {
     let d = read(c, id)?;
+    if !enrichment::allowed(c, &clean(s(&d, "url"))?, false)? {
+        return Ok(());
+    }
     let days = d["developer"]["days"].as_i64().unwrap_or(0);
     if !matches!(days, 1 | 7)
         || d["release"]["retry"].as_i64().unwrap_or(0) > time
@@ -233,6 +237,10 @@ mod tests {
             ..Default::default()
         };
         change(&mut c, 1, Some(notes.clone()), None).unwrap();
+        c.execute("INSERT INTO enrichment_rules VALUES('npmjs.com',2)", [])
+            .unwrap();
+        check(&mut c, 1, DAY, |_| panic!("site paused")).unwrap();
+        c.execute("DELETE FROM enrichment_rules", []).unwrap();
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("offline"), b"paused").unwrap();
         check_online(&mut c, 1, dir.path(), |_| panic!("offline")).unwrap();

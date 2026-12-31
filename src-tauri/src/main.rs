@@ -15,6 +15,7 @@ mod platform;
 mod reader;
 use platform::{origins, root};
 mod developer;
+mod enrichment;
 mod network;
 mod previews;
 mod snapshots;
@@ -43,6 +44,7 @@ fn db() -> R<Connection> {
 }
 fn init(mut c: Connection) -> R<Connection> {
     library::register_search(&c)?;
+    enrichment::register(&c)?;
     // Another worker may be upgrading a large library.
     c.busy_timeout(Duration::from_secs(120)).map_err(err)?;
     migrate(&mut c)?;
@@ -51,6 +53,7 @@ fn init(mut c: Connection) -> R<Connection> {
 }
 fn migrate(c: &mut Connection) -> R<()> {
     if schema_version(c)? == 5
+        && c.table_exists(None, "enrichment_rules").map_err(err)?
         && c.table_exists(None, "reader_versions").map_err(err)?
         && c.table_exists(None, "filing_rules").map_err(err)?
         && library::vectors_current(c, ai::embedding_model())?
@@ -93,6 +96,7 @@ fn migrate(c: &mut Connection) -> R<()> {
         "CREATE TABLE IF NOT EXISTS filing_rules(domain TEXT PRIMARY KEY,folder TEXT NOT NULL)",
     )
     .map_err(err)?;
+    tx.execute_batch(enrichment::SETUP).map_err(err)?;
     tx.execute_batch(reader::SETUP).map_err(err)?;
     library::migrate_vectors(&tx, ai::embedding_model())?;
     if !tx.table_exists(None, "vectors").map_err(err)? {
@@ -1206,12 +1210,15 @@ fn fetch_candidate(
     if active.len() >= MAX_FETCHES {
         return Ok(None);
     }
-    let sql = "SELECT links.id,revision,url,coalesce(json_extract(data,'$.domain'),''),kind
+    let sql = format!(
+        "SELECT links.id,revision,url,coalesce(json_extract(data,'$.domain'),''),kind
         FROM links INDEXED BY pending_fetch JOIN cards USING(id)
         WHERE stage=0 AND due<=?1 AND coalesce(json_extract(data,'$.domain'),'')
           NOT IN (SELECT value FROM json_each(?2))
-        ORDER BY links.id DESC";
-    let mut stmt = c.prepare_cached(sql).map_err(err)?;
+        AND {} ORDER BY links.id DESC",
+        enrichment::eligible(false)
+    );
+    let mut stmt = c.prepare_cached(&sql).map_err(err)?;
     // Skip links whose site is already serving another link's redirect or picture.
     let hosts = json!([active, &previews::busy()].concat()).to_string();
     let mut rows = stmt
@@ -1268,6 +1275,9 @@ fn dispatch_fetches(
         let Some(permit) = network::permit_at(dir) else {
             break;
         };
+        if !enrichment::allowed(c, &job.url, false)? {
+            continue;
+        }
         let reply = send.clone();
         let host = job.host.clone();
         thread::Builder::new()
@@ -1324,6 +1334,9 @@ fn process(c: &mut Connection, id: i64, stage: i32) -> R<()> {
     if stage == 0 {
         let _permit = network::permit().ok_or("Offline")?;
         let u = clean(s(&d, "url"))?;
+        if !enrichment::allowed(c, &u, false)? {
+            return Err("Site enrichment paused".into());
+        }
         let (page, pic) = load_page(&u, s(&d, "kind") == "Video");
         return loaded(c, id, &u, page, &pic, now(), None);
     } else if stage == 1 {
@@ -1939,6 +1952,7 @@ fn main() {
             retry,
             ai::ai_status,
             network::network_mode,
+            enrichment::enrichment_rules,
             previews::preview_queue,
             ai::ai_setup
         ])
