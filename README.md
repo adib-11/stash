@@ -45,7 +45,10 @@ AI needs a processor with AVX2 on Windows, Linux and Intel Macs (most computers 
 - **Settings → Network access** shows preview progress. Pause or resume previews, choose how many pages load at once, or pause them on battery. On battery, Stash otherwise loads one page at a time. Links you retry from a card or selection go first.
 - **Collections → Smart collections** saves groups of filters joined by AND or OR. Filter by site, type, tag, topic, status, date, source details and more. Links join and leave as they change, with live counts.
 - **Collections → Projects** shows nested collections as a tree. Open a project to include its subprojects, change its order, or rename and move it with everything inside. Backups include projects, their order and smart collections.
-- **Import bookmarks** shows new links, duplicates and folders before it saves anything. It accepts browser HTML, .stash backups and older Stash JSON exports. For .stash.age files, choose **Restore encrypted backup** inside Import bookmarks. Restore skips duplicate URLs and keeps existing previews.
+- **Import bookmarks** shows new links, duplicates, invalid addresses and conflicts before it saves anything. It accepts browser HTML, .stash backups and older Stash JSON exports. For .stash.age files, choose **Restore encrypted backup** inside Import bookmarks. Keep existing records or fill missing fields on duplicates. Existing values, collections and previews are preserved.
+- **Scheduled backups** in Settings can keep 2 to 30 daily or weekly restore points. Incremental backups store changed records and reuse unchanged records from a full copy. Restore through the same Settings view. To move scheduled backups, keep the library directory together. Use a manual export for a standalone backup.
+
+On Linux, the native import and restore review dialogs require Zenity.
 
 Use the [command line and read-only integrations](docs/cli.md) to search from a launcher, export Markdown or CSV, or connect a single collection to an MCP host.
 

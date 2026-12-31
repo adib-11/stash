@@ -1,4 +1,4 @@
-//! Local, self-contained archives. The manifest is the sole list of managed
+//! Local full and incremental archives. The manifest is the sole list of managed
 //! files. We never discover deletion candidates by scanning a directory.
 use super::{backup, clean, db, err, fs, json, now, root, s, short, Connection, R, V};
 use rusqlite::OptionalExtension;
@@ -22,13 +22,33 @@ struct Entry {
     at: i64,
     count: usize,
     digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<Box<Entry>>,
 }
 impl Entry {
     fn name(&self) -> R<String> {
         if self.digest.len() != 64 || !self.digest.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Invalid snapshot checksum".into());
         }
-        Ok(format!("auto-{}-{}.stash", self.at, &self.digest[..16]))
+        let extension = if self.base.is_some() {
+            "increment"
+        } else {
+            "stash"
+        };
+        Ok(format!(
+            "auto-{}-{}.{extension}",
+            self.at,
+            &self.digest[..16]
+        ))
+    }
+    fn parts(&self) -> impl Iterator<Item = &Entry> {
+        std::iter::once(self).chain(self.base.as_deref())
+    }
+    fn present(&self, dir: &Path) -> bool {
+        self.parts().all(|part| {
+            part.name()
+                .is_ok_and(|name| dir.join("snapshots").join(name).is_file())
+        })
     }
 }
 
@@ -36,6 +56,8 @@ impl Entry {
 struct Plan {
     days: i64,
     keep: usize,
+    #[serde(default)]
+    incremental: bool,
     entries: Vec<Entry>,
     error: String,
 }
@@ -45,6 +67,7 @@ impl Default for Plan {
         Self {
             days: 0,
             keep: 7,
+            incremental: false,
             entries: vec![],
             error: String::new(),
         }
@@ -93,6 +116,12 @@ fn load(dir: &Path) -> R<Plan> {
     validate(plan.days, plan.keep)?;
     for entry in &plan.entries {
         entry.name()?;
+        if let Some(base) = &entry.base {
+            base.name()?;
+            if base.base.is_some() {
+                return Err("Expected a full base snapshot".into());
+            }
+        }
     }
     Ok(plan)
 }
@@ -102,6 +131,15 @@ fn persist(dir: &Path, plan: &Plan) -> R<()> {
     serde_json::to_writer(&mut tmp, plan).map_err(err)?;
     tmp.as_file().sync_all().map_err(err)?;
     tmp.persist(dir.join(INDEX)).map_err(err)?;
+    Ok(())
+}
+
+fn sync_directory(path: &Path) -> R<()> {
+    if cfg!(unix) {
+        File::open(path)
+            .and_then(|dir| dir.sync_all())
+            .map_err(err)?;
+    }
     Ok(())
 }
 
@@ -144,7 +182,28 @@ fn verified(path: &Path, entry: &Entry) -> R<File> {
     Ok(file)
 }
 
-pub fn managed(dir: &Path, name: &str) -> R<File> {
+pub struct Files {
+    file: File,
+    base: Option<File>,
+}
+
+impl From<File> for Files {
+    fn from(file: File) -> Self {
+        Self { file, base: None }
+    }
+}
+
+fn open_entry(dest: &Path, entry: &Entry) -> R<Files> {
+    let base = entry
+        .base
+        .as_deref()
+        .map(|base| verified(&dest.join(base.name()?), base))
+        .transpose()?;
+    let file = verified(&dest.join(entry.name()?), entry)?;
+    Ok(Files { file, base })
+}
+
+pub fn managed(dir: &Path, name: &str) -> R<Files> {
     let _guard = lock(dir)?;
     let plan = load(dir)?;
     let entry = plan
@@ -152,16 +211,13 @@ pub fn managed(dir: &Path, name: &str) -> R<File> {
         .iter()
         .find(|e| e.name().as_deref() == Ok(name))
         .ok_or("Unknown snapshot")?;
-    verified(&folder(dir)?.join(entry.name()?), entry)
+    open_entry(&folder(dir)?, entry)
 }
 
 fn due(dir: &Path, plan: &Plan, at: i64) -> bool {
     plan.days > 0
         && plan.entries.first().is_none_or(|latest| {
-            at.saturating_sub(latest.at) >= plan.days * DAY
-                || latest
-                    .name()
-                    .is_ok_and(|name| !dir.join("snapshots").join(name).is_file())
+            at.saturating_sub(latest.at) >= plan.days * DAY || !latest.present(dir)
         })
 }
 
@@ -175,50 +231,106 @@ fn rotate(
     progress: &impl Fn(usize, usize) -> R<()>,
 ) -> R<()> {
     let dest = folder(dir)?;
+    // Bound the dependency to one full copy and refresh it at least every
+    // seven runs. A missing or replaced base always forces a new full copy.
+    let anchor = plan
+        .entries
+        .iter()
+        .take(plan.keep.min(7) - 1)
+        .find(|e| e.base.is_none())
+        .filter(|_| plan.incremental);
+    let mut base = match anchor {
+        Some(entry) => verified(&dest.join(entry.name()?), entry)
+            .ok()
+            .map(|f| (entry, f)),
+        None => None,
+    };
     let mut tmp = NamedTempFile::new_in(&dest).map_err(err)?;
-    let count = backup::encode(c, BufWriter::new(tmp.as_file_mut()), progress)?;
+    let count = backup::encode_from(
+        c,
+        BufWriter::new(tmp.as_file_mut()),
+        progress,
+        base.as_mut().map(|(_, f)| f),
+    )?;
     tmp.as_file().sync_all().map_err(err)?;
     // Verify both the compressed stream and the record checksum on disk.
     tmp.as_file_mut().rewind().map_err(err)?;
-    backup::visit(|_| Ok(()), tmp.as_file_mut(), progress)?;
+    if let Some((entry, file)) = &mut base {
+        if hash(file)? != entry.digest {
+            return Err("Snapshot base changed during backup".into());
+        }
+    }
+    backup::visit_from(
+        |_| Ok(()),
+        tmp.as_file_mut(),
+        progress,
+        base.as_mut().map(|(_, f)| f),
+    )?;
     let entry = Entry {
         at,
         count,
         digest: hash(tmp.as_file_mut())?,
+        base: base.map(|(e, _)| Box::new(e.clone())),
     };
-    tmp.persist_noclobber(dest.join(entry.name()?))
-        .map_err(err)?;
+    let new_path = dest.join(entry.name()?);
+    tmp.persist_noclobber(&new_path).map_err(err)?;
+    sync_directory(&dest)?;
     let mut next = Plan {
         days: plan.days,
         keep: plan.keep,
+        incremental: plan.incremental,
         entries: vec![entry],
         error: String::new(),
     };
     // A missing or replaced newest file must not cause the previous
     // good copy to be pruned. Verify the first retained predecessor.
-    let mut expired = Vec::new();
     for old in &plan.entries {
-        let path = dest.join(old.name()?);
         if next.entries.len() >= plan.keep {
-            expired.push(old);
-        } else if next.entries.len() > 1 || verified(&path, old).is_ok() {
+            break;
+        }
+        if next.entries.len() > 1 || open_entry(&dest, old).is_ok() {
             next.entries.push(old.clone());
         } else {
             next.error = "A missing or changed copy was skipped.".into();
         }
     }
-    persist(dir, &next)?;
-    for old in expired {
-        let path = dest.join(old.name()?);
-        if verified(&path, old).is_ok() {
-            if let Err(e) = fs::remove_file(&path) {
-                next.error = format!("An old copy was kept: {e}");
-            }
-        } else if path.exists() {
-            next.error = "A changed or unreadable file was left untouched.".into();
+    // Count restore points. A retained increment may still need a base
+    // whose own restore point has aged out of the list.
+    let kept = next
+        .entries
+        .iter()
+        .flat_map(Entry::parts)
+        .map(Entry::name)
+        .collect::<R<std::collections::HashSet<_>>>()?;
+    if let Err(error) = persist(dir, &next) {
+        // The old manifest still owns every previous restore point.
+        if let Err(cleanup) = fs::remove_file(&new_path) {
+            eprintln!("Could not remove unlisted snapshot: {cleanup}");
+        }
+        return Err(error);
+    }
+    let previous = std::mem::replace(plan, next);
+    if let Err(error) = sync_directory(dir) {
+        // Keep prior parts if the new manifest could be lost in an interruption.
+        return Err(error);
+    }
+    let mut expired = std::collections::BTreeMap::new();
+    for old in previous.entries.iter().flat_map(Entry::parts) {
+        let name = old.name()?;
+        if !kept.contains(&name) {
+            expired.insert(name, old);
         }
     }
-    *plan = next;
+    for (name, old) in expired {
+        let path = dest.join(name);
+        if verified(&path, old).is_ok() {
+            if let Err(e) = fs::remove_file(&path) {
+                plan.error = format!("An old copy was kept: {e}");
+            }
+        } else if path.exists() {
+            plan.error = "A changed or unreadable file was left untouched.".into();
+        }
+    }
     if !plan.error.is_empty() {
         persist(dir, plan)?;
     }
@@ -254,19 +366,20 @@ pub fn worker() {
 }
 
 #[tauri::command]
-pub async fn snapshot_settings(schedule: Option<(i64, usize)>) -> R<V> {
-    tauri::async_runtime::spawn_blocking(move || settings(&root(), schedule))
+pub async fn snapshot_settings(schedule: Option<(i64, usize)>, incremental: Option<bool>) -> R<V> {
+    tauri::async_runtime::spawn_blocking(move || settings(&root(), schedule, incremental))
         .await
         .map_err(err)?
 }
 
-fn settings(dir: &Path, schedule: Option<(i64, usize)>) -> R<V> {
+fn settings(dir: &Path, schedule: Option<(i64, usize)>, incremental: Option<bool>) -> R<V> {
     let _guard = lock(dir)?;
     let mut plan = load(dir)?;
     if let Some((days, keep)) = schedule {
         validate(days, keep)?;
         plan.days = days;
         plan.keep = keep;
+        plan.incremental = incremental.unwrap_or(plan.incremental);
         persist(dir, &plan)?;
     }
     let entries = plan
@@ -274,8 +387,8 @@ fn settings(dir: &Path, schedule: Option<(i64, usize)>) -> R<V> {
         .iter()
         .map(|entry| {
             let name = entry.name()?;
-            let present = dir.join("snapshots").join(&name).is_file();
-            Ok(json!({"name":name,"at":entry.at,"count":entry.count,"present":present}))
+            let present = entry.present(dir);
+            Ok(json!({"name":name,"incremental":entry.base.is_some(),"at":entry.at,"count":entry.count,"present":present}))
         })
         .collect::<R<Vec<V>>>()?;
     let next = if plan.days == 0 {
@@ -288,7 +401,7 @@ fn settings(dir: &Path, schedule: Option<(i64, usize)>) -> R<V> {
             .map(|e| e.at.saturating_add(plan.days * DAY))
     };
     Ok(
-        json!({"days":plan.days,"keep":plan.keep,"error":plan.error,"entries":entries,"next":next,"folder":dir.join("snapshots")}),
+        json!({"days":plan.days,"incremental":plan.incremental,"keep":plan.keep,"error":plan.error,"entries":entries,"next":next,"folder":dir.join("snapshots")}),
     )
 }
 
@@ -392,26 +505,47 @@ impl Preview {
                 }
             }
         }
-        text + "\n\nAdd missing links only? Existing links and their notes stay unchanged."
+        if self.duplicates > 0 {
+            text.push_str("\n\nBoth options add missing links. Fill blanks also copies titles and notes into empty fields on duplicates, including repeats in this file. Existing values and collections stay unchanged.");
+        } else {
+            text.push_str("\n\nAdd missing links?");
+        }
+        text
     }
 
-    fn confirm(&self, title: &str) -> bool {
-        rfd::MessageDialog::new()
+    fn confirm(&self, title: &str) -> Option<backup::Report> {
+        use rfd::{MessageButtons, MessageDialog, MessageDialogResult as Choice};
+        let dialog = MessageDialog::new()
             .set_title(title)
-            .set_description(self.message())
-            .set_buttons(rfd::MessageButtons::YesNo)
-            .show()
-            == rfd::MessageDialogResult::Yes
+            .set_description(self.message());
+        if self.duplicates == 0 {
+            return (dialog.set_buttons(MessageButtons::YesNo).show() == Choice::Yes)
+                .then(backup::Report::default);
+        }
+        let keep = "Add missing only";
+        let fill = "Fill blanks";
+        let buttons = MessageButtons::YesNoCancelCustom(keep.into(), fill.into(), "Cancel".into());
+        match dialog.set_buttons(buttons).show() {
+            Choice::Custom(choice) if choice == keep => Some(backup::Report::default()),
+            Choice::Custom(choice) if choice == fill => Some(backup::Report::filling_blanks()),
+            _ => None,
+        }
     }
 }
 
 fn preview(
     c: &Connection,
     source: impl Read,
+    base: Option<&mut File>,
     progress: &impl Fn(usize, usize) -> R<()>,
 ) -> R<Preview> {
     let mut stats = Preview::default();
-    backup::visit(|item| stats.add(c, &item, &COMPARED), source, progress)?;
+    backup::visit_from(
+        |item| stats.add(c, &item, &COMPARED),
+        source,
+        progress,
+        base,
+    )?;
     Ok(stats)
 }
 
@@ -429,26 +563,37 @@ fn preview_items(c: &Connection, items: &[V], backup: bool) -> R<Preview> {
     Ok(stats)
 }
 
-pub fn confirm_import(c: &Connection, items: &[V], backup: bool) -> R<bool> {
+pub fn confirm_import(c: &Connection, items: &[V], backup: bool) -> R<Option<backup::Report>> {
     Ok(preview_items(c, items, backup)?.confirm("Review import"))
 }
 
 pub fn review(
     c: &mut Connection,
-    mut file: File,
+    files: impl Into<Files>,
     passphrase: Option<age::secrecy::SecretString>,
     progress: &impl Fn(usize, usize) -> R<()>,
 ) -> R<String> {
+    let Files { mut file, mut base } = files.into();
     let stats = preview(
         c,
         backup::archive(&mut file, passphrase.as_ref())?,
+        base.as_mut(),
         progress,
     )?;
-    if !stats.confirm("Review backup") {
+    let Some(report) = stats.confirm("Review backup") else {
         return Ok(String::new());
-    }
+    };
     file.rewind().map_err(err)?;
-    backup::decode(c, backup::archive(file, passphrase.as_ref())?, progress)
+    if let Some(original) = &mut base {
+        original.rewind().map_err(err)?;
+    }
+    backup::decode_with(
+        c,
+        backup::archive(file, passphrase.as_ref())?,
+        progress,
+        report,
+        base.as_mut(),
+    )
 }
 
 #[cfg(test)]
@@ -483,9 +628,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         assert!(!due(dir, &load(dir).unwrap(), 0));
-        assert!(settings(dir, Some((1, 0))).is_err());
-        assert!(settings(dir, Some((2, 7))).is_err());
-        settings(dir, Some((7, 2))).unwrap();
+        assert!(settings(dir, Some((1, 0)), None).is_err());
+        assert!(settings(dir, Some((2, 7)), None).is_err());
+        settings(dir, Some((7, 2)), None).unwrap();
         let mut plan = load(dir).unwrap();
         assert!(due(dir, &plan, 0));
         let c = library();
@@ -504,7 +649,7 @@ mod tests {
         assert_eq!(load(dir).unwrap().entries.len(), 2);
         assert!(managed(dir, "../snapshots.json").is_err());
         managed(dir, &plan.entries[0].name().unwrap()).unwrap();
-        settings(dir, Some((0, 2))).unwrap();
+        settings(dir, Some((0, 2)), None).unwrap();
         let plan = load(dir).unwrap();
         assert!(!due(dir, &plan, 40 * DAY));
         assert_eq!(plan.entries.len(), 2);
@@ -536,6 +681,165 @@ mod tests {
     }
 
     #[test]
+    fn incremental_restore_keeps_its_base_through_rotation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        settings(dir, Some((1, 2)), Some(true)).unwrap();
+        let mut plan = load(dir).unwrap();
+        let c = library();
+        for url in ["unchanged.example.org", "deleted.example.org"] {
+            save(&c, json!({"url": url})).unwrap();
+        }
+        rotate(dir, &c, &mut plan, 1, &ok).unwrap();
+        let first = plan.entries[0].name().unwrap();
+        let anchor = folder(dir).unwrap().join(&first);
+        c.execute(
+            "UPDATE links SET data=json_set(data,'$.notes','updated') WHERE id=1",
+            [],
+        )
+        .unwrap();
+        c.execute("DELETE FROM links WHERE id=3", []).unwrap();
+        save(&c, json!({"url":"added.example.org"})).unwrap();
+        rotate(dir, &c, &mut plan, 2, &ok).unwrap();
+        let increment = plan.entries[0].name().unwrap();
+        assert!(increment.ends_with(".increment"));
+
+        rotate(dir, &c, &mut plan, 3, &ok).unwrap();
+        assert_eq!(load(dir).unwrap().entries.len(), 2);
+        assert!(managed(dir, &first).is_err());
+        assert!(anchor.exists());
+        let Files { file, mut base } = managed(dir, &increment).unwrap();
+        let mut dest = init(Connection::open_in_memory().unwrap()).unwrap();
+        assert_eq!(
+            backup::decode_with(
+                &mut dest,
+                file,
+                &ok,
+                backup::Report::default(),
+                base.as_mut()
+            )
+            .unwrap(),
+            "3 saved · 0 duplicates · 0 invalid"
+        );
+        assert_eq!(crate::read(&dest, 1).unwrap()["notes"], "updated");
+        assert_eq!(
+            crate::read(&dest, 2).unwrap()["url"],
+            "https://unchanged.example.org/"
+        );
+        assert_eq!(
+            crate::read(&dest, 3).unwrap()["url"],
+            "https://added.example.org/"
+        );
+        drop(base);
+        rotate(dir, &c, &mut plan, 4, &ok).unwrap();
+        assert!(!anchor.exists());
+        assert!(managed(dir, &increment).is_err());
+    }
+
+    #[test]
+    fn missing_base_rejects_increment_and_next_run_creates_full_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let c = library();
+        let mut plan = Plan {
+            days: 1,
+            keep: 3,
+            incremental: true,
+            ..Default::default()
+        };
+        rotate(dir, &c, &mut plan, 1, &ok).unwrap();
+        let base = folder(dir).unwrap().join(plan.entries[0].name().unwrap());
+        rotate(dir, &c, &mut plan, 2, &ok).unwrap();
+        let increment = plan.entries[0].name().unwrap();
+        fs::remove_file(&base).unwrap();
+        assert!(due(dir, &plan, 3));
+        assert!(managed(dir, &increment).is_err());
+        rotate(dir, &c, &mut plan, 3, &ok).unwrap();
+        assert!(plan.entries[0].base.is_none());
+        managed(dir, &plan.entries[0].name().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn failed_manifest_write_keeps_all_previous_restore_parts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let c = library();
+        let mut plan = Plan {
+            days: 1,
+            keep: 2,
+            incremental: true,
+            ..Default::default()
+        };
+        rotate(dir, &c, &mut plan, 1, &ok).unwrap();
+        rotate(dir, &c, &mut plan, 2, &ok).unwrap();
+        let index = dir.join(INDEX);
+        let previous = dir.join("previous.json");
+        fs::rename(&index, &previous).unwrap();
+        // Force the same manifest replacement failure handled on an I/O error.
+        fs::create_dir(&index).unwrap();
+        assert!(rotate(dir, &c, &mut plan, 3, &ok).is_err());
+        fs::remove_dir(&index).unwrap();
+        fs::rename(&previous, &index).unwrap();
+        for entry in &load(dir).unwrap().entries {
+            managed(dir, &entry.name().unwrap()).unwrap();
+        }
+        assert_eq!(fs::read_dir(folder(dir).unwrap()).unwrap().count(), 2);
+    }
+
+    #[test]
+    #[ignore = "runs against a disposable screenshot library passed via STASH_BACKUP_BENCH_DIR"]
+    fn measure_scheduled_backup() {
+        let dir = PathBuf::from(std::env::var_os("STASH_BACKUP_BENCH_DIR").unwrap());
+        let mode = std::env::var("STASH_BACKUP_BENCH_MODE").unwrap();
+        let elapsed = std::time::Instant::now();
+        let mut plan = load(&dir).unwrap();
+        match mode.as_str() {
+            "full" | "increment" => {
+                let c = init(Connection::open(dir.join("library.sqlite")).unwrap()).unwrap();
+                let at = if mode == "full" {
+                    plan.incremental = true;
+                    1
+                } else {
+                    c.execute("UPDATE links SET data=json_set(data,'$.notes','updated') WHERE id % 100 = 0", []).unwrap();
+                    2
+                };
+                rotate(&dir, &c, &mut plan, at, &ok).unwrap();
+                let entry = &plan.entries[0];
+                println!(
+                    "{} links, {} bytes in {:.3}s",
+                    entry.count,
+                    fs::metadata(folder(&dir).unwrap().join(entry.name().unwrap()))
+                        .unwrap()
+                        .len(),
+                    elapsed.elapsed().as_secs_f64()
+                );
+            }
+            "restore" => {
+                let Files { mut file, mut base } =
+                    managed(&dir, &plan.entries[0].name().unwrap()).unwrap();
+                let mut dest =
+                    init(Connection::open(dir.join("restored.sqlite")).unwrap()).unwrap();
+                let stats = preview(&dest, &mut file, base.as_mut(), &ok).unwrap();
+                assert_eq!(stats.new, plan.entries[0].count);
+                file.rewind().unwrap();
+                if let Some(base) = &mut base {
+                    base.rewind().unwrap();
+                }
+                let report = backup::decode_with(
+                    &mut dest,
+                    file,
+                    &ok,
+                    backup::Report::default(),
+                    base.as_mut(),
+                )
+                .unwrap();
+                println!("{report} in {:.3}s", elapsed.elapsed().as_secs_f64());
+            }
+            _ => panic!("Choose full, increment or restore"),
+        }
+    }
+
+    #[test]
     fn preview_is_read_only_and_checks_integrity() {
         let c = library();
         save(&c, json!({"url":"new.example.org"})).unwrap();
@@ -553,16 +857,37 @@ mod tests {
             [],
         )
         .unwrap();
-        let stats = preview(&dest, bytes.as_slice(), &ok).unwrap();
+        let stats = preview(&dest, bytes.as_slice(), None, &ok).unwrap();
         assert_eq!(
             (stats.new, stats.duplicates, stats.conflicts, stats.invalid),
             (1, 1, 1, 1)
         );
         assert!(crate::read(&dest, 2).is_err());
-        assert!(preview(&dest, &bytes[..bytes.len() - 1], &ok).is_err());
+        assert!(preview(&dest, &bytes[..bytes.len() - 1], None, &ok).is_err());
         let report = backup::decode(&mut dest, bytes.as_slice(), &ok).unwrap();
         assert_eq!(report, "1 saved · 1 duplicates · 1 invalid");
         assert_eq!(crate::read(&dest, 1).unwrap()["notes"], "keep me");
+    }
+
+    #[test]
+    fn fill_only_missing_fields_and_roll_back_on_cancellation() {
+        let mut c = library();
+        let item =
+            json!({"url":"example.org","title":"বাংলা","notes":"Replace","collection":"Shared"});
+        {
+            let tx = c.transaction().unwrap();
+            let mut report = backup::Report::filling_blanks();
+            report.add(&tx, item.clone(), true).unwrap();
+            let row = crate::read(&tx, 1).unwrap();
+            assert_eq!(row["notes"], "original");
+            assert_eq!(row["title"], "বাংলা");
+            assert_ne!(row["collection"], "Shared");
+            assert!(report.message().contains("1 duplicate records updated"));
+            tx.rollback().unwrap();
+        }
+        assert_ne!(crate::read(&c, 1).unwrap()["title"], "বাংলা");
+        backup::Report::default().add(&c, item, true).unwrap();
+        assert_ne!(crate::read(&c, 1).unwrap()["title"], "বাংলা");
     }
 
     #[test]

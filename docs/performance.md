@@ -107,3 +107,19 @@ The picture-backed storage benchmark also reports `hybrid page (no model)`. This
 ## Vector indexes
 
 See the [offline top-30 comparison](vector.md) for exact, sqlite-vec and HNSW retrieval at 10k–100k links.
+
+## Scheduled backup and restore
+
+On an Apple M5 with 16 GB RAM and macOS 27.3, a release build processed a 132 MiB Stash v0.5.0 library with 1,000 synthetic links. The captures were 16 JPEG crops of the repository's 1600 × 1027 app screenshot. Each row shows one process measured with `/usr/bin/time -l`.
+
+| Operation | Wall time | Peak RSS | New archive |
+| --- | ---: | ---: | ---: |
+| Create and verify a full restore point | 0.95 s | 12.6 MiB | 88.8 MiB |
+| Edit notes on 1% of links, then create and verify an increment | 1.07 s | 13.5 MiB | 0.89 MiB |
+| Preview and restore that increment to an empty library | 6.64 s | 22.3 MiB | |
+
+The increment was about 1% of the full archive size and still needed the full copy. The restore includes the review scan and database writes, without time spent waiting for user input. This fixture measures ordinary screenshot records. It contains no PDFs or rich offline copies.
+
+To reproduce on another library, make a disposable directory with a copy of `library.sqlite` and its picture files if present. Build the test binary with `cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features tauri/custom-protocol --no-run`. Set `STASH_BACKUP_BENCH_DIR` to the disposable directory. Run `snapshots::tests::measure_scheduled_backup --exact --ignored --nocapture` directly with the printed test binary once each with `STASH_BACKUP_BENCH_MODE=full`, `increment` and `restore` in that order. Use a fresh copy for each set because the benchmark edits notes and writes snapshots and a restored database.
+
+Legacy JSON import keeps its parsed array in memory so the import uses the same records the user reviewed; peak memory grows with the file. A streaming version would need to keep the reviewed input stable across preview and import. Compressed backups already stream records and are preferable for large libraries.

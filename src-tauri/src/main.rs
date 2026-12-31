@@ -1792,10 +1792,9 @@ async fn transfer(
         } else {
             browser_bookmarks(&raw)
         };
-        if !snapshots::confirm_import(&c, &items, backup)? {
+        let Some(mut report) = snapshots::confirm_import(&c, &items, backup)? else {
             return Ok(String::new());
-        }
-        let mut report = backup::Report::default();
+        };
         let total = items.len();
         let tx = c
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)

@@ -5,6 +5,7 @@ use age::secrecy::{ExposeSecret, SecretString};
 use flate2::{read::MultiGzDecoder, write::GzEncoder, Compression};
 use sha2::{Digest, Sha256};
 use std::{
+    fs::File,
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
@@ -50,6 +51,44 @@ pub(super) fn encode(
     out: impl Write,
     progress: &impl Fn(usize, usize) -> R<()>,
 ) -> R<usize> {
+    encode_from(c, out, progress, None)
+}
+
+// A scheduled increment contains full changed records and forward-only line
+// references into one verified STASH 1 file. Positions, not URLs, preserve
+// ordering even across deletions and re-adds. The footer covers expanded data.
+const FULL: &str = "STASH 1";
+const DELTA: &str = "STASH DIFF 1";
+
+fn records(input: &mut impl BufRead, kind: &str) -> R<usize> {
+    let header = String::from_utf8(line(input, 64)?).map_err(err)?;
+    header
+        .trim_end()
+        .strip_prefix(&format!("{kind} "))
+        .ok_or("Unsupported backup format")?
+        .parse()
+        .map_err(err)
+}
+
+pub(super) fn encode_from(
+    c: &Connection,
+    out: impl Write,
+    progress: &impl Fn(usize, usize) -> R<()>,
+    base: Option<&mut File>,
+) -> R<usize> {
+    let mut positions = std::collections::HashMap::new();
+    let kind = if let Some(file) = base {
+        let mut input = BufReader::new(MultiGzDecoder::new(file));
+        let count = records(&mut input, FULL)?;
+        for i in 0..count {
+            progress(i, count)?;
+            positions.insert(Sha256::digest(line(&mut input, LIMIT)?), i);
+        }
+        DELTA
+    } else {
+        FULL
+    };
+    let mut next = 0;
     let snapshot = c.unchecked_transaction().map_err(err)?;
     let extra = super::collections::export(&snapshot)?;
     let total = snapshot
@@ -57,7 +96,7 @@ pub(super) fn encode(
         .map_err(err)? as usize
         + usize::from(extra.is_some());
     let mut gzip = GzEncoder::new(out, Compression::fast());
-    writeln!(gzip, "STASH 1 {total}").map_err(err)?;
+    writeln!(gzip, "{kind} {total}").map_err(err)?;
     let mut digest = Sha256::new();
     let mut st = snapshot
         .prepare("SELECT data,thumb FROM links ORDER BY id")
@@ -83,7 +122,20 @@ pub(super) fn encode(
             return Err("A bookmark exceeds the 16 MiB backup record limit".into());
         }
         digest.update(&line);
-        gzip.write_all(&line).map_err(err)?;
+        let index = if positions.is_empty() {
+            None
+        } else {
+            positions
+                .get(&Sha256::digest(&line))
+                .copied()
+                .filter(|i| *i >= next)
+        };
+        if let Some(i) = index {
+            writeln!(gzip, "@{i}").map_err(err)?;
+            next = i + 1;
+        } else {
+            gzip.write_all(&line).map_err(err)?;
+        }
         n += 1;
     }
     if let Some(extra) = extra {
@@ -191,11 +243,44 @@ fn line(input: &mut impl BufRead, limit: usize) -> R<Vec<u8>> {
 
 #[derive(Default)]
 pub struct Report {
+    fill_blanks: bool,
+    updated: usize,
     saved: usize,
     duplicates: usize,
     invalid: usize,
 }
 impl Report {
+    pub fn filling_blanks() -> Self {
+        Self {
+            fill_blanks: true,
+            ..Self::default()
+        }
+    }
+
+    fn fill(&mut self, c: &Connection, url: &str, item: &V) -> R<()> {
+        let id = c
+            .query_row("SELECT id FROM links WHERE url=?", [url], |r| r.get(0))
+            .map_err(err)?;
+        let mut data = read(c, id)?;
+        let mut changed = false;
+        // Never move a duplicate between projects or change access, previews or tags.
+        for key in ["title", "notes"] {
+            if s(&data, key).trim().is_empty() && !s(item, key).trim().is_empty() {
+                data[key] = item[key].clone();
+                changed = true;
+            }
+        }
+        if changed {
+            c.execute(
+                "UPDATE links SET data=? WHERE id=?",
+                params![data.to_string(), id],
+            )
+            .map_err(err)?;
+            self.updated += 1;
+        }
+        Ok(())
+    }
+
     pub fn add(&mut self, c: &Connection, item: V, backup: bool) -> R<()> {
         if backup && item["organization"].is_object() {
             self.invalid += super::collections::restore(c, &item["organization"])?;
@@ -213,6 +298,9 @@ impl Report {
             )
             .map_err(err)?;
         if exists {
+            if self.fill_blanks {
+                self.fill(c, url.as_str(), &item)?;
+            }
             self.duplicates += 1;
             return Ok(());
         }
@@ -270,30 +358,51 @@ impl Report {
         Ok(())
     }
     pub fn message(&self) -> String {
-        format!(
+        let mut message = format!(
             "{} saved · {} duplicates · {} invalid",
             self.saved, self.duplicates, self.invalid
-        )
+        );
+        if self.fill_blanks {
+            message.push_str(&format!(" · {} duplicate records updated", self.updated));
+        }
+        message
     }
 }
 
-pub(super) fn visit(
+pub(super) fn visit_from(
     mut record: impl FnMut(V) -> R<()>,
     source: impl Read,
     progress: &impl Fn(usize, usize) -> R<()>,
+    base: Option<&mut File>,
 ) -> R<()> {
     let mut stream = BufReader::new(MultiGzDecoder::new(source));
-    let header = String::from_utf8(line(&mut stream, 64)?).map_err(err)?;
-    let total: usize = header
-        .trim_end()
-        .strip_prefix("STASH 1 ")
-        .ok_or("Unsupported backup format")?
-        .parse()
-        .map_err(err)?;
+    let total = records(&mut stream, if base.is_some() { DELTA } else { FULL })?;
+    let mut original = base.map(|file| BufReader::new(MultiGzDecoder::new(file)));
+    let count = match &mut original {
+        Some(file) => records(file, FULL)?,
+        None => 0,
+    };
+    let mut next = 0;
     let mut digest = Sha256::new();
     for i in 0..total {
         progress(i, total)?;
-        let bytes = line(&mut stream, LIMIT)?;
+        let mut bytes = line(&mut stream, LIMIT)?;
+        if let Some(reference) = bytes.strip_prefix(b"@") {
+            let index = std::str::from_utf8(reference)
+                .map_err(err)?
+                .trim_end()
+                .parse::<usize>()
+                .map_err(err)?;
+            let file = original.as_mut().ok_or("Missing base snapshot")?;
+            if !(next..count).contains(&index) {
+                return Err("Invalid snapshot reference".into());
+            }
+            for _ in next..index {
+                line(file, LIMIT)?;
+            }
+            bytes = line(file, LIMIT)?;
+            next = index + 1;
+        }
         digest.update(&bytes);
         let item: V = serde_json::from_slice(&bytes).map_err(err)?;
         record(item)?;
@@ -308,16 +417,26 @@ pub(super) fn visit(
     progress(total, total)
 }
 
+#[cfg(test)]
 pub(super) fn decode(
     c: &mut Connection,
     source: impl Read,
     progress: &impl Fn(usize, usize) -> R<()>,
 ) -> R<String> {
+    decode_with(c, source, progress, Report::default(), None)
+}
+
+pub(super) fn decode_with(
+    c: &mut Connection,
+    source: impl Read,
+    progress: &impl Fn(usize, usize) -> R<()>,
+    mut report: Report,
+    base: Option<&mut File>,
+) -> R<String> {
     let tx = c
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(err)?;
-    let mut report = Report::default();
-    visit(|item| report.add(&tx, item, true), source, progress)?;
+    visit_from(|item| report.add(&tx, item, true), source, progress, base)?;
     tx.commit().map_err(err)?;
     Ok(report.message())
 }
