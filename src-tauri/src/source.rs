@@ -67,10 +67,8 @@ pub(super) fn file(bytes: &[u8]) -> Option<(Vec<String>, bool)> {
         facts.extend(pages(&String::from_utf8_lossy(bytes)).map(|n| format!("Pages {n}")));
         return Some((facts, false));
     }
-    if bytes.starts_with(b"8BPS") && bytes.len() >= 26 {
-        let side = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
-        let size = format!("{} × {} px", side(18), side(14));
-        return Some((vec!["Design Photoshop".into(), size], false));
+    if let Some(facts) = design(bytes) {
+        return Some((facts, false));
     }
     if !(bytes.starts_with(b"\x89PNG")
         || bytes.starts_with(b"\xff\xd8")
@@ -88,6 +86,56 @@ pub(super) fn file(bytes: &[u8]) -> Option<(Vec<String>, bool)> {
         }
     }
     Some((facts, true))
+}
+
+// Read headers only. Never execute PostScript or load external SVG references.
+fn design(bytes: &[u8]) -> Option<Vec<String>> {
+    let dimensions = |name: &str, w: u32, h: u32| {
+        let mut facts = vec![format!("Design {name}")];
+        if w > 0 && h > 0 {
+            facts.push(format!("{w} × {h} px"));
+        }
+        facts
+    };
+    let side = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+    if bytes.starts_with(b"8BPS") && bytes.len() >= 26 {
+        return Some(dimensions("Photoshop", side(18), side(14)));
+    }
+    if bytes.starts_with(b"gimp xcf ") && bytes.len() >= 26 && bytes[13] == 0 {
+        return Some(dimensions("GIMP", side(14), side(18)));
+    }
+    if bytes.starts_with(b"%!PS-Adobe-") {
+        let header = bytes.split(|&c| c == b'\n' || c == b'\r').next()?;
+        if std::str::from_utf8(header).ok()?.contains(" EPSF-") {
+            return Some(vec!["Design EPS".into()]);
+        }
+    }
+    let mut xml = std::str::from_utf8(bytes.get(..8192).unwrap_or(bytes))
+        .ok()?
+        .trim_start_matches('\u{feff}')
+        .trim_start();
+    if xml.starts_with("<?xml ") {
+        xml = xml.split_once("?>")?.1.trim_start();
+    }
+    while xml.starts_with("<!--") {
+        xml = xml.split_once("-->")?.1.trim_start();
+    }
+    if !xml
+        .strip_prefix("<svg")?
+        .starts_with([' ', '\t', '\n', '\r', '>', '/'])
+    {
+        return None;
+    }
+    let (start, _) = xml.split_once('>')?;
+    let doc = Html::parse_fragment(&format!("{start}></svg>"));
+    let root = doc.select(&Selector::parse("svg").unwrap()).next()?;
+    let px = |attr| {
+        root.value()
+            .attr(attr)
+            .and_then(|v| v.trim().trim_end_matches("px").parse().ok())
+            .unwrap_or(0)
+    };
+    Some(dimensions("SVG", px("width"), px("height")))
 }
 
 // ponytail: finds plain page trees only. Compressed object streams need a PDF parser.
@@ -401,6 +449,30 @@ mod tests {
         );
         assert_eq!(library::duration("1:03:34"), Some(3814));
     }
+    #[test]
+    fn design_headers() {
+        let svg = br#"<?xml version="1.0"?><!-- drawing --><svg width="512px" height="96"><image href="https://example.org"/></svg>"#;
+        assert_eq!(
+            file(svg),
+            Some((vec!["Design SVG".into(), "512 × 96 px".into()], false))
+        );
+        assert_eq!(
+            design(b"<svg width='100%' height='50%'>").unwrap(),
+            ["Design SVG"]
+        );
+        assert_eq!(design(b"<html><svg></svg>"), None);
+        assert_eq!(design(b"<svgfoo>"), None);
+        assert_eq!(
+            design(b"%!PS-Adobe-3.0 EPSF-3.0\n").unwrap(),
+            ["Design EPS"]
+        );
+        let xcf = b"gimp xcf v011\0\0\0\x02\0\0\0\x01\0\0\0\0\0";
+        assert_eq!(design(xcf).unwrap(), ["Design GIMP", "512 × 256 px"]);
+        for n in 0..xcf.len() {
+            assert_eq!(design(&xcf[..n]), None);
+        }
+    }
+
     #[test]
     fn files() {
         let pdf = |raw: &str| file(raw.as_bytes()).unwrap().0;

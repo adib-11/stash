@@ -77,6 +77,10 @@ Choose **Search Stash library…** to search saved links with the same terms and
 
 If you move the app, click **Connect Chrome** again. Search on macOS can load the same folder from its Extensions settings. See [Chromium packaging and native host setup](docs/chromium.md) for ZIP verification, reconnect, upgrade, removal and browser support.
 
+### Document and design previews
+
+Stash reads available dimensions from Photoshop, GIMP and SVG headers and identifies EPS files. With previews enabled, Stash can show the first page of a PDF up to 6 MB. The Mac app uses Core Graphics. Windows and Linux need Poppler’s `pdftoppm` on PATH. Stash does not download a renderer or send files to a conversion service. If rendering fails, the saved link remains available.
+
 ### Search text in saved previews
 
 Open **Visual search** and choose **Index previews** for description, color and layout searches. **Index screenshot text** is a separate, optional pass. It reads existing thumbnails on-device with Apple Vision on macOS or a locally installed Tesseract with English data on Windows and Linux. No OCR engine is downloaded. Pause or close the dialog to stop after the current preview, then run again to resume or include new captures.

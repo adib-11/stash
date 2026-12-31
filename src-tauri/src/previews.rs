@@ -173,7 +173,77 @@ fn render_at(host: &str, input: &str, stop: &dyn Fn() -> bool) -> Option<String>
     }
     render(input, stop)
 }
-fn capture(u: &Url, stop: &dyn Fn() -> bool) -> Result<Shot, Fail> {
+const PDF_BYTES: usize = 6_000_000;
+// The helper receives only document bytes through an anonymous temporary file.
+fn pdf_cover(bytes: &[u8], stop: &dyn Fn() -> bool) -> Option<String> {
+    use std::io::{Seek, Write};
+    if bytes.len() > PDF_BYTES
+        || !bytes.starts_with(b"%PDF-")
+        || !bytes.windows(5).rev().take(1024).any(|s| s == b"%%EOF")
+        || stop()
+    {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut cmd = platform::command(
+            std::env::current_exe()
+                .ok()?
+                .with_file_name("stash-preview"),
+        );
+        cmd.arg("--pdf");
+        cmd
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut cmd = {
+        let mut cmd = platform::command(platform::binary(&["pdftoppm"], vec![])?);
+        cmd.args([
+            "-f",
+            "1",
+            "-l",
+            "1",
+            "-singlefile",
+            "-scale-to",
+            "800",
+            "-jpeg",
+            "-",
+        ]);
+        cmd
+    };
+    let mut input = tempfile::tempfile().ok()?;
+    input.write_all(bytes).ok()?;
+    input.rewind().ok()?;
+    let mut output = tempfile::tempfile().ok()?;
+    let mut child = cmd
+        .stdin(input)
+        .stdout(output.try_clone().ok()?)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    if !platform::wait(&mut child, Duration::from_secs(10), stop)
+        .ok()?
+        .success()
+        || stop()
+    {
+        return None;
+    }
+    output.rewind().ok()?;
+    let mut jpeg = Vec::new();
+    output.take(2_000_000).read_to_end(&mut jpeg).ok()?;
+    Some(preview(&jpeg))
+}
+
+fn capture(u: &Url, pdf: bool, stop: &dyn Fn() -> bool) -> Result<Shot, Fail> {
+    // Use the metadata probe's file signature, independent of filename and MIME type.
+    // One extra byte distinguishes an oversized document from an exact fit.
+    if pdf {
+        let (bytes, _) = fetch_page(u.clone(), PDF_BYTES as u64 + 1, Some(true))?;
+        let pic = pdf_cover(&bytes, stop).unwrap_or_default();
+        return Ok(Shot {
+            pic,
+            ..Shot::default()
+        });
+    }
     // Without a browser there is nothing to wait for. Retry works once one is installed.
     #[cfg(not(target_os = "macos"))]
     if !crate::chromium::available() {
@@ -240,10 +310,10 @@ fn capture(u: &Url, stop: &dyn Fn() -> bool) -> Result<Shot, Fail> {
     page(&out).ok_or(Fail::Final)
 }
 
-fn next(c: &Connection, now: i64) -> Option<(i64, String)> {
-    let sql = format!("SELECT id,url FROM links INDEXED BY pending_render WHERE stage>0 AND due<=? AND ((thumb='' AND json_extract(data,'$.previewAttempt') IS NULL) OR {NEEDS_TEXT}) AND {} ORDER BY id DESC LIMIT 1", enrichment::eligible(true));
+fn next(c: &Connection, now: i64) -> Option<(i64, String, bool)> {
+    let sql = format!("SELECT id,url,json_extract(data,'$.facts[0]') IS 'PDF' FROM links INDEXED BY pending_render WHERE stage>0 AND due<=? AND ((thumb='' AND json_extract(data,'$.previewAttempt') IS NULL) OR {NEEDS_TEXT}) AND {} ORDER BY id DESC LIMIT 1", enrichment::eligible(true));
     [NOW, now].into_iter().find_map(|due| {
-        c.query_row(&sql, [due], |r| Ok((r.get(0)?, r.get(1)?)))
+        c.query_row(&sql, [due], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .ok()
     })
 }
@@ -288,7 +358,7 @@ pub fn worker() -> R<()> {
     let mut c = db()?;
     loop {
         let done = limit(&root()) > 0
-            && next(&c, now()).is_some_and(|(id, raw)| {
+            && next(&c, now()).is_some_and(|(id, raw, pdf)| {
                 let Some(_permit) = network::permit() else {
                     return false;
                 };
@@ -299,7 +369,7 @@ pub fn worker() -> R<()> {
                         }
                         // Going offline or limiting the site ends a running render.
                         let cancelled = std::cell::Cell::new(false);
-                        let shot = capture(&u, &|| {
+                        let shot = capture(&u, pdf, &|| {
                             if network::blocked()
                                 || matches!(enrichment::allowed(&c, &u, true), Ok(false))
                             {
@@ -307,7 +377,7 @@ pub fn worker() -> R<()> {
                             }
                             cancelled.get()
                         });
-                        if cancelled.get() && shot.is_err() {
+                        if cancelled.get() {
                             // Not a failed attempt, so the link keeps its place in the queue.
                             return Err("Render cancelled".into());
                         }
@@ -329,6 +399,29 @@ mod tests {
         save(&c, json!({"url":"a.com","title":title})).unwrap();
         c.execute("UPDATE links SET stage=2,vec='[1]'", []).unwrap();
         (c, clean("a.com").unwrap())
+    }
+    #[test]
+    fn pdf_cover_respects_cancellation_and_skips_truncated_data() {
+        assert!(pdf_cover(b"%PDF-1.4", &|| panic!("unexpected check after validation")).is_none());
+        assert!(pdf_cover(b"%PDF-1.4\n%%EOF", &|| true).is_none());
+        let mut large = vec![0; PDF_BYTES + 1];
+        large[..5].copy_from_slice(b"%PDF-");
+        large[PDF_BYTES - 4..].copy_from_slice(b"%%EOF");
+        assert!(pdf_cover(&large, &|| panic!("oversized PDF")).is_none());
+    }
+    #[test]
+    fn pdf_queue_uses_cached_file_signature_and_site_rules() {
+        let (c, _) = link("document");
+        assert!(!next(&c, 0).unwrap().2);
+        c.execute(
+            "UPDATE links SET data=json_set(data,'$.facts',json_array('PDF','Pages 2'))",
+            [],
+        )
+        .unwrap();
+        assert!(next(&c, 0).unwrap().2);
+        c.execute("INSERT INTO enrichment_rules VALUES('a.com',1)", [])
+            .unwrap();
+        assert!(next(&c, 0).is_none());
     }
     #[test]
     fn render_queue_skips_restricted_sites() {
