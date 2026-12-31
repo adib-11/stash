@@ -324,6 +324,7 @@
   });
   const review = [
     ["is:blocked", "Blocked or restricted"],
+    ["is:redirected", "Redirected during a successful page fetch"],
     ["is:gone", "Missing pages (404 or 410)"],
     ["is:limited", "Rate limited after retries"],
     ["is:stale", "Over 90 days old with no reading progress marked"],
@@ -334,15 +335,41 @@
     ["no:preview", "Missing previews"],
     ["no:collection", "No collection"],
     ["is:similar", "Repeated titles on the same site"],
-  ];
-  let report = $state.raw<Record<string, number> | null>(null);
+  ] as const;
+  type Health = Record<typeof review[number][0], number> & {
+    previewBytes:number; reusableBytes:number; pairs:{ids:number[]; url:string}[];
+  };
+  type MergeRecord = Pick<Item,"id"|"url"|"title"|"collection"|"notes"|"highlights"|"tags"|"favorite">;
+  type MergePlan = {keep:MergeRecord; other:MergeRecord; same:boolean; result:Partial<MergeRecord>};
+  let report = $state.raw<Health | null>(null);
+  let plan = $state.raw<MergePlan | null>(null);
+  let discardCopy = $state(false);
+  async function previewMerge(ids:number[]) {
+    if (working || ids.length!==2) return;
+    const source = mode;
+    working = true;
+    discardCopy = false;
+    error = "";
+    try {
+      const result = await invoke<MergePlan>("merge_preview",{ids});
+      if (dialog.open && source===mode) {
+        plan=result;
+        await show("Review merge");
+      }
+    } catch (e) { if (dialog.open && source===mode) error=String(e); }
+    finally { working=false; }
+  }
+  function commitMerge() {
+    if (plan) organize(discardCopy && plan.same ? "merge_trash" : "merge",
+      JSON.stringify(plan),[plan.keep.id,plan.other.id]);
+  }
   let scan = 0;
   async function reviewLibrary() {
     const version = ++scan;
     report = null;
     await show("Library health");
     try {
-      const result = await invoke<Record<string,number>>("library_health");
+      const result = await invoke<Health>("library_health");
       if (version === scan && mode === "Library health") report = result;
     } catch (e) {
       if (version === scan && mode === "Library health") error = String(e);
@@ -584,6 +611,7 @@
       const target = opener;
       if (dialog.open) close();
       say(action === "undo" ? "Change undone" : action === "restore" ? "Resource restored" :
+        action === "merge" ? "Notes merged · both links kept" : action === "merge_trash" ? "Notes merged · duplicate moved to Trash" :
         action === "trash" ? `${ids.length} moved to Trash` : `${ids.length} updated`);
       await refresh();
       await tick();
@@ -1313,6 +1341,9 @@
     </div>
   {:else if mode === "Organize"}
     <p>{chosen.size} selected. Shift-click cards to select a range.</p>
+    {#if chosen.size===2}
+      <button class="option" disabled={working} onclick={() => previewMerge([...chosen])}>Review merge</button>
+    {/if}
     <div class="actions">
       <button class="ghost" disabled={working} onclick={() => organize("favorite","true")}>Favorite</button>
       <button class="ghost" disabled={working} onclick={() => organize("favorite","false")}>Unfavorite</button>
@@ -1323,6 +1354,28 @@
       <button class="ghost" disabled={working || !bulkText.trim()} onclick={() => organize("tags",bulkText)}>Add tags</button>
       <button class="ghost" disabled={working} onclick={() => show("Move to Trash?")}><Trash2 />Move to Trash</button>
     </div>
+  {:else if mode === "Review merge" && plan}
+    <h3>Keep and update</h3>
+    <strong>{plan.keep.title}</strong>
+    <p>{plan.keep.url}</p>
+    <h3>Copy details from</h3>
+    <strong>{plan.other.title}</strong>
+    <p>{plan.other.url}</p>
+    <button class="ghost" disabled={working} onclick={() => plan && previewMerge([plan.other.id,plan.keep.id])}>Swap links</button>
+    <h3>After merging</h3>
+    <p>{plan.result.favorite ? "Favorite · " : ""}{plan.keep.collection || "No collection"} · {plan.result.tags || "No tags"}</p>
+    <p style="white-space: pre-wrap">{plan.result.notes || "No notes"}</p>
+    {#each plan.result.highlights ?? [] as highlight}
+      <blockquote>{highlight.quote}</blockquote>
+      <p style="white-space: pre-wrap">{highlight.annotation}</p>
+    {/each}
+    {#if plan.same}
+      <p>Only tracking parameters differ. Each link keeps its own preview, collection and offline copies. Trash stays on this device and is excluded from backups.</p>
+      <label class="line"><input type="checkbox" disabled={working} bind:checked={discardCopy} style="width:auto" />Move the second link to Trash after merging</label>
+    {:else}
+      <p>These URLs differ. Both links stay in the library. Check that the copied quotes belong with the first link.</p>
+    {/if}
+    <button class="primary" disabled={working} onclick={commitMerge}>{discardCopy ? "Merge and move second to Trash" : "Merge into first and keep both"}</button>
   {:else if mode === "Move to Trash?"}
     <p>Move {current.id ? current.title || current.url : chosen.size + " resources"} to Trash? Restore from Settings at any time. Trash stays on this device and is excluded from backups.</p>
     <button class="primary" disabled={working} onclick={() => organize("trash","",current.id ? [current.id] : [...chosen])}>Move to Trash</button>
@@ -1423,7 +1476,15 @@
           <span style="flex:1">{label}</span><strong>{report[key]}</strong>
         </button>
       {/each}
-      <p>Repeated titles can point to different resources. Inspect each URL and its notes before using Select to organize or move items to Trash.</p>
+      <p>{(report.reusableBytes / 1048576).toFixed(1)} MiB of database space available for reuse. Moving a link to Trash keeps its data on disk.</p>
+      <p>Exact URLs are skipped when saving. For repeated titles, select two links and choose Organize → Review merge. Distinct addresses are kept.</p>
+      {#if report.pairs.length}
+        <h3>Matching URLs after removing tracking parameters</h3>
+        <small>Up to 20 pairs. Choose a pair to review.</small>
+        {#each report.pairs as pair}
+          <button class="option" disabled={working} onclick={() => previewMerge(pair.ids)}>{pair.url}</button>
+        {/each}
+      {/if}
     {:else if !error}
       <p role="status">Checking local records…</p>
     {/if}
@@ -1496,7 +1557,7 @@
   {#if error}<p role="alert">{error}</p>{/if}
 </dialog>
 {#if message}<aside role="status">{message}
-  {#if canUndo && (message.endsWith("moved to Trash") || message.endsWith("updated"))}
+  {#if canUndo && (message.endsWith("moved to Trash") || message.endsWith("updated") || message.startsWith("Notes merged"))}
     <button disabled={working} onclick={() => organize("undo")}>Undo</button>
   {/if}
 </aside>{/if}
