@@ -512,7 +512,8 @@
         }
         say(report);
       }
-      if (cmd === "retry" || cmd === "retry_all") say("Trying again…");
+      if (cmd === "retry") say(res ? `Queued ${res} for retry` : "No eligible links to retry");
+      if (cmd === "retry_all") say("Trying again…");
       if (cmd === "transfer" || cmd === "connect") say(res);
       if (cmd !== "visit" && cmd !== "connect") {
         close();
@@ -1343,6 +1344,9 @@
     </div>
   {:else if mode === "Organize"}
     <p>{chosen.size} selected. Shift-click cards to select a range.</p>
+    <button class="option" disabled={working || offline || switching || chosen.size>1000}
+      onclick={()=>act("retry",{ids:[...chosen]})}>Retry incomplete links in selection</button>
+    <small>Up to 1,000 links. Stash may contact the selected sites. Private addresses are skipped.</small>
     {#if chosen.size===2}
       <button class="option" disabled={working} onclick={() => previewMerge([...chosen])}>Review merge</button>
     {/if}

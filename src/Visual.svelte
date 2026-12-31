@@ -4,11 +4,13 @@
   import Picture from "./Picture.svelte";
 
   let {source, inspect}: {source?:number; inspect:(item:T)=>void} = $props();
-  type Counts = {total:number;processed:number;ready:number};
-  type Match = T & {palette:string[]};
+  type Counts = {total:number;processed:number;ready:number;checked:number;recognized:number;ocrAvailable:boolean};
+  type Match = T & {palette:string[];evidence?:string};
   let stats = $state<Counts>();
   let color = $state("#527bc9");
   let query = $state("");
+  let screenshot = $state("");
+  let reading = $state(false);
   let rows = $state.raw<Match[]>([]);
   let message = $state("");
   let indexing = $state(false);
@@ -19,14 +21,17 @@
 
   async function status() {
     stats = await invoke<Counts>("visual_index",{action:"status",after:0});
-    progress = stats.processed;
+    progress = reading ? stats.checked : stats.processed;
   }
   onMount(() => {
     status().catch(e => message=String(e));
     return () => { live=false; };
   });
 
-  async function index() {
+  async function index(ocr:boolean) {
+    if (!stats) return;
+    reading=ocr;
+    progress=ocr ? stats.checked : stats.processed;
     indexing=true;
     paused=false;
     rows=[];
@@ -34,21 +39,24 @@
     let after=0;
     try {
       while (live && !paused) {
-        const step = await invoke<{count:number;after:number;done:boolean}>("visual_index",{action:"batch",after});
+        const step = await invoke<{count:number;after:number;done:boolean}>("visual_index",{action:ocr?"ocr":"batch",after});
         progress+=step.count;
         if (step.done || !step.after) break;
         after=step.after;
       }
-      if (live) await status();
     } catch(e) { message=String(e); }
-    finally { indexing=false; }
+    finally {
+      if (live) await status().catch(e => message=String(e));
+      indexing=false;
+    }
   }
 
-  async function clear() {
+  async function clear(textOnly:boolean) {
     searching=true;
     try {
-      await invoke("visual_index",{action:"clear",after:0});
+      await invoke("visual_index",{action:textOnly?"clear_text":"clear",after:0});
       rows=[];
+      screenshot="";
       message="";
       await status();
     } catch(e) {message=String(e);}
@@ -61,27 +69,41 @@
     rows=[];
     try {
       const rgb=[1,3,5].map(start => parseInt(color.slice(start,start+2),16));
-      rows=await invoke<Match[]>("visual_search",{source:similar?source:null,color:rgb,query});
+      rows=await invoke<Match[]>("visual_search",{source:similar?source:null,color:rgb,query,screenshot});
       message=rows.length ? (similar ? "Closest layouts and colors" : "Closest palette colors to "+color) : "No indexed previews match.";
     } catch(e) { message=String(e); }
     finally { searching=false; }
   }
 </script>
 
-<p>Index saved previews on this device to compare colors and layouts. Private addresses are excluded. Close to pause. Run again to include new previews.</p>
+<p>Index saved previews on this device to compare colors and layouts. Private addresses are excluded. Closing pauses after the current step. Run again to include new previews.</p>
 {#if stats}
-  <p role="status">{indexing ? progress : stats.processed} of {stats.total} previews checked{indexing ? "" : " · "+stats.ready+" ready"}</p>
+  <p role="status">{indexing && !reading ? progress : stats.processed} of {stats.total} previews checked{indexing ? "" : " · "+stats.ready+" ready"}</p>
+  {#if stats.ready}
+    <p>Optional: read screenshot text locally. This can include sensitive information. Text stays in the unencrypted library until cleared.</p>
+    <p role="status">{indexing && reading ? progress : stats.checked} of {stats.ready} checked for text · {stats.recognized} with text</p>
+    {#if !stats.ocrAvailable}<p>OCR unavailable. Requires the bundled Mac helper or Tesseract with English data on Windows or Linux.</p>{/if}
+  {/if}
   {#if indexing}
-    <progress value={progress} max={Math.max(1,stats.total)}></progress>
+    <progress value={progress} max={Math.max(1,reading ? stats.ready : stats.total)}></progress>
     <button class="ghost" onclick={() => paused=true}>Pause</button>
   {:else}
     <div class="actions">
-      <button class="ghost" disabled={searching || !stats.total} onclick={index}>Index previews</button>
-      <button class="ghost" disabled={searching || !stats.processed} onclick={clear}>Clear visual index</button>
+      <button class="ghost" disabled={searching || !stats.total} onclick={()=>index(false)}>Index previews</button>
+      <button class="ghost" disabled={searching || !stats.processed} onclick={()=>clear(false)}>Clear visual index &amp; text</button>
     </div>
+    {#if stats.ready}
+      <div class="actions">
+        <button class="ghost" disabled={searching || !stats.ocrAvailable || stats.checked>=stats.ready} onclick={()=>index(true)}>Index screenshot text</button>
+        <button class="ghost" disabled={searching || !stats.checked} onclick={()=>clear(true)}>Clear screenshot text</button>
+      </div>
+    {/if}
   {/if}
   {#if stats.ready && !indexing}
     <form onsubmit={(e)=>{e.preventDefault();if(!searching)search(false);}}>
+      {#if stats.recognized}
+        <label>Words in screenshots<input maxlength="256" placeholder="Words to match before ranking by appearance" bind:value={screenshot}/></label>
+      {/if}
       <label>Limit to matching saves<input placeholder="Keyword, site or tag" bind:value={query}/></label>
       <div class="actions">
         <input type="color" aria-label="Target color" bind:value={color}/>
@@ -97,6 +119,7 @@
     <span class="sample"><Picture item={row}/></span>
     <span>{row.title || row.url}
       <small>{row.domain}</small>
+      {#if row.evidence}<small>Screenshot: {row.evidence}</small>{/if}
       <span class="chips" aria-label={row.palette.join(", ")}>
         {#each row.palette as hex}<span style:background={hex} title={hex}></span>{/each}
       </span>
