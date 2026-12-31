@@ -146,7 +146,7 @@ async function search(event) {
 }
 
 // Add notes to one finished capture. The page may have changed since.
-function showItem({ capture, reader, readerImages = [], highlight, notes, fileKind, file }) {
+function showItem({ capture, reader, readerImages = [], highlight, notes, context, fileKind, file }) {
   if (fileKind === "screenshot") capture = "data:image/jpeg;base64," + file;
   byId("scopes").hidden = true;
   byId("hint").textContent = "Review this capture before saving.";
@@ -155,7 +155,12 @@ function showItem({ capture, reader, readerImages = [], highlight, notes, fileKi
   byId("existing").textContent = "An existing link keeps its collection.";
   const preview = document.createElement(capture ? "img" : "blockquote");
   if (capture) Object.assign(preview, { src: capture, alt: "Captured screenshot" });
-  else preview.textContent = reader || (highlight ? notes : "");
+  else if (highlight && context) {
+    const quote = document.createElement("mark");
+    quote.textContent = notes;
+    preview.append(context.prefix, quote, context.suffix);
+    byId("hint").textContent = "Review the highlighted quote and nearby text. Save includes both in Stash and backups.";
+  } else preview.textContent = reader || (highlight ? notes : "");
   rows.append(preview);
   for (const image of readerImages) {
     const picture = document.createElement("img");

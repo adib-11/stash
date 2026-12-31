@@ -12,6 +12,8 @@ import sqlite3
 import sys
 import tempfile
 from threading import Thread
+from urllib.error import HTTPError
+from urllib.request import urlopen
 
 from playwright.sync_api import sync_playwright
 
@@ -191,6 +193,39 @@ def main(tmp):
         menu("details", checked=False)
         print("Notes and collection reached the highlight and image")
 
+        # Review nearby text before sending it. The same quote can occur twice
+        # and script-like source text must stay inert in the review window.
+        quote = "বাংলা 👩‍💻"
+        page.bring_to_front()
+        page.evaluate("""quote => {
+          const article = document.querySelector("article");
+          article.textContent = "<tag> " + quote + " end " + quote + " here";
+          const node = article.firstChild;
+          const range = new Range();
+          range.setStart(node, node.data.lastIndexOf(quote));
+          range.setEnd(node, node.data.lastIndexOf(quote) + quote.length);
+          const selection = getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }""", quote)
+        menu("selection-context", selectionText="The page selection changed")
+        assert "Cannot read nearby text" in badge("!")
+        window = opened(lambda: menu("selection-context", selectionText=quote))
+        assert window.locator("#rows mark").inner_text() == quote
+        assert "<tag> " + quote + " end " in window.locator("#rows blockquote").inner_text()
+        assert window.locator("#rows tag").count() == 0
+        assert len(links()[0][0]["highlights"]) == 1
+        window.close()
+        page.bring_to_front()
+        window = opened(lambda: menu("selection-context", selectionText=quote))
+        window.click("#save")
+        window.get_by_role("button", name="Close").wait_for()
+        saved = links()[0][0]["highlights"][1]
+        assert (saved["quote"], saved["prefix"], saved["suffix"], saved["source"]) == (
+            quote, "<tag> " + quote + " end ", " here", page.url)
+        window.close()
+        print("Reviewed Unicode browser context reached the saved highlight")
+
         # Tab access waits for the dialog. Nothing is listed or saved before an answer.
         window = opened(lambda: menu("review"))
         window.click("#window")
@@ -201,6 +236,21 @@ def main(tmp):
 
         # Library page.
         window = opened(lambda: menu("library"))
+        (site / "tea.html").unlink()
+        try:
+            urlopen(f"http://127.0.0.1:{server.server_port}/tea.html", timeout=5)
+        except HTTPError as error:
+            assert error.code == 404
+        else:
+            raise AssertionError("Deleted source is still served")
+        window.fill("#query", "reader:tea")
+        window.press("#query", "Enter")
+        window.get_by_text("Links found: 1").wait_for()
+        assert window.locator("#results a").get_attribute("href") == base + "/tea.html"
+        with sqlite3.connect(next(home.rglob("library.sqlite"))) as db:
+            assert db.execute("SELECT body FROM reader_versions WHERE body = 'About tea'").fetchone()
+        print("Archived article remains searchable after the original returns 404")
+
         window.fill("#query", "tag:none")
         window.press("#query", "Enter")
         window.get_by_text("Links found: 0").wait_for()

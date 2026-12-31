@@ -36,6 +36,9 @@ chrome.runtime.onInstalled.addListener(async () => {
       id: "selection", title: "Save selected text to Stash", contexts: ["selection"],
     });
     chrome.contextMenus.create({
+      id: "selection-context", title: "Review selected text and nearby text in Stash…", contexts: ["selection"],
+    });
+    chrome.contextMenus.create({
       id: "library", title: "Search Stash library…", contexts: ["action", "page"],
     });
     chrome.contextMenus.create({ id: "fullpage", title: "Save full-page screenshot…", contexts, enabled: screenshots });
@@ -64,7 +67,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   } else if (info.menuItemId === "library") {
     await popup("library");
   } else if (tab && (!info.pageUrl || info.pageUrl === tab.url)) {
-    await save(tab, info.menuItemId, info.selectionText, info.srcUrl);
+    await save(tab, info.menuItemId, info.selectionText, info.srcUrl, info.frameId);
   }
 });
 chrome.action.onClicked.addListener((tab) => save(tab, "page"));
@@ -146,14 +149,16 @@ async function screenshot(tab, mode) {
   }
 }
 
-async function save(tab, mode, selection, srcUrl) {
+async function save(tab, mode, selection, srcUrl, frameId) {
   const badge = (text) => chrome.action.setBadgeText({ tabId: tab.id, text });
   try {
     if (!/^https?:\/\//.test(tab.url)) throw new Error("Open a website first");
     const { details } = await chrome.storage.local.get(defaults);
-    const item = ["region", "fullpage"].includes(mode) ? await screenshot(tab, mode) : await saveItem(tab, mode, selection, srcUrl);
+    const item = ["region", "fullpage"].includes(mode)
+      ? await screenshot(tab, mode)
+      : await saveItem(tab, mode, selection, srcUrl, frameId);
     if (!item) return;
-    if (details || mode === "research") return await review(tab, item);
+    if (details || mode === "research" || mode === "selection-context") return await review(tab, item);
     const res = await chrome.runtime.sendNativeMessage("local.adib.stash", item);
     if (res.error) throw new Error(res.error);
     await badge("✓");
@@ -165,7 +170,7 @@ async function save(tab, mode, selection, srcUrl) {
   }
 }
 
-async function saveItem(tab, mode, selection, srcUrl) {
+async function saveItem(tab, mode, selection, srcUrl, frameId) {
   const item = { url: tab.url };
   if (mode === "review") {
     await requireSameTab(tab);
@@ -174,12 +179,24 @@ async function saveItem(tab, mode, selection, srcUrl) {
   if (mode === "image") {
     if (!/^https?:\/\//.test(srcUrl)) throw new Error("Choose an HTTP or HTTPS image.");
     item.url = srcUrl;
-  } else if (mode === "selection") {
+  } else if (mode === "selection" || mode === "selection-context") {
     if (!selection?.trim()) throw new Error("Select some text first");
     item.title = tab.title;
-    if (selection.length > 12000) throw new Error("Select up to 12,000 characters.");
+    if (selection.length > 24000 || Array.from(selection).length > 12000)
+      throw new Error("Select up to 12,000 characters.");
     item.notes = selection.trim();
     item.highlight = true;
+    if (mode === "selection-context") {
+      if (tab.incognito || frameId)
+        throw new Error("Save the selected text without nearby text in this window or frame.");
+      await requireSameTab(tab);
+      const [capture] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id }, func: selectionContext, args: [selection],
+      });
+      if (!capture?.result)
+        throw new Error("Cannot read nearby text. Select the passage again, or save only the selected text.");
+      item.context = capture.result;
+    }
   } else if (["reader", "complete", "research"].includes(mode)) {
     await requireSameTab(tab);
     const [{ result }] = await chrome.scripting.executeScript({
@@ -250,4 +267,40 @@ function articleCopy(withImages) {
     }
   }
   return { text, images };
+}
+
+// Chrome serializes this function into its isolated world. Bound the context to
+// the two text nodes the user actually selected, avoiding unrelated elements.
+function selectionContext(expected) {
+  const selected = window.getSelection();
+  if (selected?.rangeCount !== 1 || selected.isCollapsed) return null;
+  const range = selected.getRangeAt(0);
+  const canonical = text => text.trim().replace(/\s+/g, " ");
+  if (canonical(range.toString()) !== canonical(expected)) return null;
+  const { startContainer, startOffset, endContainer, endOffset } = range;
+  function readable(node) {
+    const parent = node.parentElement;
+    return node.nodeType === Node.TEXT_NODE && parent && document.body?.contains(parent) &&
+      !parent.isContentEditable && !parent.closest("input, textarea, select, script, style, [hidden]");
+  }
+  if (!readable(startContainer) || !readable(endContainer)) return null;
+
+  const position = [startOffset];
+  for (let node = startContainer; node !== document.body; node = node.parentNode) {
+    let index = 0;
+    for (let previous = node.previousSibling; previous; previous = previous.previousSibling) {
+      if (++index > 10000) return null;
+    }
+    position.push(index);
+    if (position.length > 40) return null;
+  }
+  // Two UTF-16 units per character accommodate non-BMP text without copying a
+  // whole text node merely to count the characters next to the range.
+  const before = startContainer.data.slice(Math.max(0, startOffset - 160), startOffset);
+  const after = endContainer.data.slice(endOffset, endOffset + 160);
+  return {
+    position: position.reverse().join("."),
+    prefix: Array.from(before).slice(-80).join(""),
+    suffix: Array.from(after).slice(0, 80).join(""),
+  };
 }

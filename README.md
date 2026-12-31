@@ -81,6 +81,8 @@ For PDFs, open the saved resource, choose **Archive a local PDF → Choose PDF�
 
 PDFs and full-page screenshots share a 6 MB limit per link across versions and count toward the reader budget. Both are included in backups. Article text is searchable. PDFs and screenshots saved this way do not have text extraction. To use the new capture options, reconnect Stash and reload extension 1.2.
 
+Choose **Review selected text and nearby text in Stash…** to include up to 80 characters on each side of a browser highlight. Check the quote and surrounding text before saving. This option works in ordinary web pages and excludes text inputs and frames. **Save selected text to Stash** saves just the quote.
+
 Choose **Save screenshot region…** from the toolbar or page context menu. Drag over part of the visible page and release to save, or press Escape to cancel. Chromium takes a temporary visible-tab image after selection; the extension sends only the cropped JPEG, URL and title to Stash. Switching tabs, scrolling or resizing can cancel the selection. Turning off screenshots disables region saves too.
 
 In **Read offline**, select text and choose **Highlight selection**. The quote keeps its original URL, capture time, and up to 80 characters on either side. Open **Highlights** to search quotes and annotations or jump to the exact passage in the original copy. Removing that copy leaves the quote and context on the resource, marked **Detached**. Annotate in **Edit resource**; search the library with `has:highlights` or `note:keyword`.
