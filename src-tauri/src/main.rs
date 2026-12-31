@@ -216,8 +216,24 @@ fn give_up(c: &Connection, id: i64, u: &Url, f: Fail) -> R<()> {
 }
 /// Fills an empty title or description, then queues the category, embedding and summary again.
 fn fill(c: &Connection, id: i64, title: &str, description: &str) -> R<()> {
+    fill_details(c, id, title, description, None)
+}
+fn fill_details(
+    c: &Connection,
+    id: i64,
+    title: &str,
+    description: &str,
+    facts: Option<(Vec<String>, i64)>,
+) -> R<()> {
     let mut d = read(c, id)?;
     let mut changed = false;
+    if let Some((details, stamp)) = facts {
+        if !details.is_empty() || d.get("facts").is_some() {
+            d["facts"] = json!(details);
+            d["factsDate"] = json!(stamp);
+            changed = true;
+        }
+    }
     for (k, v) in [
         ("title", short(title, 240)),
         ("description", short(description, 600)),
@@ -733,9 +749,150 @@ fn video_id(u: &Url) -> Option<String> {
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
     .then_some(id)
 }
-fn metadata(u: &Url, video: bool) -> Result<(String, String, String), Fail> {
+// Use only the response already obtained by the preview worker. Store plain
+// text, never page markup or executable embed code.
+fn page_facts(page: &Html, u: &Url) -> Vec<String> {
+    let mut facts = Vec::new();
+    let meta = Selector::parse("meta[content]").unwrap();
+    let mut fields = std::collections::HashMap::new();
+    for element in page.select(&meta).take(256) {
+        let e = element.value();
+        let key = ["property", "name", "itemprop"]
+            .iter()
+            .find_map(|name| e.attr(name))
+            .unwrap_or_default();
+        let value = e.attr("content").unwrap_or_default().trim();
+        if !key.is_empty() && !value.is_empty() {
+            fields.entry(key.to_lowercase()).or_insert(value);
+        }
+    }
+    let first = |keys: &[&str]| keys.iter().find_map(|k| fields.get(*k).copied());
+    if let Some(price) = first(&["product:price:amount", "price", "og:price:amount"]) {
+        let currency = first(&[
+            "product:price:currency",
+            "pricecurrency",
+            "og:price:currency",
+        ])
+        .unwrap_or("");
+        facts.push(short(format!("{price} {currency}").trim(), 45));
+    }
+    for (prefix, keys) in [
+        (
+            "",
+            &[
+                "citation_journal_title",
+                "citation_conference_title",
+                "og:type",
+            ][..],
+        ),
+        (
+            "By ",
+            &[
+                "citation_author",
+                "author",
+                "article:author",
+                "twitter:creator",
+            ],
+        ),
+        (
+            "Published ",
+            &[
+                "citation_publication_date",
+                "article:published_time",
+                "datepublished",
+            ],
+        ),
+        ("DOI ", &["citation_doi"]),
+        (
+            "Duration ",
+            &["duration", "music:duration", "video:duration"],
+        ),
+        ("Version ", &["softwareversion", "version"]),
+        ("Language ", &["programminglanguage"]),
+        ("License ", &["license"]),
+        ("Design ", &["figma:project", "figma:file_type"]),
+        ("Episode ", &["episodenumber"]),
+    ] {
+        if let Some(value) = first(keys).filter(|v| *v != "website") {
+            let unit = if prefix == "Duration " && value.parse::<u64>().is_ok() {
+                " s"
+            } else {
+                ""
+            };
+            facts.push(format!("{prefix}{}{unit}", short(value, 72)));
+        }
+    }
+    if u.host_str() == Some("github.com") {
+        repository_facts(page, &mut facts);
+    } else {
+        let words = page
+            .select(&Selector::parse("article p").unwrap())
+            .flat_map(|p| p.text())
+            .map(|t| t.split_whitespace().count())
+            .sum::<usize>();
+        if words >= 100 {
+            facts.push(format!("~{} min read", words.div_ceil(220)));
+        }
+    }
+    facts.truncate(8);
+    facts
+}
+
+fn repository_facts(page: &Html, facts: &mut Vec<String>) {
+    for (selector, label) in [
+        ("a[href$='/stargazers']", "Stars"),
+        (
+            "a[href*='?l='] span[itemprop='programmingLanguage'], [itemprop='programmingLanguage']",
+            "Language",
+        ),
+        ("a[href*='/blob/'][href*='/LICENSE']", "License"),
+        ("article.markdown-body p", "README"),
+    ] {
+        if let Some(e) = page.select(&Selector::parse(selector).unwrap()).next() {
+            let text = e
+                .text()
+                .flat_map(str::split_whitespace)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !text.is_empty() {
+                facts.push(format!("{label} · {}", short(&text, 120)));
+            }
+        }
+    }
+}
+
+fn video_facts(u: &Url, v: &V) -> Vec<String> {
+    let mut facts = vec![];
+    let channel = s(v, "author_name");
+    if !channel.is_empty() {
+        facts.push(format!("Channel · {}", short(channel, 80)));
+    }
+    for (k, value) in u.query_pairs() {
+        if matches!(k.as_ref(), "t" | "start")
+            && !value.is_empty()
+            && value.len() <= 18
+            && value
+                .chars()
+                .all(|c| c.is_ascii_digit() || "hms".contains(c))
+        {
+            let unit = if value.parse::<u64>().is_ok() {
+                " s"
+            } else {
+                ""
+            };
+            facts.push(format!("Starts at {value}{unit}"));
+            break;
+        }
+    }
+    facts
+}
+
+fn metadata(u: &Url, video: bool) -> PageMetadata {
     if let Some(id) = previews::status(u) {
-        return previews::post(&id);
+        return previews::post(&id).map(|(title, desc, pic)| {
+            let facts = vec![format!("Post by {title}")];
+            (title, desc, pic, facts)
+        });
     }
     if video {
         let mut api = Url::parse("https://www.youtube.com/oembed").unwrap();
@@ -750,10 +907,19 @@ fn metadata(u: &Url, video: bool) -> Result<(String, String, String), Fail> {
                 s(&v, "title").into(),
                 format!("Video by {}", s(&v, "author_name")),
                 s(&v, "thumbnail_url").into(),
+                video_facts(u, &v),
             ));
         }
     }
     let bytes = fetch(u.clone(), 1500000)?;
+    if bytes.starts_with(b"%PDF-") {
+        return Ok((
+            u.path().rsplit('/').next().unwrap_or_default().into(),
+            String::new(),
+            String::new(),
+            vec!["PDF".into()],
+        ));
+    }
     if bytes.starts_with(b"\x89PNG")
         || bytes.starts_with(b"\xff\xd8")
         || bytes.starts_with(b"GIF8")
@@ -763,6 +929,12 @@ fn metadata(u: &Url, video: bool) -> Result<(String, String, String), Fail> {
             u.path().rsplit('/').next().unwrap_or_default().into(),
             String::new(),
             u.to_string(),
+            image::ImageReader::new(std::io::Cursor::new(&bytes))
+                .with_guessed_format()
+                .ok()
+                .and_then(|reader| reader.into_dimensions().ok())
+                .map(|(w, h)| vec![format!("{w} × {h} px")])
+                .unwrap_or_default(),
         ));
     }
     let page = Html::parse_document(&String::from_utf8_lossy(&bytes));
@@ -790,6 +962,7 @@ fn metadata(u: &Url, video: bool) -> Result<(String, String, String), Fail> {
         if shell(&title) { String::new() } else { title },
         short(
             &first(&[
+                "meta[name=citation_abstract]",
                 "meta[name=description]",
                 "meta[property='og:description']",
                 "article p",
@@ -809,6 +982,11 @@ fn metadata(u: &Url, video: bool) -> Result<(String, String, String), Fail> {
             "article figure img[src]",
             "main figure img[src]",
         ]),
+        if shell(&get("title")) {
+            vec![]
+        } else {
+            page_facts(&page, u)
+        },
     ))
 }
 /// The text that the category, embedding and summary are made from.
@@ -873,7 +1051,7 @@ struct FetchJob {
     video: bool,
 }
 
-type PageMetadata = Result<(String, String, String), Fail>;
+type PageMetadata = Result<(String, String, String, Vec<String>), Fail>;
 
 fn pending_fetch(c: &Connection, active: &[String], at: i64) -> R<Option<FetchJob>> {
     if active.len() >= MAX_FETCHES {
@@ -1041,13 +1219,13 @@ fn loaded(
     )
     .map_err(err)?;
     match page {
-        Ok((title, description, _)) => {
+        Ok((title, description, _, facts)) => {
             tx.execute(
                 "UPDATE links SET stage=1,tries=0,due=0,note='' WHERE id=? AND stage=0",
                 [id],
             )
             .map_err(err)?;
-            fill(&tx, id, &title, &description)?;
+            fill_details(&tx, id, &title, &description, Some((facts, now)))?;
         }
         Err(Fail::Retry | Fail::Limited) if postpone(&tx, id, now)? => {}
         Err(f) => {
@@ -1453,6 +1631,42 @@ mod tests {
         );
     }
     #[test]
+    fn source_specific_preview_facts() {
+        let doc = Html::parse_document(
+            r#"<meta property="product:price:amount" content="35"><meta property="product:price:currency" content="EUR"><meta name="citation_author" content="Zoë"><meta name="citation_doi" content="10.123/test"><meta itemprop="duration" content="125"><meta itemprop="softwareVersion" content="v4">"#,
+        );
+        assert_eq!(
+            page_facts(&doc, &clean("example.com").unwrap()),
+            [
+                "35 EUR",
+                "By Zoë",
+                "DOI 10.123/test",
+                "Duration 125 s",
+                "Version v4"
+            ]
+        );
+        let repo = Html::parse_document(
+            r#"<a href="/a/b/stargazers">24</a><span itemprop="programmingLanguage">Rust</span><article class="markdown-body"><p>Offline notes</p></article>"#,
+        );
+        assert_eq!(
+            page_facts(&repo, &clean("github.com/a/b").unwrap()),
+            ["Stars · 24", "Language · Rust", "README · Offline notes"]
+        );
+        assert_eq!(
+            video_facts(
+                &clean("youtu.be/abcdefghijk?t=95").unwrap(),
+                &json!({"author_name":"A"})
+            ),
+            ["Channel · A", "Starts at 95 s"]
+        );
+        assert!(page_facts(&Html::parse_document(""), &clean("a.com").unwrap()).is_empty());
+        let mut c = library(&[json!({"url":"a.com"})]);
+        let mut page = found("A", "B").unwrap();
+        page.3 = vec!["Article".into()];
+        loaded(&mut c, 1, &clean("a.com").unwrap(), Ok(page), "", 123, None).unwrap();
+        assert_eq!(read(&c, 1).unwrap()["facts"], json!(["Article"]));
+    }
+    #[test]
     fn preview_routes() {
         assert_eq!(
             previews::status(&clean("mobile.twitter.com/i/web/status/123?foo=1").unwrap())
@@ -1555,8 +1769,8 @@ mod tests {
         let rows = list(c, "").unwrap();
         s(rows.iter().find(|x| x["id"] == id).unwrap(), "state").into()
     }
-    fn found(title: &str, description: &str) -> Result<(String, String, String), Fail> {
-        Ok((title.into(), description.into(), String::new()))
+    fn found(title: &str, description: &str) -> PageMetadata {
+        Ok((title.into(), description.into(), String::new(), vec![]))
     }
     #[test]
     fn limit_retries_and_missing_pages_have_distinct_outcomes() {

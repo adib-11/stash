@@ -55,9 +55,15 @@
     date: number;
     stage: number;
     pictureRevision: number;
+    facts?: string[];
+    factsDate?: number;
     revision: number;
     state: string;
   };
+  function sourceDetails(item: Partial<Item>): string[] {
+    if (!Array.isArray(item.facts)) return [];
+    return item.facts.filter(f => typeof f === "string").slice(0,8).map(f => f.slice(0,160));
+  }
   import { choices, loadTimes, recent, weeklySeed, type Choice } from "./discovery";
   let pick = $state<Choice>("random");
   let project = $state("");
@@ -921,7 +927,7 @@
                   {#if x.kind === "Video"}<Play
                     />{:else if x.kind === "Post"}<AtSign
                     />{:else if x.kind === "Code"}<Code />{:else}<Globe
-                    />{/if}{x.domain}
+                    />{/if}{x.domain}{#if sourceDetails(x).length} · {sourceDetails(x)[0]}{/if}
                 </div>
                 <strong>{x.title || x.url}</strong>
                 <p>
@@ -1088,6 +1094,12 @@
     <Picture item={current as Item} />
     <h2>{current.title || current.domain}</h2>
     <small>{current.url}</small>
+    {#if sourceDetails(current).length}
+      <section class="source-facts" aria-label="Source details">
+        <small>Source details{current.factsDate ? " · captured " + date(current.factsDate) : ""}</small>
+        <ul>{#each sourceDetails(current) as detail}<li>{detail}</li>{/each}</ul>
+      </section>
+    {/if}
     {#if current.summary}<p><Sparkles /> {current.summary}</p>{/if}
     {#if current.description !== current.summary}<p>
         {current.description || ""}
