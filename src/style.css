@@ -14,6 +14,8 @@
   --soft: #0000000a;
   --shadow: 0 14px 32px -14px #251d1720, 0 2px 4px #251d1707;
   --orange: #ff641a;
+  --focus: #c94a00;
+  --alert: #c23c0e;
 }
 .dark {
   color-scheme: dark;
@@ -23,6 +25,8 @@
   --edge: #ffffff20;
   --muted: #bab9b4;
   --soft: #ffffff10;
+  --focus: var(--orange);
+  --alert: #ff8a5c;
 }
 body {
   margin: 0;
@@ -93,7 +97,7 @@ button:disabled {
 button:focus-visible,
 input:focus-visible,
 textarea:focus-visible {
-  outline: 2px solid var(--orange);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 svg {
@@ -176,8 +180,9 @@ nav .active,
   flex: 1;
   outline: 0;
 }
-.search:focus-within {
-  border-color: #ff732f;
+.search:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 .search button {
   padding: 6px;
@@ -653,7 +658,7 @@ aside {
   box-shadow: var(--shadow);
 }
 [role="alert"] {
-  color: #ce4112;
+  color: var(--alert);
   margin-top: 12px;
 }
 .setup {
@@ -811,12 +816,27 @@ dialog li {
 .card:focus-visible {
   outline-offset: -4px;
 }
+/* Separate the outline from any preview behind it. */
+.tools .round:focus-visible {
+  box-shadow: 0 0 0 6px var(--bg);
+}
+@media (prefers-contrast: more) {
+  :root {
+    --muted: var(--text);
+    --edge: var(--text);
+    --panel: var(--bg);
+    --focus: var(--text);
+  }
+}
 @media (forced-colors: active) {
   button:focus-visible {
     outline-color: Highlight;
   }
   [aria-pressed="true"], [aria-current="page"] {
     border: 2px solid ButtonText;
+  }
+  .quick-result[aria-selected="true"] {
+    border: 2px solid Highlight;
   }
 }
 .history {
@@ -828,7 +848,7 @@ dialog li {
   height: 36px;
   border-radius: 10px;
 }
-.history button:disabled {
+.history button[aria-disabled="true"] {
   opacity: 0.4;
   cursor: default;
 }
@@ -844,7 +864,7 @@ dialog li {
   position: sticky;
   top: 8px;
   z-index: 2;
-  background: var(--panel);
+  background: var(--bg);
   box-shadow: var(--shadow);
   border-radius: 18px;
   padding: 10px;
@@ -936,3 +956,7 @@ aside button { text-decoration: underline; }
 .discover details[open] { flex-basis: 100%; }
 .discover label { display: inline-flex; align-items: center; gap: 6px; }
 .discover input[type=checkbox] { width: auto; }
+/* At high zoom a sticky bar would cover most of the cards. */
+@media (max-height: 450px) {
+  .selection { position: static; }
+}

@@ -78,10 +78,10 @@
 
 <p>Index saved previews on this device to compare colors and layouts. Private addresses are excluded. Closing pauses after the current step. Run again to include new previews.</p>
 {#if stats}
-  <p role="status">{indexing && !reading ? progress : stats.processed} of {stats.total} previews checked{indexing ? "" : " · "+stats.ready+" ready"}</p>
+  <p role="status" aria-live={indexing ? "off" : "polite"}>{indexing && !reading ? progress : stats.processed} of {stats.total} previews checked{indexing ? "" : " · "+stats.ready+" ready"}</p>
   {#if stats.ready}
     <p>Optional: read screenshot text locally. This can include sensitive information. Text stays in the unencrypted library until cleared.</p>
-    <p role="status">{indexing && reading ? progress : stats.checked} of {stats.ready} checked for text · {stats.recognized} with text</p>
+    <p role="status" aria-live={indexing ? "off" : "polite"}>{indexing && reading ? progress : stats.checked} of {stats.ready} checked for text · {stats.recognized} with text</p>
     {#if !stats.ocrAvailable}<p>OCR unavailable. Requires the bundled Mac helper or Tesseract with English data on Windows or Linux.</p>{/if}
   {/if}
   {#if indexing}
