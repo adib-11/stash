@@ -451,6 +451,16 @@ fn edit(id: i64, input: V) -> R<()> {
         .map_err(err)?;
     edit_record(tx, id, input)
 }
+fn highlight_key(h: &V) -> (&str, &str, Option<u64>, bool, &str) {
+    (
+        s(h, "quote"),
+        s(h, "snapshot"),
+        h["start"].as_u64(),
+        h["detached"] == true,
+        s(h, "source"),
+    )
+}
+
 fn edit_record(tx: rusqlite::Transaction<'_>, id: i64, input: V) -> R<()> {
     let mut d = read(&tx, id)?;
     if input.get("category").is_some()
@@ -464,18 +474,18 @@ fn edit_record(tx: rusqlite::Transaction<'_>, id: i64, input: V) -> R<()> {
     {
         d["reading"] = json!(status);
     }
-    // Apply annotation edits by quote identity so a browser capture arriving
+    // Apply annotation edits by passage identity so a browser capture arriving
     // while this dialog is open cannot be lost.
     if let (Some(existing), Some(edits)) = (
         d["highlights"].as_array_mut(),
         input["highlights"].as_array(),
     ) {
-        let by_quote: std::collections::HashMap<_, _> = edits
+        let by_passage: std::collections::HashMap<_, _> = edits
             .iter()
-            .map(|h| (s(h, "quote"), s(h, "annotation")))
+            .map(|h| (highlight_key(h), s(h, "annotation")))
             .collect();
         for h in existing {
-            if let Some(note) = by_quote.get(s(h, "quote")) {
+            if let Some(note) = by_passage.get(&highlight_key(h)) {
                 h["annotation"] = json!(note);
             }
         }

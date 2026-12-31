@@ -1,10 +1,19 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  type Version = {id:number; captured:number; bytes:number; pinned:boolean; text:string};
-  type Report = {versions:Version[]; used:number; mib:number};
-  let {id,title,highlights=[]}: {id:number;title:string;highlights?:{quote:string;annotation:string}[]} = $props();
+  import Quote from "./Quote.svelte";
+  import { locate, selectedPassage, type Highlight, type Passage } from "./highlights";
+  type Version = {snapshot:string; id:number; captured:number; bytes:number; pinned:boolean; text:string};
+  type Report = {highlights:Highlight[]|null; versions:Version[]; used:number; mib:number};
+  let {id,title,changed}: {id:number;title:string;changed:()=>void} = $props();
+  let article=$state<HTMLElement>();
+  let focus=$state<Passage>();
+  let status=$state("");
   let report=$state.raw<Report>();
+  let filter=$state("");
+  let highlights=$derived((report?.highlights ?? [])
+    .filter(h=>[h.quote,h.annotation].some(value=>value.toLowerCase().includes(filter.trim().toLowerCase())))
+    .map(h=>({h,original:locate(h,report?.versions ?? [])})));
   let current=$state(0);
   let selected=$derived(report?.versions.find(row=>row.id===current));
   let budget=$state(128);
@@ -14,22 +23,49 @@
   let find=$state("");
   let parts=$derived(find.trim() && selected ? selected.text.split(find.trim()) : []);
   const stamp=(time:number)=>new Date(time*1000).toLocaleString();
-  async function update(action:string,value=0){
+  function saveSelection(){
+    const selection=selected && article && selectedPassage(article,selected);
+    if(!selection){
+      status="Select a passage in the article first.";
+      return;
+    }
+    void update("highlight",current,selection);
+  }
+  async function reveal(version:Version, h:Highlight){
+    current=version.id;
+    confirmRemoval=false;
+    find="";
+    focus={start:h.start!,quote:h.quote,snapshot:version.snapshot};
+    await tick();
+    article?.querySelector("mark")?.scrollIntoView({block:"center"});
+  }
+  async function update(action:string,value=0,selection?:Passage){
     if(pending)return;
     pending=true;
+    status="";
     error="";
     try{
-      const result=await invoke<Report>("reader_view",{id,action,value});
+      const result=await invoke<Report>("reader_view",{id,action,value,selection});
       report=result;
       budget=result.mib;
       if(!result.versions.some(row=>row.id===current)) current=result.versions[0]?.id ?? 0;
       confirmRemoval=false;
+      if(action==="remove" || action==="highlight") {
+        changed();
+        focus=selection;
+        if(selection){
+          filter="";
+          find="";
+          window.getSelection()?.removeAllRanges();
+          status="Highlight saved. Add an annotation in Edit resource.";
+        }
+      }
     }catch(e){error=String(e);}
     finally{pending=false;}
   }
   onMount(()=>{void update("view");});
 </script>
-{#if error}<p role="alert">{error}</p>{/if}
+{#if error && !selected}<p role="alert">{error}</p>{/if}
 {#if report}
   <details open={!id}>
     <summary>Reader storage · {(report.used/1048576).toFixed(2)} of {report.mib} MiB</summary>
@@ -44,7 +80,7 @@
   {:else if selected}
     <h3>{title}</h3>
     <label>Version
-      <select bind:value={current} disabled={pending} onchange={()=>confirmRemoval=false}>
+      <select bind:value={current} disabled={pending} onchange={()=>{confirmRemoval=false; focus=undefined; status="";}}>
         {#each report.versions as v}<option value={v.id}>{stamp(v.captured)} · {Math.ceil(v.bytes/1024)} KiB {v.pinned?"· Pinned":""}</option>{/each}
       </select>
     </label>
@@ -55,28 +91,40 @@
       {/if}
     </div>
     {#if confirmRemoval && !selected.pinned}
-      <p>Permanently remove this copy from {stamp(selected.captured)}? This frees {selected.bytes} bytes from your text budget. The bookmark and notes stay.</p>
+      <p>Permanently remove this copy from {stamp(selected.captured)}? This frees {selected.bytes} bytes from your text budget. The bookmark and notes stay. Highlights from this copy keep their context but become detached.</p>
       <button class="primary" disabled={pending} onclick={()=>update("remove",current)}>Remove this copy</button>
     {/if}
-    {#if highlights.length}
+    {#if report.highlights?.length}
       <details>
-        <summary>Highlights ({highlights.length})</summary>
-        {#each highlights as h}
-          <blockquote>{h.quote}</blockquote>
+        <summary>Highlights ({report.highlights.length})</summary>
+        <label>Search quotes and annotations<input type="search" bind:value={filter}/></label>
+        {#each highlights as {h,original}}
+          <Quote highlight={h} />
           {#if h.annotation}<p>{h.annotation}</p>{/if}
-          {#if selected.text.includes(h.quote)}
-            <button class="ghost" onclick={()=>find=h.quote}>Highlight in text</button>
+          {#if original}
+            <button class="ghost" disabled={pending} onclick={()=>reveal(original,h)}>
+              {original.id===current?"Show passage":"Show in original copy"}
+            </button>
+          {:else if h.snapshot}
+            {#if !h.detached}<small>Detached · Original passage unavailable</small>{/if}
+          {:else if selected.text.includes(h.quote)}
+            <button class="ghost" onclick={()=>{focus=undefined;find=h.quote}}>Highlight in text</button>
           {:else}<small>No exact match in this version</small>{/if}
-        {/each}
+        {:else}<p>No matching highlights.</p>{/each}
       </details>
     {/if}
-    <label>Find exact text<input bind:value={find}/></label>
+    <label>Find exact text<input bind:value={find} oninput={()=>focus=undefined}/></label>
     {#if find.trim()}<small>{parts.length-1} matches</small>{/if}
-    <article>{#if parts.length>1 && parts.length<=501}{#each parts as part,i}{#if i}<mark>{find.trim()}</mark>{/if}{part}{/each}{:else}{selected.text}{/if}</article>
+    <div class="selection">
+      <button class="primary" disabled={pending} onmousedown={e=>e.preventDefault()} onclick={saveSelection}>Highlight selection</button>
+      <div role="status">{status || error}</div>
+    </div>
+    <article bind:this={article}>{#if focus && focus.snapshot===selected.snapshot}{selected.text.slice(0,focus.start)}<mark>{focus.quote}</mark>{selected.text.slice(focus.start+focus.quote.length)}{:else if parts.length>1 && parts.length<=501}{#each parts as part,i}{#if i}<mark>{find.trim()}</mark>{/if}{part}{/each}{:else}{selected.text}{/if}</article>
   {:else}<p>No offline versions remain.</p>{/if}
 {:else if pending}<p>Loading local text…</p>{/if}
 <style>
-  article {white-space:pre-wrap;overflow-wrap:anywhere;font-size:17px;line-height:1.65;margin-block:18px}
+  .selection {position:sticky;top:0;background:var(--bg);padding:8px 0;z-index:1;font-size:14px}
+  article {user-select:text;white-space:pre-wrap;overflow-wrap:anywhere;font-size:17px;line-height:1.65;margin-block:18px}
   summary {cursor:pointer}
   details {margin-block:12px}
 </style>
