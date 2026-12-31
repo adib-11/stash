@@ -37,7 +37,9 @@
   } from "@lucide/svelte";
   import Windowed from "./Windowed.svelte";
   import Picture from "./Picture.svelte";
+  import Suggestions from "./Suggestions.svelte";
   type Item = {
+    confirmTopic?: boolean;
     id: number;
     url: string;
     domain: string;
@@ -978,6 +980,18 @@
           placeholder="What made this worth saving?"
           bind:value={current.notes}></textarea>
       </label>
+      {#if current.id}
+        <Suggestions id={current.id} domain={current.domain ?? ""} folder={current.collection ?? ""}
+          apply={(field,value) => {
+            if (field === "tags") {
+              const tags = (current.tags ?? "").split(",").map(t => t.trim()).filter(Boolean);
+              if (!tags.some(t => t.toLowerCase() === value.toLowerCase())) current.tags = [...tags,value].join(", ");
+            } else {
+              current[field] = value;
+              if (field === "category") current.confirmTopic = true;
+            }
+          }} />
+      {/if}
       <button class="primary" disabled={working || (!current.id && !linkCount)}>
         <Check />{current.id
           ? "Save changes"

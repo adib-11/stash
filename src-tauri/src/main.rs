@@ -36,7 +36,10 @@ fn db() -> R<Connection> {
 }
 fn init(mut c: Connection) -> R<Connection> {
     c.busy_timeout(Duration::from_secs(5)).map_err(err)?;
-    if schema_version(&c)? == 4 && library::vectors_current(&c, ai::embedding_model())? {
+    if schema_version(&c)? == 4
+        && c.table_exists(None, "filing_rules").map_err(err)?
+        && library::vectors_current(&c, ai::embedding_model())?
+    {
         return Ok(c);
     }
     let tx = c
@@ -70,6 +73,10 @@ fn init(mut c: Connection) -> R<Connection> {
     if schema_version(&tx)? == 1 {
         tx.execute_batch(library::MIGRATE).map_err(err)?;
     }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS filing_rules(domain TEXT PRIMARY KEY,folder TEXT NOT NULL)",
+    )
+    .map_err(err)?;
     library::migrate_vectors(&tx, ai::embedding_model())?;
     if schema_version(&tx)? < 4 {
         library::index_fields(&tx)?;
@@ -332,6 +339,9 @@ fn save(c: &Connection, v: V) -> R<bool> {
         .map(|b| preview(&b))
         .unwrap_or_default();
     let mut data = json!({"url":u.as_str(),"domain":h,"kind":kind,"title":short(s(&v,"title"),240),"description":short(s(&v,"description"),600),"notes":s(&v,"notes"),"tags":s(&v,"tags"),"collection":s(&v,"collection"),"favorite":false,"date":now()});
+    if s(&v, "collection").trim().is_empty() {
+        data["collection"] = json!(library::destination(c, h)?);
+    }
     if !thumb.is_empty() {
         // The browser already captured this tab, possibly signed in.
         data["previewAttempt"] = json!(1)
@@ -400,7 +410,15 @@ fn edit(id: i64, input: V) -> R<()> {
     let tx = c
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(err)?;
+    edit_record(tx, id, input)
+}
+fn edit_record(tx: rusqlite::Transaction<'_>, id: i64, input: V) -> R<()> {
     let mut d = read(&tx, id)?;
+    if input.get("category").is_some()
+        && (input["category"] != d["category"] || input["confirmTopic"] == true)
+    {
+        d["manualTopic"] = json!(true);
+    }
     let before = short(&body(&d), 380);
     for k in [
         "favorite",
@@ -1043,6 +1061,9 @@ fn finish(
         return Ok(());
     }
     for (k, v) in patch.as_object().unwrap() {
+        if k == "category" && now["manualTopic"] == true {
+            continue;
+        }
         // Only replace a topic that Stash picked itself.
         let auto = k == "category" && (now[k] == now["kind"] || s(&now, k) == topic(&now));
         if s(&now, k).is_empty() || auto {
@@ -1313,6 +1334,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             launcher::launcher_key,
             library::quick_search,
+            library::suggestions,
+            library::filing_rule,
             library::page,
             library::retry_all,
             library::library_health,

@@ -651,6 +651,144 @@ fn card(c: &Connection, id: i64, ai: bool) -> R<Option<V>> {
 }
 
 // The launcher does not issue total/group scans or interrupt the library view.
+pub(super) fn destination(c: &Connection, domain: &str) -> R<String> {
+    use rusqlite::OptionalExtension;
+    let mut st = c
+        .prepare_cached("SELECT folder FROM filing_rules WHERE domain=?")
+        .map_err(err)?;
+    Ok(st
+        .query_row([domain], |r| r.get(0))
+        .optional()
+        .map_err(err)?
+        .unwrap_or_default())
+}
+
+fn set_rule(c: &Connection, id: i64, folder: &str) -> R<()> {
+    let d = super::read(c, id)?;
+    let domain = super::s(&d, "domain");
+    if domain.is_empty() || folder.len() > 512 {
+        return Err("Choose a valid site and a shorter collection.".into());
+    }
+    if folder.trim().is_empty() {
+        c.execute("DELETE FROM filing_rules WHERE domain=?", [domain])
+            .map_err(err)?;
+    } else {
+        c.execute(
+            "INSERT OR REPLACE INTO filing_rules(domain,folder) VALUES(?,?)",
+            [domain, folder.trim()],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn filing_rule(id: i64, folder: String) -> R<()> {
+    tauri::async_runtime::spawn_blocking(move || set_rule(&db()?, id, &folder))
+        .await
+        .map_err(err)?
+}
+
+fn suggested_tags(d: &V) -> Vec<&str> {
+    let text = super::body(d).to_lowercase();
+    let words: std::collections::HashSet<_> =
+        text.split(|ch: char| !ch.is_alphanumeric()).collect();
+    let mut tags: Vec<_> = [
+        "Rust",
+        "Python",
+        "JavaScript",
+        "TypeScript",
+        "Svelte",
+        "React",
+        "Vue",
+        "SQLite",
+        "Swift",
+        "Docker",
+        "Kotlin",
+        "GoLang",
+        "Figma",
+        "CSS",
+        "HTML",
+        "WebGL",
+        "Tutorial",
+        "Podcast",
+        "Documentation",
+        "Research",
+        "Article",
+        "Interview",
+        "Course",
+    ]
+    .into_iter()
+    .filter(|name| words.contains(name.to_lowercase().as_str()))
+    .collect();
+    if super::s(d, "kind") != "Website" {
+        tags.push(super::s(d, "kind"));
+    }
+    if super::s(d, "url")
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_lowercase()
+        .ends_with(".pdf")
+    {
+        tags.push("PDF");
+    }
+    tags
+}
+
+fn ideas(c: &Connection, id: i64) -> R<V> {
+    use super::{s, topic};
+    let d = super::read(c, id)?;
+    let domain = s(&d, "domain");
+    let title = s(&d, "title").trim();
+    let tags = suggested_tags(&d);
+    let mut related = vec![];
+    let mut folders = vec![];
+    // Query indexed fields only. Bound candidates before inspecting card metadata.
+    for (field, value) in [
+        ("title", title),
+        ("domain", domain),
+        ("category", topic(&d)),
+    ] {
+        if !value.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        let term = format!("{field}:\"{}\"", value.replace('"', "\"\""));
+        let mut st=c.prepare_cached("SELECT idx.rowid,idx.title,idx.url,cards.folder
+            FROM idx JOIN cards ON cards.id=idx.rowid JOIN links ON links.id=cards.id
+            WHERE idx MATCH ? AND idx.rowid<>? AND links.note<>'private' ORDER BY idx.rowid DESC LIMIT 8").map_err(err)?;
+        let mut rows = st.query(rusqlite::params![term, id]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let other: i64 = row.get(0).map_err(err)?;
+            let label: Option<String> = row.get(1).map_err(err)?;
+            let url: String = row.get(2).map_err(err)?;
+            let folder: Option<String> = row.get(3).map_err(err)?;
+            if let Some(f) =
+                folder.filter(|f| !f.is_empty() && f != s(&d, "collection") && !folders.contains(f))
+            {
+                folders.push(f);
+            }
+            if related.len() < 5 && !related.iter().any(|r: &V| r["id"] == other) {
+                let duplicate = !title.is_empty()
+                    && label
+                        .as_deref()
+                        .is_some_and(|t| t.trim().eq_ignore_ascii_case(title));
+                related.push(json!({"id":other,"url":url,"label":label.filter(|t|!t.is_empty()).unwrap_or(url),"duplicate":duplicate}));
+            }
+        }
+    }
+    folders.truncate(4);
+    Ok(
+        json!({"topic":topic(&d),"tags":tags,"folders":folders,"related":related,"rule":destination(c,domain)?}),
+    )
+}
+
+#[tauri::command]
+pub async fn suggestions(id: i64) -> R<V> {
+    tauri::async_runtime::spawn_blocking(move || with_reader(|c| ideas(c, id)))
+        .await
+        .map_err(err)?
+}
 fn quick_hits(c: &Connection, query: &str) -> R<Vec<V>> {
     let parts = Matches::new(&Request {
         query: query.into(),
@@ -1045,6 +1183,41 @@ mod tests {
         assert_eq!(query("tag:design"), json!([]));
     }
 
+    #[test]
+    fn local_ideas_and_site_rules_respect_user_edits() {
+        let mut c = fixture(2);
+        c.execute_batch("UPDATE links SET data=json_set(data,'$.title','Rust tutorial','$.collection','') WHERE id=2;
+        UPDATE links SET data=json_set(data,'$.title','Rust tutorial') WHERE id=1;").unwrap();
+        let out = super::ideas(&c, 2).unwrap();
+        assert_eq!(out["tags"], json!(["Rust", "Tutorial"]));
+        assert_eq!(out["folders"], json!(["Shared"]));
+        assert_eq!(out["related"][0]["duplicate"], true);
+        super::set_rule(&c, 2, "Work").unwrap();
+        save(&c, json!({"url":"example.org/new"})).unwrap();
+        save(
+            &c,
+            json!({"url":"example.org/explicit","collection":"Mine"}),
+        )
+        .unwrap();
+        save(&c, json!({"url":"other.org/new"})).unwrap();
+        assert_eq!(crate::read(&c, 3).unwrap()["collection"], "Work");
+        assert_eq!(crate::read(&c, 4).unwrap()["collection"], "Mine");
+        assert_eq!(crate::read(&c, 5).unwrap()["collection"], "");
+        super::set_rule(&c, 2, "").unwrap();
+        assert_eq!(super::destination(&c, "example.org").unwrap(), "");
+        crate::edit_record(
+            c.transaction().unwrap(),
+            2,
+            json!({"category":"Development"}),
+        )
+        .unwrap();
+        crate::requeue(&c, &[2]).unwrap();
+        super::index_fields(&c).unwrap();
+        super::migrate_vectors(&c, "new model").unwrap();
+        let before = crate::read(&c, 2).unwrap();
+        crate::finish(&mut c, 2, 0, 3, &before, json!({"category":"Other"}), None).unwrap();
+        assert_eq!(crate::read(&c, 2).unwrap()["category"], "Development");
+    }
     #[test]
     fn quick_results_are_bounded() {
         let c = fixture(90);
