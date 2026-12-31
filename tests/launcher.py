@@ -30,12 +30,21 @@ const rows = Array.from({length:48}, (_,i) => ({
   pictureRevision:0, favorite:false, revision:1, state:""
 }));
 let shown = rows;
+window.queue = {limit:4, maximum:12, metadata:3, renders:1, total:10,
+  paused:false, offline:false, onBattery:false, batteryPause:false};
 window.__TAURI_INTERNALS__ = {
   transformCallback(callback){ return callback; },
   async invoke(cmd,args) {
     if (cmd === 'plugin:event|listen' && args.event === 'quick-search') window.summon = args.handler;
     if (cmd === 'ai_status') return {ready:true,running:false};
     if (cmd === 'network_mode') return false;
+    if (cmd === 'preview_queue') {
+      if (args.value === 7) throw Error('Settings are read-only');
+      if (args.value) queue.limit = args.value;
+      if ('paused' in args) queue.paused = args.paused;
+      if ('battery' in args) queue.batteryPause = args.battery;
+      return {...queue};
+    }
     if (cmd === 'quick_search') return shown.slice(0,8);
     if (cmd === 'page') return {
       ids:shown.map(x => x.id), total:shown.length, groups:[['Design',1]], size:shown.length,
@@ -201,6 +210,36 @@ def exercise(page):
     launch()
     press("Escape")
     restored()
+
+    page.get_by_title("Library settings").click()
+    page.get_by_text("Network access ·").click()
+    previews = page.get_by_role("region", name="Background previews")
+    says = lambda text: previews.get_by_role("status").filter(has_text=text).wait_for()
+    says("Getting previews.")
+    bar = previews.get_by_role("progressbar", name="Finished previews")
+    assert bar.evaluate("p => [p.value, p.max]") == [6, 10]
+    toggle = previews.get_by_role("button", name="Pause previews")
+    toggle.focus()
+    press("Enter")
+    says("Previews are paused.")
+    page.wait_for_selector("button:focus >> text=Resume previews")
+    press("Enter")
+    says("Getting previews.")
+    pages = previews.get_by_label("Simultaneous page downloads")
+    pages.select_option("8")
+    page.wait_for_function("queue.limit === 8 && !queue.paused")
+    page.evaluate("queue.onBattery = true")
+    says("pages load one at a time")
+    previews.get_by_label("Pause on battery power").check()
+    says("paused on battery power")
+    page.evaluate("Object.assign(queue, {onBattery:false, offline:true})")
+    says("wait until network access resumes")
+    page.evaluate("Object.assign(queue, {offline:false, metadata:0, renders:0})")
+    says("All previews are finished.")
+    assert bar.count() == 0
+    pages.select_option("7")
+    previews.get_by_role("alert").filter(has_text="read-only").wait_for()
+    assert pages.input_value() == "8"
     assert not errors, errors
 
 
@@ -212,4 +251,4 @@ with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, dir
         exercise(browser.new_page())
         browser.close()
     server.shutdown()
-print("Quick search actions, focus, paste, conflict and disable passed")
+print("Quick search actions, focus, paste, conflict, disable and preview controls passed")

@@ -23,6 +23,66 @@ pub fn command(bin: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
+/// Whether the computer runs on battery. Unknown counts as mains power.
+pub fn on_battery() -> bool {
+    use std::{sync::Mutex, time::Instant};
+    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    // Tests must not depend on the charger.
+    if cfg!(test) {
+        return false;
+    }
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    match *last {
+        Some((at, known)) if at.elapsed() < Duration::from_secs(20) => known,
+        _ => {
+            let found = discharging();
+            *last = Some((Instant::now(), found));
+            found
+        }
+    }
+}
+#[cfg(target_os = "macos")]
+fn discharging() -> bool {
+    command("/usr/bin/pmset")
+        .args(["-g", "batt"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("'Battery Power'"))
+}
+#[cfg(target_os = "linux")]
+fn discharging() -> bool {
+    power_supply(std::path::Path::new("/sys/class/power_supply"))
+}
+/// Mice and keyboards also list batteries, with the scope "Device".
+#[cfg(any(target_os = "linux", test))]
+fn power_supply(dir: &std::path::Path) -> bool {
+    fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        let is = |name: &str, value: &str| {
+            fs::read_to_string(e.path().join(name)).is_ok_and(|v| v.trim() == value)
+        };
+        is("type", "Battery") && is("status", "Discharging") && !is("scope", "Device")
+    })
+}
+#[cfg(windows)]
+fn discharging() -> bool {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Status {
+        ac: u8,
+        flag: u8,
+        percent: u8,
+        saver: u8,
+        seconds: u32,
+        full: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemPowerStatus(status: *mut Status) -> i32;
+    }
+    let mut status = Status::default();
+    // SAFETY: the struct has the documented SYSTEM_POWER_STATUS layout and outlives the call.
+    unsafe { GetSystemPowerStatus(&mut status) != 0 && status.ac == 0 }
+}
+
 pub fn visit(url: &Url) -> R<()> {
     #[cfg(windows)]
     let mut cmd = command("explorer.exe");
@@ -184,6 +244,30 @@ pub fn connect() -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_computer_battery_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let supply = |name: &str, files: &[(&str, &str)]| {
+            fs::create_dir_all(dir.path().join(name)).unwrap();
+            for (file, text) in files {
+                fs::write(dir.path().join(name).join(file), format!("{text}\n")).unwrap();
+            }
+        };
+        assert!(!power_supply(&dir.path().join("missing")));
+        supply("AC", &[("type", "Mains"), ("online", "0")]);
+        supply(
+            "mouse",
+            &[
+                ("type", "Battery"),
+                ("status", "Discharging"),
+                ("scope", "Device"),
+            ],
+        );
+        supply("BAT0", &[("type", "Battery"), ("status", "Charging")]);
+        assert!(!power_supply(dir.path()));
+        supply("BAT0", &[("status", "Discharging")]);
+        assert!(power_supply(dir.path()));
+    }
     #[test]
     fn native_origin_and_storage() {
         assert!(root().is_absolute() && root().ends_with(HOST));

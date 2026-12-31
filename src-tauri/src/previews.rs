@@ -121,6 +121,11 @@ fn page(out: &str) -> Option<Shot> {
         },
     })
 }
+/// The browser counts toward the limit of the site it opens.
+fn render_at(host: &str, input: &str) -> Option<String> {
+    let _destination = Slot::host(host);
+    render(input)
+}
 fn capture(u: &Url) -> Result<Shot, Fail> {
     // Without a browser there is nothing to wait for. Retry works once one is installed.
     #[cfg(not(target_os = "macos"))]
@@ -128,7 +133,7 @@ fn capture(u: &Url) -> Result<Shot, Fail> {
         return Ok(Shot::default());
     }
     if let Some(id) = status(u) {
-        let out = render(&id).ok_or(Fail::Retry)?;
+        let out = render_at("platform.twitter.com", &id).ok_or(Fail::Retry)?;
         let result: V = serde_json::from_str(&out).map_err(|_| Fail::Retry)?;
         let mut outcome = Ok(Shot::default());
         for value in result["images"].as_array().into_iter().flatten().take(3) {
@@ -162,26 +167,34 @@ fn capture(u: &Url) -> Result<Shot, Fail> {
             })
         };
     }
-    let failure = match fetch(u.clone(), 65536) {
-        Ok(bytes)
+    let mut site = u.clone();
+    let failure = match fetch_page(u.clone(), 65536) {
+        Ok((bytes, _))
             if !String::from_utf8_lossy(&bytes)
                 .to_lowercase()
                 .contains("<html") =>
         {
             return Ok(Shot::default());
         }
-        Ok(_) => Fail::Retry,
+        Ok((_, redirect)) => {
+            site = redirect.unwrap_or(site);
+            Fail::Retry
+        }
         // The macOS helper refuses private addresses and HTTP errors itself, so it can still try
         // pages that are too slow for, or closed to, a plain request. Chromium cannot do that.
         Err(f) if cfg!(target_os = "macos") => f,
         Err(f) => return Err(f),
     };
-    let out = render(u.as_str()).ok_or(failure)?;
+    let out = render_at(site.host_str().unwrap_or_default(), u.as_str()).ok_or(failure)?;
     page(&out).ok_or(Fail::Final)
 }
 
 fn next(c: &Connection, now: i64) -> Option<(i64, String)> {
-    c.query_row(&format!("SELECT id,url FROM links INDEXED BY pending_render WHERE stage>0 AND due<=? AND ((thumb='' AND json_extract(data,'$.previewAttempt') IS NULL) OR {NEEDS_TEXT}) ORDER BY id DESC LIMIT 1"),[now],|r|Ok((r.get(0)?,r.get(1)?))).ok()
+    let sql = format!("SELECT id,url FROM links INDEXED BY pending_render WHERE stage>0 AND due<=? AND ((thumb='' AND json_extract(data,'$.previewAttempt') IS NULL) OR {NEEDS_TEXT}) ORDER BY id DESC LIMIT 1");
+    [NOW, now].into_iter().find_map(|due| {
+        c.query_row(&sql, [due], |r| Ok((r.get(0)?, r.get(1)?)))
+            .ok()
+    })
 }
 /// Stores a render, or schedules another attempt.
 fn store(c: &mut Connection, id: i64, u: &Url, shot: Result<Shot, Fail>, now: i64) -> R<()> {
@@ -291,36 +304,115 @@ mod tests {
     }
 }
 
-// Zero stops admission to both queues. Already running work drains normally.
-pub(super) fn limit(dir: &std::path::Path) -> usize {
+/// Tests and measurements vary one budget at a time. The app always uses the default.
+pub(super) fn budget(_name: &str, default: usize) -> usize {
+    #[cfg(test)]
+    if let Some(n) = std::env::var(format!("STASH_{_name}"))
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return n;
+    }
+    default
+}
+
+// Settings are files, so they survive a restart and apply to every Stash window.
+const PAUSED: &str = "preview-paused";
+const BATTERY: &str = "preview-battery-pause";
+/// Settings that cannot be read stop previews instead of ignoring the user's choice.
+fn marked(dir: &std::path::Path, name: &str) -> bool {
+    dir.join(name).try_exists().unwrap_or(true)
+}
+fn mark(dir: &std::path::Path, name: &str, on: bool) -> R<()> {
+    if on {
+        return fs::write(dir.join(name), b"").map_err(err);
+    }
+    match fs::remove_file(dir.join(name)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(err(e)),
+        _ => Ok(()),
+    }
+}
+/// The chosen number of simultaneous pages. 0.4.0 stored zero for paused.
+fn chosen(dir: &std::path::Path) -> usize {
     match fs::read_to_string(dir.join("preview-limit")) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => MAX_FETCHES,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => DEFAULT_FETCHES,
         Ok(value) => value.parse::<usize>().unwrap_or(0).min(MAX_FETCHES),
         Err(_) => 0,
     }
 }
-fn configure(dir: &std::path::Path, value: usize) -> R<()> {
-    if value > MAX_FETCHES {
+/// Pages that may load now. Zero stops admission to both queues, and running work drains.
+pub(super) fn limit(dir: &std::path::Path) -> usize {
+    allowed(dir, platform::on_battery())
+}
+fn allowed(dir: &std::path::Path, battery: bool) -> usize {
+    if marked(dir, PAUSED) || battery && marked(dir, BATTERY) {
+        return 0;
+    }
+    chosen(dir).min(if battery { 1 } else { MAX_FETCHES })
+}
+fn configure(
+    dir: &std::path::Path,
+    value: Option<usize>,
+    paused: Option<bool>,
+    battery: Option<bool>,
+) -> R<()> {
+    if value.is_some_and(|v| !(1..=MAX_FETCHES).contains(&v)) {
         return Err("Invalid preview limit".into());
     }
-    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
-    write!(temp, "{value}").map_err(err)?;
-    temp.persist(dir.join("preview-limit")).map_err(err)?;
+    let mut value = value;
+    if chosen(dir) == 0 {
+        // Keep an older pause while moving it to its own setting.
+        mark(dir, PAUSED, true)?;
+        value = value.or(Some(DEFAULT_FETCHES));
+    }
+    if let Some(value) = value {
+        let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
+        write!(temp, "{value}").map_err(err)?;
+        temp.persist(dir.join("preview-limit")).map_err(err)?;
+    }
+    if let Some(on) = paused {
+        mark(dir, PAUSED, on)?;
+    }
+    if let Some(on) = battery {
+        mark(dir, BATTERY, on)?;
+    }
     Ok(())
 }
-fn counts(c: &Connection) -> R<(i64, i64)> {
+fn counts(c: &Connection) -> R<(i64, i64, i64)> {
     c.query_row(&format!("SELECT
        (SELECT count(*) FROM links INDEXED BY pending_fetch WHERE stage=0),
-       (SELECT count(*) FROM links INDEXED BY pending_render WHERE stage>0 AND ((thumb='' AND json_extract(data,'$.previewAttempt') IS NULL) OR {NEEDS_TEXT}))"),[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)
+       (SELECT count(*) FROM links INDEXED BY pending_render WHERE stage>0 AND ((thumb='' AND json_extract(data,'$.previewAttempt') IS NULL) OR {NEEDS_TEXT})),
+       (SELECT count(*) FROM links)"),[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)
 }
 #[tauri::command]
-pub async fn preview_queue(value: Option<usize>) -> R<V> {
-    tauri::async_runtime::spawn_blocking(move || with_reader(|c| {
-        let dir=root();
-        if let Some(value)=value { configure(&dir,value)?; }
-        let (metadata, renders)=counts(c)?;
-        Ok(json!({"limit":limit(&dir),"metadata":metadata,"renders":renders,"maximum":MAX_FETCHES}))
-    })).await.map_err(err)?
+pub async fn preview_queue(
+    value: Option<usize>,
+    paused: Option<bool>,
+    battery: Option<bool>,
+) -> R<V> {
+    tauri::async_runtime::spawn_blocking(move || {
+        with_reader(|c| {
+            let dir = root();
+            if value.is_some() || paused.is_some() || battery.is_some() {
+                configure(&dir, value, paused, battery)?;
+            }
+            let (metadata, renders, total) = counts(c)?;
+            let limit = chosen(&dir);
+            Ok(json!({
+                "limit": if limit == 0 { DEFAULT_FETCHES } else { limit },
+                "maximum": MAX_FETCHES,
+                "paused": limit == 0 || marked(&dir, PAUSED),
+                "offline": network::blocked(),
+                "onBattery": platform::on_battery(),
+                "batteryPause": marked(&dir, BATTERY),
+                "metadata": metadata,
+                "renders": renders,
+                "total": total,
+            }))
+        })
+    })
+    .await
+    .map_err(err)?
 }
 
 #[cfg(test)]
@@ -334,17 +426,19 @@ mod queue_tests {
         for host in ["a.org", "b.org", "c.org"] {
             save(&c, json!({"url":host})).unwrap();
         }
-        assert_eq!(counts(&c).unwrap(), (3, 0));
+        assert_eq!(counts(&c).unwrap(), (3, 0, 3));
         let (tx, rx) = std::sync::mpsc::sync_channel(4);
         let mut hosts = vec![];
-        assert_eq!(limit(dir), MAX_FETCHES);
-        configure(dir, 0).unwrap();
+        assert_eq!(limit(dir), DEFAULT_FETCHES);
+        configure(dir, Some(6), Some(true), None).unwrap();
         assert!(network::permit_at(dir).is_some());
         dispatch_fetches(&c, &mut hosts, &tx, |_, _| panic!("paused"), dir).unwrap();
         assert!(hosts.is_empty());
-        assert!(configure(dir, MAX_FETCHES + 1).is_err());
+        assert!(configure(dir, Some(MAX_FETCHES + 1), None, None).is_err());
         assert_eq!(limit(dir), 0);
-        configure(dir, 1).unwrap();
+        configure(dir, None, Some(false), None).unwrap();
+        assert_eq!(limit(dir), 6);
+        configure(dir, Some(1), None, None).unwrap();
         dispatch_fetches(
             &c,
             &mut hosts,
@@ -360,49 +454,137 @@ mod queue_tests {
         ));
         c.execute("UPDATE links SET stage=1 WHERE id=1", [])
             .unwrap();
-        assert_eq!(counts(&c).unwrap(), (2, 1));
+        assert_eq!(counts(&c).unwrap(), (2, 1, 3));
+    }
+    #[test]
+    fn battery_reduces_or_pauses_previews() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert_eq!(allowed(dir, false), DEFAULT_FETCHES);
+        assert_eq!(allowed(dir, true), 1);
+        configure(dir, None, None, Some(true)).unwrap();
+        assert_eq!(allowed(dir, true), 0);
+        assert_eq!(allowed(dir, false), DEFAULT_FETCHES);
+        configure(dir, None, Some(true), Some(false)).unwrap();
+        assert_eq!((allowed(dir, true), allowed(dir, false)), (0, 0));
+    }
+    #[test]
+    fn older_pause_survives_until_resumed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::write(dir.join("preview-limit"), "0").unwrap();
+        assert_eq!(limit(dir), 0);
+        configure(dir, Some(3), None, None).unwrap();
+        assert_eq!(limit(dir), 0);
+        configure(dir, None, Some(false), None).unwrap();
+        assert_eq!(limit(dir), 3);
+        fs::write(dir.join("preview-limit"), "0").unwrap();
+        configure(dir, None, Some(false), None).unwrap();
+        assert_eq!(limit(dir), DEFAULT_FETCHES);
+    }
+    #[test]
+    fn retries_and_edits_survive_a_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let open = || init(Connection::open(tmp.path().join("library.sqlite")).unwrap()).unwrap();
+        let c = open();
+        for host in ["old.org", "mid.org", "new.org"] {
+            save(&c, json!({"url":host})).unwrap();
+        }
+        c.execute_batch("UPDATE links SET due=9000,tries=2")
+            .unwrap();
+        let running = {
+            c.execute("UPDATE links SET due=0 WHERE id=1", []).unwrap();
+            pending_fetch(&c, &[], 0).unwrap().unwrap()
+        };
+        c.execute("UPDATE links SET due=9000 WHERE id=1", [])
+            .unwrap();
+        assert_eq!(retry_selection(&c, &[1]).unwrap(), [1]);
+        c.execute(
+            "UPDATE links SET data=json_set(data,'$.title','Mine') WHERE id=1",
+            [],
+        )
+        .unwrap();
+        drop(c);
+
+        let mut c = open();
+        let page = |title: &str| Ok((title.into(), "Words".into(), String::new(), vec![]));
+        // A result from before the restart no longer matches the card.
+        loaded(
+            &mut c,
+            1,
+            &running.url,
+            page("Old"),
+            "",
+            0,
+            Some(running.revision),
+        )
+        .unwrap();
+        let job = pending_fetch(&c, &[], 10_000).unwrap().unwrap();
+        assert_eq!(job.id, 1);
+        loaded(
+            &mut c,
+            1,
+            &job.url,
+            page("Theirs"),
+            "",
+            0,
+            Some(job.revision),
+        )
+        .unwrap();
+        assert_eq!(s(&read(&c, 1).unwrap(), "title"), "Mine");
+        // The retry also goes first in the browser queue, then gives up its place.
+        c.execute("UPDATE links SET stage=1,due=0 WHERE id>1", [])
+            .unwrap();
+        assert_eq!(next(&c, 0).unwrap().0, 1);
+        store(&mut c, 1, &job.url, Err(Fail::Retry), 0).unwrap();
+        assert_eq!(next(&c, 0).unwrap().0, 3);
     }
 }
 
 // Redirects, oEmbed and CDN requests from unrelated bookmarks can converge.
 // Hold just one destination at a time, releasing it before the next hop.
 use std::sync::{Condvar, Mutex};
-static HOSTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static CLAIMS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static AVAILABLE: Condvar = Condvar::new();
-pub(super) struct Destination(String);
-impl Destination {
-    pub(super) fn acquire(host: &str) -> Self {
-        let host = host
-            .trim_end_matches('.')
-            .trim_start_matches("www.")
-            .to_owned();
-        let active = HOSTS.lock().unwrap_or_else(|e| e.into_inner());
-        let mut active = AVAILABLE
-            .wait_while(active, |hosts| hosts.contains(&host))
+/// Hosts and shared budgets in use. Budget names start with "#", so they never match a host.
+pub(super) struct Slot(String);
+impl Slot {
+    pub(super) fn host(host: &str) -> Self {
+        Self::claim(host.trim_end_matches('.').trim_start_matches("www."), 1)
+    }
+    pub(super) fn claim(name: &str, limit: usize) -> Self {
+        let claims = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut claims = AVAILABLE
+            .wait_while(claims, |all| {
+                all.iter().filter(|n| *n == name).count() >= limit
+            })
             .unwrap_or_else(|e| e.into_inner());
-        active.push(host.clone());
-        Self(host)
+        claims.push(name.to_owned());
+        Self(name.to_owned())
     }
 }
-impl Drop for Destination {
+impl Drop for Slot {
     fn drop(&mut self) {
-        HOSTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|h| h != &self.0);
+        let mut claims = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = claims.iter().position(|n| *n == self.0) {
+            claims.swap_remove(i);
+        }
         AVAILABLE.notify_all();
     }
+}
+pub(super) fn busy() -> Vec<String> {
+    CLAIMS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 #[cfg(test)]
 #[test]
 fn shared_media_hosts_wait_without_blocking_other_hosts() {
-    let first = Destination::acquire("cdn.example.org");
+    let first = Slot::host("cdn.example.org");
     let (tx, rx) = std::sync::mpsc::channel();
     thread::scope(|scope| {
         scope.spawn(move || {
-            let _other = Destination::acquire("different.example.org");
+            let _other = Slot::host("different.example.org");
             tx.send(1).unwrap();
-            let _same = Destination::acquire("www.cdn.example.org.");
+            let _same = Slot::host("www.cdn.example.org.");
             tx.send(2).unwrap();
         });
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
@@ -434,4 +616,20 @@ fn post_context_uses_supplied_embed_only() {
         Vec::<String>::new()
     );
     assert_eq!(post_details(&json!({}), "2"), Err(Fail::Final));
+}
+
+#[test]
+fn budgets_admit_only_their_limit() {
+    let first = Slot::claim("#test", 2);
+    let _second = Slot::claim("#test", 2);
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            let _third = Slot::claim("#test", 2);
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(40)).is_err());
+        drop(first);
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    });
 }
