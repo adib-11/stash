@@ -30,6 +30,7 @@ jobs:
           persist-credentials: false
       - run: bash tests/pr-checks.sh
       - run: bash tests/package.sh
+      - run: python3 -m unittest discover -s tests -p test_chromium.py
       - id: changes
         if: github.event_name == 'pull_request'
         run: bash .github/pr-checks.sh >> "$GITHUB_OUTPUT"
