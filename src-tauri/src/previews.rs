@@ -180,17 +180,18 @@ fn store(c: &mut Connection, id: i64, u: &Url, shot: Result<Shot, Fail>, now: i6
 pub fn worker() -> R<()> {
     let mut c = db()?;
     loop {
-        let done = next(&c, now()).is_some_and(|(id, raw)| {
-            let Some(_permit) = network::permit() else {
-                return false;
-            };
-            clean(&raw)
-                .and_then(|u| {
-                    let shot = capture(&u);
-                    store(&mut c, id, &u, shot, now())
-                })
-                .is_ok()
-        });
+        let done = limit(&root()) > 0
+            && next(&c, now()).is_some_and(|(id, raw)| {
+                let Some(_permit) = network::permit() else {
+                    return false;
+                };
+                clean(&raw)
+                    .and_then(|u| {
+                        let shot = capture(&u);
+                        store(&mut c, id, &u, shot, now())
+                    })
+                    .is_ok()
+            });
         if !done {
             thread::sleep(Duration::from_secs(2))
         }
@@ -252,4 +253,125 @@ mod tests {
         assert!(read(&c, 1).unwrap()["previewAttempt"].is_null());
         assert!(page("not json").is_none());
     }
+}
+
+// Zero stops admission to both queues. Already running work drains normally.
+pub(super) fn limit(dir: &std::path::Path) -> usize {
+    match fs::read_to_string(dir.join("preview-limit")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => MAX_FETCHES,
+        Ok(value) => value.parse::<usize>().unwrap_or(0).min(MAX_FETCHES),
+        Err(_) => 0,
+    }
+}
+fn configure(dir: &std::path::Path, value: usize) -> R<()> {
+    if value > MAX_FETCHES {
+        return Err("Invalid preview limit".into());
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
+    write!(temp, "{value}").map_err(err)?;
+    temp.persist(dir.join("preview-limit")).map_err(err)?;
+    Ok(())
+}
+fn counts(c: &Connection) -> R<(i64, i64)> {
+    c.query_row(&format!("SELECT
+       (SELECT count(*) FROM links INDEXED BY pending_fetch WHERE stage=0),
+       (SELECT count(*) FROM links INDEXED BY pending_render WHERE stage>0 AND ((thumb='' AND json_extract(data,'$.previewAttempt') IS NULL) OR {NEEDS_TEXT}))"),[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)
+}
+#[tauri::command]
+pub async fn preview_queue(value: Option<usize>) -> R<V> {
+    tauri::async_runtime::spawn_blocking(move || with_reader(|c| {
+        let dir=root();
+        if let Some(value)=value { configure(&dir,value)?; }
+        let (metadata, renders)=counts(c)?;
+        Ok(json!({"limit":limit(&dir),"metadata":metadata,"renders":renders,"maximum":MAX_FETCHES}))
+    })).await.map_err(err)?
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+    #[test]
+    fn limits_survive_reopen_and_pause_only_previews() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let c = init(Connection::open_in_memory().unwrap()).unwrap();
+        for host in ["a.org", "b.org", "c.org"] {
+            save(&c, json!({"url":host})).unwrap();
+        }
+        assert_eq!(counts(&c).unwrap(), (3, 0));
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let mut hosts = vec![];
+        assert_eq!(limit(dir), MAX_FETCHES);
+        configure(dir, 0).unwrap();
+        assert!(network::permit_at(dir).is_some());
+        dispatch_fetches(&c, &mut hosts, &tx, |_, _| panic!("paused"), dir).unwrap();
+        assert!(hosts.is_empty());
+        assert!(configure(dir, MAX_FETCHES + 1).is_err());
+        assert_eq!(limit(dir), 0);
+        configure(dir, 1).unwrap();
+        dispatch_fetches(
+            &c,
+            &mut hosts,
+            &tx,
+            |_, _| (Err(Fail::Limited), String::new()),
+            dir,
+        )
+        .unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap().1,
+            Err(Fail::Limited)
+        ));
+        c.execute("UPDATE links SET stage=1 WHERE id=1", [])
+            .unwrap();
+        assert_eq!(counts(&c).unwrap(), (2, 1));
+    }
+}
+
+// Redirects, oEmbed and CDN requests from unrelated bookmarks can converge.
+// Hold just one destination at a time, releasing it before the next hop.
+use std::sync::{Condvar, Mutex};
+static HOSTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static AVAILABLE: Condvar = Condvar::new();
+pub(super) struct Destination(String);
+impl Destination {
+    pub(super) fn acquire(host: &str) -> Self {
+        let host = host
+            .trim_end_matches('.')
+            .trim_start_matches("www.")
+            .to_owned();
+        let active = HOSTS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = AVAILABLE
+            .wait_while(active, |hosts| hosts.contains(&host))
+            .unwrap_or_else(|e| e.into_inner());
+        active.push(host.clone());
+        Self(host)
+    }
+}
+impl Drop for Destination {
+    fn drop(&mut self) {
+        HOSTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|h| h != &self.0);
+        AVAILABLE.notify_all();
+    }
+}
+#[cfg(test)]
+#[test]
+fn shared_media_hosts_wait_without_blocking_other_hosts() {
+    let first = Destination::acquire("cdn.example.org");
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            let _other = Destination::acquire("different.example.org");
+            tx.send(1).unwrap();
+            let _same = Destination::acquire("www.cdn.example.org.");
+            tx.send(2).unwrap();
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        assert!(rx.recv_timeout(Duration::from_millis(40)).is_err());
+        drop(first);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
+    });
 }

@@ -698,6 +698,7 @@ fn fetch(mut u: Url, limit: u64) -> Result<Vec<u8>, Fail> {
         if !matches!(u.scheme(), "http" | "https") || u.port().is_some() {
             return Err(Fail::Final);
         }
+        let _destination = previews::Destination::acquire(host);
         let addrs: Vec<_> = (host, u.port_or_known_default().ok_or(Fail::Final)?)
             .to_socket_addrs()
             .map_err(|_| Fail::Retry)?
@@ -1085,22 +1086,56 @@ struct FetchJob {
 
 type PageMetadata = Result<(String, String, String, Vec<String>), Fail>;
 
+use std::sync::atomic::{AtomicI64, Ordering as AtomicOrder};
+static PRIORITY: AtomicI64 = AtomicI64::new(0);
 fn pending_fetch(c: &Connection, active: &[String], at: i64) -> R<Option<FetchJob>> {
+    let id = PRIORITY.load(AtomicOrder::Relaxed);
+    if id > 0 {
+        if let Some(job) = fetch_candidate(c, active, at, id)? {
+            return Ok(Some(job));
+        }
+        let waiting: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM links WHERE id=? AND stage=0 AND due<=?)",
+                params![id, at],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if !waiting {
+            let _ = PRIORITY.compare_exchange(id, 0, AtomicOrder::Relaxed, AtomicOrder::Relaxed);
+        }
+    }
+    fetch_candidate(c, active, at, 0)
+}
+fn fetch_candidate(
+    c: &Connection,
+    active: &[String],
+    at: i64,
+    priority: i64,
+) -> R<Option<FetchJob>> {
     if active.len() >= MAX_FETCHES {
         return Ok(None);
     }
-    let mut stmt = c
-        .prepare_cached(
-            "SELECT links.id,revision,url,coalesce(json_extract(data,'$.domain'),''),kind
+    let sql = "SELECT links.id,revision,url,coalesce(json_extract(data,'$.domain'),''),kind
         FROM links INDEXED BY pending_fetch JOIN cards USING(id)
         WHERE stage=0 AND due<=?1 AND coalesce(json_extract(data,'$.domain'),'')
           NOT IN (SELECT value FROM json_each(?2))
-        ORDER BY links.id DESC",
-        )
-        .map_err(err)?;
-    let mut rows = stmt
-        .query(params![at, json!(active).to_string()])
-        .map_err(err)?;
+        ORDER BY links.id DESC";
+    let focused;
+    let mut stmt = if priority > 0 {
+        focused = sql.replace("WHERE stage=0", "WHERE links.id=?3 AND stage=0");
+        c.prepare_cached(&focused)
+    } else {
+        c.prepare_cached(sql)
+    }
+    .map_err(err)?;
+    let hosts = json!(active).to_string();
+    let mut rows = if priority > 0 {
+        stmt.query(params![at, hosts, priority])
+    } else {
+        stmt.query(params![at, hosts])
+    }
+    .map_err(err)?;
     while let Some(row) = rows.next().map_err(err)? {
         let Ok(url) = clean(&row.get::<_, String>(2).map_err(err)?) else {
             continue;
@@ -1152,12 +1187,16 @@ fn dispatch_fetches(
     load: fn(&Url, bool) -> (PageMetadata, String),
     dir: &std::path::Path,
 ) -> R<()> {
-    while let Some(job) = pending_fetch(c, active, now())? {
+    while active.len() < previews::limit(dir) {
+        let Some(job) = pending_fetch(c, active, now())? else {
+            break;
+        };
         let Some(permit) = network::permit_at(dir) else {
             break;
         };
         let reply = send.clone();
         let host = job.host.clone();
+        let dispatched = job.id;
         thread::Builder::new()
             .name("stash-metadata".into())
             .spawn(move || {
@@ -1167,6 +1206,8 @@ fn dispatch_fetches(
                 let _ = reply.send((job, page, pic));
             })
             .map_err(err)?;
+        let _ =
+            PRIORITY.compare_exchange(dispatched, 0, AtomicOrder::Relaxed, AtomicOrder::Relaxed);
         active.push(host);
     }
     Ok(())
@@ -1348,7 +1389,11 @@ fn retry(ids: Vec<i64>) -> R<()> {
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(err)?;
     requeue(&tx, &ids)?;
-    tx.commit().map_err(err)
+    tx.commit().map_err(err)?;
+    if let [id] = ids.as_slice() {
+        PRIORITY.store(*id, AtomicOrder::Relaxed);
+    }
+    Ok(())
 }
 fn worker(app: tauri::AppHandle) -> R<()> {
     let mut c = db()?;
@@ -1616,6 +1661,7 @@ fn main() {
             retry,
             ai::ai_status,
             network::network_mode,
+            previews::preview_queue,
             ai::ai_setup
         ])
         .run(tauri::generate_context!())
@@ -2061,6 +2107,10 @@ mod tests {
         for url in ["other.org", "example.org/1", "www.example.org/2"] {
             save(&c, json!({"url":url})).unwrap();
         }
+        assert_eq!(fetch_candidate(&c, &[], 0, 1).unwrap().unwrap().id, 1);
+        assert!(fetch_candidate(&c, &["other.org".into()], 0, 1)
+            .unwrap()
+            .is_none());
         let job = pending_fetch(&c, &[], 0).unwrap().unwrap();
         assert_eq!(job.id, 3);
         assert_eq!(
