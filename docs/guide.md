@@ -20,6 +20,16 @@ Stash is free and has no paid Apple or Microsoft signing certificate, so your co
 - **Windows:** run the setup file. If SmartScreen appears, click **More info → Run anyway**.
 - **Linux:** open the `.deb` with your software installer. For the AppImage, allow it to run as a program in its file properties, then open it.
 
+### Update or recover Stash
+
+Choose **Settings → Check for Updates…** or **Help → Check for Updates…** in the native menu. Stash checks the public GitHub release at launch and periodically unless you turn off automatic checks or work offline. **Remind Me Later** hides the notice for one day. A manual check shows a skipped version again.
+
+1. Make a [manual backup](#encrypt-a-manual-backup), then quit Stash. Keep a copy of the closed data directory if you want to preserve device settings and models.
+2. Open the [Stash release page](https://github.com/adib-11/stash/releases/latest) and download the installer for your system and its `SHA256SUMS.txt`. Match the filename and SHA-256 before opening it. Use `shasum -a 256 <file>` on macOS, `sha256sum <file>` on Linux, or `Get-FileHash <file> -Algorithm SHA256` in PowerShell. If the hash differs, download a fresh copy and check again.
+3. Replace the app in its existing location or upgrade it through your package manager. Open Stash and verify that your links, previews and offline copies are present. For an app that moved, use **Connect Chrome** again if browser capture stops working.
+
+If the new app fails to open, quit it and keep a copy of the current data directory. Reinstall the previous release and restore the matching pre-upgrade data directory before opening it. An older version may not read a library that a newer version migrated. Keep the newer library copy for a future retry.
+
 ### Turn on AI
 
 Click **Set up** on the AI card in Stash. It downloads 1.14 GB once, then writes summaries, picks topics and lets you search by meaning. An interrupted download continues where it stopped. There is no account, API key or fee, and everything runs on your computer. Links you saved earlier are processed too.
