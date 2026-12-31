@@ -1,3 +1,5 @@
+mod signed;
+
 use crate::{err, network, platform, root, R};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,13 @@ const EVENT: &str = "check-app-update";
 const RELEASES: &str = "https://github.com/adib-11/stash/releases/tag/";
 const LATEST: &str = "https://api.github.com/repos/adib-11/stash/releases/latest";
 const MAX_RESPONSE: u64 = 512 * 1024;
+
+pub fn enable_signed_updater(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
+    if signed::KEY.is_some_and(|key| !key.trim().is_empty()) {
+        return builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    builder
+}
 
 pub fn menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::default(app)?;
@@ -60,6 +69,7 @@ pub enum Update {
         version: String,
         notes: String,
         bytes: Option<u64>,
+        installable: bool,
     },
     Offline,
 }
@@ -103,6 +113,7 @@ fn select(release: Release, current: Version, asset: Option<&str>) -> R<Update> 
             .chars()
             .take(16_000)
             .collect(),
+        installable: false,
         bytes: release
             .assets
             .into_iter()
@@ -158,10 +169,23 @@ fn check(dir: &Path) -> R<Update> {
 }
 
 #[tauri::command]
-pub async fn check_app_update() -> R<Update> {
-    tauri::async_runtime::spawn_blocking(|| check(&root()))
+pub async fn check_app_update(app: AppHandle) -> R<Update> {
+    let mut update = tauri::async_runtime::spawn_blocking(|| check(&root()))
         .await
-        .map_err(err)?
+        .map_err(err)??;
+    if let Update::Available { installable, .. } = &mut update {
+        *installable = signed::available(&app);
+    }
+    Ok(update)
+}
+
+#[tauri::command]
+pub async fn install_app_update(
+    app: AppHandle,
+    version: String,
+    progress: tauri::ipc::Channel<signed::Progress>,
+) -> R<()> {
+    signed::install(app, version, progress).await
 }
 
 #[tauri::command]

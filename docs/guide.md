@@ -24,6 +24,8 @@ Stash is free and has no paid Apple or Microsoft signing certificate, so your co
 
 Choose **Settings → Check for Updates…** or **Help → Check for Updates…** in the native menu. Stash checks the public GitHub release at launch and periodically unless you turn off automatic checks or work offline. **Remind Me Later** hides the notice for one day. A manual check shows a skipped version again.
 
+When **Download and install** is available, back up your library, then choose it to download and verify the signed update. Follow the restart instructions when installation finishes. Use the manual steps below if the button is unavailable or you installed Stash through a package manager.
+
 1. Make a [manual backup](#encrypt-a-manual-backup), then quit Stash. Keep a copy of the closed data directory if you want to preserve device settings and models.
 2. Open the [Stash release page](https://github.com/adib-11/stash/releases/latest) and download the installer for your system and its `SHA256SUMS.txt`. Match the filename and SHA-256 before opening it. Use `shasum -a 256 <file>` on macOS, `sha256sum <file>` on Linux, or `Get-FileHash <file> -Algorithm SHA256` in PowerShell. If the hash differs, download a fresh copy and check again.
 3. Replace the app in its existing location or upgrade it through your package manager. Open Stash and verify that your links, previews and offline copies are present. For an app that moved, use **Connect Chrome** again if browser capture stops working.

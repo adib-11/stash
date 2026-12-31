@@ -153,14 +153,29 @@ def updates(page):
     const baseInvoke = window.__TAURI_INTERNALS__.invoke;
     window.updateChecks = 0;
     window.releaseVersion = '0.7.1';
+    window.installCount = 0;
+    window.__TAURI_INTERNALS__.unregisterCallback = () => {};
     window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
       if (cmd === 'network_mode') return window.offline ?? false;
       if (cmd === 'check_app_update') {
         ++updateChecks;
         if (window.updateFails) throw Error('Unavailable');
         if (window.updateCurrent) return {status:'current', version:'0.7.0'};
-        return {status:'available', version:releaseVersion, bytes:9000000,
+        return {status:'available', version:releaseVersion, bytes:9000000, installable: !!window.signedUpdate,
           notes:'<img src="https://example.org/must-not-load"> Release notes'};
+      }
+      if (cmd === 'install_app_update') {
+        ++installCount;
+        if (args.version !== releaseVersion) throw Error('Wrong version');
+        args.progress.id({index:0, message:{received:2500, total:9000000}});
+        await new Promise((resolve, reject) => {
+          window.finishInstall = ok => {
+            args.progress.id({index:1, end:true});
+            if (ok) resolve();
+            else reject(Error('Invalid signature'));
+          };
+        });
+        return;
       }
       if (cmd === 'open_app_release') { window.openedRelease = args.version; return; }
       return baseInvoke(cmd, args);
@@ -175,6 +190,7 @@ def updates(page):
     panel.get_by_text("Release notes", exact=True).click()
     panel.get_by_text('<img src="https://example.org/must-not-load"> Release notes', exact=True).wait_for()
     assert not panel.locator("img").count()
+    assert button("Download and install").count() == 0
     button("View release on GitHub").click()
     assert page.evaluate("openedRelease") == "0.7.1"
     button("Skip This Version").click()
@@ -200,6 +216,20 @@ def updates(page):
     page.reload()
     button("Library settings").wait_for()
     assert page.evaluate("updateChecks === 0")
+    page.evaluate("signedUpdate = true")
+    button("Library settings").click()
+    button("Check for Updates…").click()
+    install = button("Download and install")
+    install.click()
+    indicator = panel.get_by_role("progressbar", name="Update download progress")
+    assert indicator.get_attribute("value") == "2500"
+    assert install.is_disabled()
+    page.evaluate("finishInstall(false)")
+    panel.get_by_text("Could not install the verified update.", exact=False).wait_for()
+    install.click()
+    page.wait_for_function("installCount === 2")
+    page.evaluate("finishInstall(true)")
+    panel.get_by_text("Quit and reopen Stash", exact=False).wait_for()
     page.add_init_script("window.offline = true;")
     page.reload()
     button("Library settings").click()
