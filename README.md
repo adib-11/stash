@@ -33,6 +33,8 @@ Stash is free and has no paid Apple or Microsoft signing certificate, so your co
 
 Click **Set up** on the AI card in Stash. It downloads 1.14 GB once, then writes summaries, picks topics and lets you search by meaning. An interrupted download continues where it stopped. There is no account, API key or fee, and everything runs on your computer. Links you saved earlier are processed too.
 
+In **Settings → On-device AI**, you can pause background indexing and summaries, or pause them automatically on battery power. Models unload after each batch. See [power settings and local performance measurements](docs/inference.md).
+
 AI needs a processor with AVX2 on Windows, Linux and Intel Macs (most computers since 2013) and works best with English text. Saving, previews and keyword search work without it.
 
 ## Save and find links

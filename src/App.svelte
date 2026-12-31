@@ -45,6 +45,7 @@
   import Quote from "./Quote.svelte";
   import type { Highlight } from "./highlights";
   import Reader from "./Reader.svelte";
+  import AiPower from "./AiPower.svelte";
   import PreviewQueue from "./PreviewQueue.svelte";
   import SiteRules from "./SiteRules.svelte";
   import Picture from "./Picture.svelte";
@@ -1800,6 +1801,7 @@
         <Download />{ai.done ? "Resume setup" : "Set up AI"}
       </button>
     {/if}
+    <AiPower />
   {:else if mode === "Browser extension"}
     <ol>
       <li>
