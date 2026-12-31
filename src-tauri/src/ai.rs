@@ -246,6 +246,21 @@ mod tests {
         assert_eq!(row(1), (3, String::new()));
         assert_eq!(row(2), (4, "[0.5]".into()));
     }
+    // CI overlaps this download with packaging. Keep the small model's
+    // interrupted download and all inference in the installed-engine test.
+    #[test]
+    #[ignore]
+    fn prepare_summary_model() {
+        if std::env::var_os("STASH_TEST_DATA").is_none() {
+            return;
+        }
+        fs::create_dir_all(root()).unwrap();
+        let summary = &MODELS[1];
+        if !target(summary.name).exists() {
+            download(summary).unwrap();
+        }
+    }
+
     /// Downloads 1.1 GB, resuming from a partial file. CI runs it against each installed package.
     #[test]
     #[ignore]

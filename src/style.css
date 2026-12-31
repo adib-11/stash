@@ -882,7 +882,7 @@ aside button { text-decoration: underline; }
 .search-summary small { margin-right: auto; }
 .saved-query { flex: 1; overflow-wrap: anywhere; }
 #quick-results {
-  max-height: 36vh;
+  max-height: 30vh;
   overflow: auto;
   margin: 14px 0;
 }
@@ -891,7 +891,13 @@ aside button { text-decoration: underline; }
   text-align: left;
   padding: 10px 14px;
 }
-.quick-result small { margin-left: auto; }
+.quick-result small { margin: 0 0 0 auto; }
+.quick-actions {
+  border-bottom: 1px solid var(--edge);
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+}
+.quick-actions .ghost { padding: 7px 10px; }
 .quick-result[aria-selected="true"] {
   background: var(--soft);
   box-shadow: inset 3px 0 var(--orange);

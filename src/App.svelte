@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import {
     Library,
     Layers,
@@ -36,13 +36,18 @@
     Image as PictureIcon,
     Activity,
   } from "@lucide/svelte";
+  import Boards from "./Boards.svelte";
   import Research from "./Research.svelte";
   import Windowed from "./Windowed.svelte";
   import Reader from "./Reader.svelte";
+  import PreviewQueue from "./PreviewQueue.svelte";
   import Picture from "./Picture.svelte";
+  import Developer from "./Developer.svelte";
   import Visual from "./Visual.svelte";
   import Suggestions from "./Suggestions.svelte";
+  import Snapshots from "./Snapshots.svelte";
   type Item = {
+    hasDeveloper?:boolean;
     confirmTopic?: boolean;
     readerKey?: string;
     reading?: string;
@@ -79,6 +84,8 @@
   let track = $state(localStorage.discoveryTrack === "yes");
   let days = $state(Number(localStorage.discoveryDays) || 7);
   let visits = $state.raw(loadTimes("discoveryVisits"));
+  let rankOpened = $state(localStorage.discoveryTrack === "yes" && localStorage.rankOpened === "yes");
+  let preferred:number[] = [];
   let dismissed = $state.raw(loadTimes("discoveryHidden"));
   function record(key: string, values: Record<string,number>) {
     try { localStorage.setItem(key, JSON.stringify(values)); }
@@ -88,6 +95,9 @@
   function resetVisits() {
     localStorage.removeItem("discoveryVisits");
     visits = {};
+    preferred = [];
+    rankOpened = false;
+    localStorage.removeItem("rankOpened");
   }
   function discoveryRequest() {
     if (tab !== "Rediscover") return {group:filter, shuffle:null};
@@ -212,6 +222,7 @@
       const result = await invoke<Page>("page", {
         request: {
           query: query.trim(),
+          preferred,
           semantic,
           kind,
           favorites: tab === "Favorites",
@@ -271,6 +282,11 @@
   });
   $effect(() => {
     const q = query.trim(), meaning = semantic;
+    // Freeze the boost list across cursors so opening a card cannot change
+    // the ordering halfway through a search.
+    preferred = q && tab !== "Rediscover" && track && rankOpened
+      ? untrack(() => recent(visits,30,Date.now()).sort((a,b)=>visits[b]-visits[a]).slice(0,256))
+      : [];
     void tab;
     void filter;
     void kind;
@@ -309,6 +325,7 @@
   });
   const review = [
     ["is:blocked", "Blocked or restricted"],
+    ["is:redirected", "Redirected during a successful page fetch"],
     ["is:gone", "Missing pages (404 or 410)"],
     ["is:limited", "Rate limited after retries"],
     ["is:stale", "Over 90 days old with no reading progress marked"],
@@ -319,15 +336,41 @@
     ["no:preview", "Missing previews"],
     ["no:collection", "No collection"],
     ["is:similar", "Repeated titles on the same site"],
-  ];
-  let report = $state.raw<Record<string, number> | null>(null);
+  ] as const;
+  type Health = Record<typeof review[number][0], number> & {
+    previewBytes:number; reusableBytes:number; pairs:{ids:number[]; url:string}[];
+  };
+  type MergeRecord = Pick<Item,"id"|"url"|"title"|"collection"|"notes"|"highlights"|"tags"|"favorite">;
+  type MergePlan = {keep:MergeRecord; other:MergeRecord; same:boolean; result:Partial<MergeRecord>};
+  let report = $state.raw<Health | null>(null);
+  let plan = $state.raw<MergePlan | null>(null);
+  let discardCopy = $state(false);
+  async function previewMerge(ids:number[]) {
+    if (working || ids.length!==2) return;
+    const source = mode;
+    working = true;
+    discardCopy = false;
+    error = "";
+    try {
+      const result = await invoke<MergePlan>("merge_preview",{ids});
+      if (dialog.open && source===mode) {
+        plan=result;
+        await show("Review merge");
+      }
+    } catch (e) { if (dialog.open && source===mode) error=String(e); }
+    finally { working=false; }
+  }
+  function commitMerge() {
+    if (plan) organize(discardCopy && plan.same ? "merge_trash" : "merge",
+      JSON.stringify(plan),[plan.keep.id,plan.other.id]);
+  }
   let scan = 0;
   async function reviewLibrary() {
     const version = ++scan;
     report = null;
     await show("Library health");
     try {
-      const result = await invoke<Record<string,number>>("library_health");
+      const result = await invoke<Health>("library_health");
       if (version === scan && mode === "Library health") report = result;
     } catch (e) {
       if (version === scan && mode === "Library health") error = String(e);
@@ -414,7 +457,9 @@
   let pinned = $state<number | null>(null);
   function restoreFocus() {
     if (dialog.open) return;
-    if (opener) (opener.isConnected ? opener : searchBox).focus({preventScroll:true});
+    const target = opener?.isConnected && opener !== document.body && !opener.matches(":disabled")
+      ? opener : searchBox;
+    target.focus({preventScroll:true});
     opener = null;
     pinned = null;
   }
@@ -422,7 +467,8 @@
     if (!dialog.open) {
       if (name==="Resource") rememberQuery();
       opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      pinned = x.id ?? null;
+      // Quick search can open from any control inside a virtualized card.
+      pinned = x.id ?? (Number(opener?.closest<HTMLElement>("[data-resource-id]")?.dataset.resourceId) || null);
     }
     copied = false;
     mode = name;
@@ -507,15 +553,20 @@
       error="Could not copy. Select the quote and source manually.";
     }
   }
-  async function copyLink(markdown = false) {
-    const url = current.url;
+  async function copyLink(markdown = false, hit?: Item) {
+    const item = hit ?? current;
+    const url = item.url;
     if (!url) return;
     try {
-      const title = (current.title || url).replace(/[\\[\]]/g, "\\$&").replace(/[\r\n]+/g," ");
+      const title = (item.title || url).replace(/[\\[\]]/g, "\\$&").replace(/[\r\n]+/g," ");
       await navigator.clipboard.writeText(markdown ? `[${title}](<${url}>)` : url);
-      if (current.url === url) copied = true;
+      if (hit) {
+        say(markdown ? "Markdown copied" : "Link copied");
+        if (mode === "Quick search" && hits[activeHit] === hit) close();
+      } else if (current.url === url) copied = true;
     } catch {
-      if (current.url === url) error = "Copy failed. Select the URL above and copy it manually.";
+      if (hit && mode === "Quick search") error = "Copy failed. Press Enter to inspect the URL.";
+      else if (current.url === url) error = "Copy failed. Select the URL above and copy it manually.";
     }
   }
   let selecting = $state(false), chosen = $state.raw(new Set<number>());
@@ -558,10 +609,16 @@
       await invoke("organize", {ids, action, value});
       canUndo = action !== "restore" && action !== "undo";
       clearSelection();
+      const target = opener;
       if (dialog.open) close();
       say(action === "undo" ? "Change undone" : action === "restore" ? "Resource restored" :
+        action === "merge" ? "Notes merged · both links kept" : action === "merge_trash" ? "Notes merged · duplicate moved to Trash" :
         action === "trash" ? `${ids.length} moved to Trash` : `${ids.length} updated`);
       await refresh();
+      await tick();
+      // A refresh can remove the restored card after the close event has fired.
+      if (target && !target.isConnected && document.activeElement === document.body && !dialog.open)
+        searchBox.focus({preventScroll:true});
     } catch (e) {
       if (dialog.open) error = String(e);
       else say(String(e));
@@ -570,6 +627,8 @@
   let launchKey = $state(""), registering = $state(false);
   let phrase = $state(""), hits = $state.raw<Item[]>([]), activeHit = $state(0);
   let searching = $state(false);
+  const hit = $derived(hits[activeHit]);
+  const filing = $derived(mode === "Choose collection");
   async function configure(key: string) {
     if (registering) return;
     registering = true;
@@ -593,6 +652,7 @@
     const q = phrase.trim();
     let live = true;
     searching = true;
+    error = "";
     hits = [];
     activeHit = 0;
     const wait = setTimeout(async () => {
@@ -651,13 +711,18 @@
       travel(e.key === "ArrowRight" || e.key === "]");
       return;
     }
-    if ((e.metaKey || e.ctrlKey) && !dialog.open) {
-      if (e.key.toLowerCase() === "p" && e.shiftKey) {
+    if ((e.metaKey || e.ctrlKey) && (!dialog.open || mode === "Quick search")) {
+      if (e.key.toLowerCase() === "p" && e.shiftKey && !dialog.open) {
         e.preventDefault();
         launch();
       }
       if (e.key === "k") {
         e.preventDefault();
+        if (dialog.open) {
+          // Restore to the search field even when the native close event arrives later.
+          opener = searchBox;
+          close();
+        }
         searchBox.focus();
       }
       if (e.key === "n") {
@@ -804,6 +869,7 @@
           >
             <Download />Import bookmarks
           </button>
+          <button class="ghost" onclick={() => show("Boards")}>Boards</button>
         </div>
       </section>
       <section class="art" aria-label="Illustration of stacked bookmarks">
@@ -832,6 +898,7 @@
           </button>{/if}
         <h1>{filter || tab}</h1>
         <small>{groupsView ? groups.length : total}</small>
+        <button class="ghost" onclick={() => show("Boards")}>Boards</button>
       </div>
       {#if !groupsView && items.length}
         <button class="ghost" onclick={() => selecting ? clearSelection() : selecting = true}>{selecting ? "Done" : "Select"}</button>
@@ -1027,7 +1094,7 @@
     {/if}
   {/if}
 </main>
-<dialog bind:this={dialog} oncancel={(event) => { if (transferProgress) event.preventDefault(); else mode = ""; }}>
+<dialog style:width={mode === "Boards" ? "min(1400px, 96vw)" : undefined} bind:this={dialog} oncancel={(event) => { if (transferProgress) event.preventDefault(); else mode = ""; }}>
   <div class="line">
     <h2>{mode}</h2>
     <button disabled={!!transferProgress} title="Close" class="round" onclick={close}><X /></button>
@@ -1037,6 +1104,8 @@
       {transferProgress[1] ? `${transferProgress[0]} of ${transferProgress[1]} links` : "Preparing transfer…"}
     </p>
     <button class="ghost" onclick={() => invoke("cancel_transfer")}>Cancel transfer</button>
+  {:else if mode === "Boards"}
+    <Boards ids={[...chosen]} />
   {:else if mode === "Ask selected sources"}
     <Research ids={[...chosen]} ready={!!ai?.ready} inspect={(id)=>{
       const source=items.find(x=>x.id===id);
@@ -1051,16 +1120,49 @@
     </label>
     <div id="quick-results" role="listbox" aria-label="Local results">
       {#each hits as item,i (item.id)}
-        <button role="option" id={"quick-" + i} class="option quick-result" aria-selected={i === activeHit}
+        <button role="option" tabindex="-1" id={"quick-" + i} class="option quick-result" aria-selected={i === activeHit}
           onclick={() => show("Resource",item)}>{item.title || item.url}<small>{item.domain}</small></button>
       {:else}<p role="status">{searching ? "Searching…" : "No matches"}</p>{/each}
     </div>
-    <small>↑ ↓ to choose · Enter to inspect · {modKey}Enter to open</small>
+    {#if hit}
+      <small>↑ ↓ to choose · Enter to inspect · {modKey}Enter to open · Tab for actions</small>
+      <div class="actions quick-actions" role="group" aria-label={"Actions for " + (hit.title || hit.url)}>
+        <button class="ghost" onclick={() => copyLink(false, hit)}>Copy URL</button>
+        <button class="ghost" onclick={() => copyLink(true, hit)}>Copy Markdown</button>
+        <button class="ghost" disabled={working}
+          onclick={() => organize("favorite", String(!hit.favorite), [hit.id])}>
+          {hit.favorite ? "Unfavorite" : "Favorite"}
+        </button>
+        <button class="ghost" onclick={() => show("Edit resource", hit)}>Edit</button>
+        <button class="ghost" onclick={() => { bulkText = ""; show("Add tags", hit); }}>Add tags</button>
+        <button class="ghost" onclick={() => { bulkText = ""; show("Choose collection", hit); }}>Collection</button>
+        <button class="ghost" onclick={() => show("Move to Trash?", hit)}>Move to Trash</button>
+      </div>
+    {/if}
     <div class="actions">
       <button class="ghost" onclick={() => show("Save links")}><Plus />Save links</button>
       <button class="ghost" onclick={pasteLinks}>Paste links</button>
       {#if canUndo}<button class="ghost" onclick={() => organize("undo")}>Undo</button>{/if}
     </div>
+  {:else if mode === "Add tags" || mode === "Choose collection"}
+    <p>{current.title || current.url}</p>
+    <form onsubmit={(event) => {
+      event.preventDefault();
+      if (bulkText.trim() && current.id)
+        organize(filing ? "collection" : "tags", bulkText, [current.id]);
+    }}>
+      <label>{filing ? "New or existing collection" : "Tags, separated by commas"}
+        <input required list={filing ? "quick-collections" : undefined} bind:value={bulkText} />
+      </label>
+      {#if filing}
+        <datalist id="quick-collections">
+          {#each groups as [g]}<option value={g}></option>{/each}
+        </datalist>
+      {/if}
+      <button class="primary" disabled={working || !bulkText.trim()}>
+        {filing ? "Move to collection" : "Add tags"}
+      </button>
+    </form>
   {:else if mode === "Save links" || mode === "Edit resource"}
     <form
       onsubmit={(e) => {
@@ -1165,6 +1267,11 @@
         {current.description || ""}
       </p>{/if}
     <p>{current.notes || ""}</p>
+    {#if current.id}
+      {#key current.id}
+        <Developer id={current.id} saved={!!current.hasDeveloper} offline={offline || switching} changed={scheduleRefresh}/>
+      {/key}
+    {/if}
     {#if current.reading}<small>Reading status · {current.reading}</small>{/if}
     {#if current.highlights?.length}
       <h3>Highlights</h3>
@@ -1235,6 +1342,9 @@
     </div>
   {:else if mode === "Organize"}
     <p>{chosen.size} selected. Shift-click cards to select a range.</p>
+    {#if chosen.size===2}
+      <button class="option" disabled={working} onclick={() => previewMerge([...chosen])}>Review merge</button>
+    {/if}
     <div class="actions">
       <button class="ghost" disabled={working} onclick={() => organize("favorite","true")}>Favorite</button>
       <button class="ghost" disabled={working} onclick={() => organize("favorite","false")}>Unfavorite</button>
@@ -1245,6 +1355,28 @@
       <button class="ghost" disabled={working || !bulkText.trim()} onclick={() => organize("tags",bulkText)}>Add tags</button>
       <button class="ghost" disabled={working} onclick={() => show("Move to Trash?")}><Trash2 />Move to Trash</button>
     </div>
+  {:else if mode === "Review merge" && plan}
+    <h3>Keep and update</h3>
+    <strong>{plan.keep.title}</strong>
+    <p>{plan.keep.url}</p>
+    <h3>Copy details from</h3>
+    <strong>{plan.other.title}</strong>
+    <p>{plan.other.url}</p>
+    <button class="ghost" disabled={working} onclick={() => plan && previewMerge([plan.other.id,plan.keep.id])}>Swap links</button>
+    <h3>After merging</h3>
+    <p>{plan.result.favorite ? "Favorite · " : ""}{plan.keep.collection || "No collection"} · {plan.result.tags || "No tags"}</p>
+    <p style="white-space: pre-wrap">{plan.result.notes || "No notes"}</p>
+    {#each plan.result.highlights ?? [] as highlight}
+      <blockquote>{highlight.quote}</blockquote>
+      <p style="white-space: pre-wrap">{highlight.annotation}</p>
+    {/each}
+    {#if plan.same}
+      <p>Only tracking parameters differ. Each link keeps its own preview, collection and offline copies. Trash stays on this device and is excluded from backups.</p>
+      <label class="line"><input type="checkbox" disabled={working} bind:checked={discardCopy} style="width:auto" />Move the second link to Trash after merging</label>
+    {:else}
+      <p>These URLs differ. Both links stay in the library. Check that the copied quotes belong with the first link.</p>
+    {/if}
+    <button class="primary" disabled={working} onclick={commitMerge}>{discardCopy ? "Merge and move second to Trash" : "Merge into first and keep both"}</button>
   {:else if mode === "Move to Trash?"}
     <p>Move {current.id ? current.title || current.url : chosen.size + " resources"} to Trash? Restore from Settings at any time. Trash stays on this device and is excluded from backups.</p>
     <button class="primary" disabled={working} onclick={() => organize("trash","",current.id ? [current.id] : [...chosen])}>Move to Trash</button>
@@ -1260,6 +1392,8 @@
     {#if moreTrash}<button class="ghost" disabled={working} onclick={() => trashPage(true)}>Show more</button>{/if}
   {:else if mode === "Visual search"}
     <Visual source={current.id} inspect={(item:Item)=>show("Resource",item)} />
+  {:else if mode === "Scheduled backups"}
+    <Snapshots restore={snapshot => act("transfer",{export:false,snapshot})}/>
   {:else if mode === "Settings"}
     <button class="option" disabled={working} onclick={() => {removed = []; moreTrash = false; show("Trash"); trashPage();}}><Trash2 />Trash</button>
     {#if canUndo}<button class="option" disabled={working} onclick={() => organize("undo")}>Undo last organization change</button>{/if}
@@ -1275,6 +1409,7 @@
     <button class="option" onclick={() => act("transfer", { export: true })}>
       <Upload />Export backup with previews
     </button>
+    <button class="option" onclick={() => show("Scheduled backups")}><Upload />Scheduled backups</button>
     <button class="option" onclick={() => show("Network access")}>
       <Globe />Network access · {offline ? "Offline" : "Online"}
     </button>
@@ -1296,6 +1431,7 @@
     <button class="primary" disabled={switching} onclick={() => networkMode(!offline)}>
       {switching ? (offline ? "Resuming…" : "Pausing…") : offline ? "Resume network access" : "Work offline"}
     </button>
+    <PreviewQueue />
   {:else if mode === "On-device AI"}
     <p>
       Writes short summaries, picks topics and finds links by meaning. It is
@@ -1344,7 +1480,15 @@
           <span style="flex:1">{label}</span><strong>{report[key]}</strong>
         </button>
       {/each}
-      <p>Repeated titles can point to different resources. Inspect each URL and its notes before using Select to organize or move items to Trash.</p>
+      <p>{(report.reusableBytes / 1048576).toFixed(1)} MiB of database space available for reuse. Moving a link to Trash keeps its data on disk.</p>
+      <p>Exact URLs are skipped when saving. For repeated titles, select two links and choose Organize → Review merge. Distinct addresses are kept.</p>
+      {#if report.pairs.length}
+        <h3>Matching URLs after removing tracking parameters</h3>
+        <small>Up to 20 pairs. Choose a pair to review.</small>
+        {#each report.pairs as pair}
+          <button class="option" disabled={working} onclick={() => previewMerge(pair.ids)}>{pair.url}</button>
+        {/each}
+      {/if}
     {:else if !error}
       <p role="status">Checking local records…</p>
     {/if}
@@ -1365,6 +1509,11 @@
       if(!keepQueries) forgetRecent();
     }}>Remember recent searches · {keepQueries?"On":"Off"}</button>
     <small>Keep up to ten queries on this device when inspecting a result. Turning this off clears them.</small>
+    <button class="option" disabled={!track} aria-pressed={rankOpened} onclick={()=>{
+      rankOpened = !rankOpened;
+      localStorage.rankOpened = rankOpened ? "yes" : "no";
+    }}>Prefer recently opened matches · {rankOpened ? "On" : "Off"}</button>
+    <small>{track ? "Boost keyword matches opened in the last 30 days on this device." : "Enable Remember opens in Rediscover preferences to use this."}</small>
     {#if recentQueries.length}
       <h3>Recent searches</h3>
       {#each recentQueries as recentQuery}
@@ -1389,8 +1538,12 @@
       {modKey}N saves one or more links. {modKey}K focuses search.
     </p>
     <p>
-      Filter with site:example.org, tag:design, type:video, topic:art, collection:work or note:idea. Combine these with has:highlights, is:unread, is:reading, is:read, is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
+      Filter with site:example.org, tag:design, type:video, topic:art, collection:work or note:idea. Combine these with has:code, is:tracking, has:highlights, is:unread, is:reading, is:read, is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
       field to combine keyword matches with local similarity. Keyword search still works when the model is unavailable.
+    </p>
+    <p>
+      Try <code>duration:&lt;10m</code> or <code>duration:&gt;=1h</code> for known runtimes.
+      Use <code>~guide</code> to include tutorials and walkthroughs. Other synonym groups include ~photo, ~developer, ~movie, ~colour and ~favourite.
     </p>
   {:else if mode === "Import bookmarks"}<p>
       Choose a browser bookmarks HTML file, a .stash backup or a legacy Stash JSON backup.
@@ -1408,7 +1561,7 @@
   {#if error}<p role="alert">{error}</p>{/if}
 </dialog>
 {#if message}<aside role="status">{message}
-  {#if canUndo && (message.endsWith("moved to Trash") || message.endsWith("updated"))}
+  {#if canUndo && (message.endsWith("moved to Trash") || message.endsWith("updated") || message.startsWith("Notes merged"))}
     <button disabled={working} onclick={() => organize("undo")}>Undo</button>
   {/if}
 </aside>{/if}

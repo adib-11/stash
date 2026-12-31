@@ -187,7 +187,8 @@ const REPEATED_TITLE: &str =
  (SELECT json_extract(data,'$.domain'),lower(trim(json_extract(data,'$.title')))
  FROM links WHERE length(trim(json_extract(data,'$.title')))>=5 GROUP BY 1,2 HAVING count(*)>1)";
 
-const REVIEW: [(&str, &str); 11] = [
+const REVIEW: [(&str, &str); 12] = [
+    ("is:redirected", "EXISTS (SELECT 1 FROM json_each(links.data,'$.facts') WHERE value='Redirected')"),
     ("is:blocked", "links.note='blocked' AND coalesce(json_extract(links.data,'$.failureKind'),'') NOT IN ('limited','gone')"),
     ("is:limited", "links.note='blocked' AND json_extract(links.data,'$.failureKind')='limited'"),
     ("is:gone", "links.note='blocked' AND json_extract(links.data,'$.failureKind')='gone'"),
@@ -205,21 +206,32 @@ const REVIEW: [(&str, &str); 11] = [
     ("is:similar", REPEATED_TITLE),
 ];
 
-fn health(c: &Connection) -> R<V> {
+pub(super) fn health(c: &Connection) -> R<V> {
     let counts = REVIEW
         .iter()
         .map(|(_, condition)| format!("count(*) FILTER (WHERE {condition})"))
         .collect::<Vec<_>>()
         .join(",");
     let sql = format!("SELECT coalesce(sum(octet_length(thumb)),0),{counts} FROM links");
-    c.query_row(&sql, [], |row| {
-        let mut report = json!({"previewBytes":row.get::<_,i64>(0)?});
-        for (i, (name, _)) in REVIEW.iter().enumerate() {
-            report[*name] = json!(row.get::<_, i64>(i + 1)?);
-        }
-        Ok(report)
-    })
-    .map_err(err)
+    let mut report = c
+        .query_row(&sql, [], |row| {
+            let mut report = json!({"previewBytes":row.get::<_,i64>(0)?});
+            for (i, (name, _)) in REVIEW.iter().enumerate() {
+                report[*name] = json!(row.get::<_, i64>(i + 1)?);
+            }
+            Ok(report)
+        })
+        .map_err(err)?;
+    let free: i64 = c
+        .query_row(
+            "SELECT freelist_count*page_size FROM pragma_freelist_count,pragma_page_size",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    report["reusableBytes"] = json!(free);
+    report["pairs"] = json!(crate::organize::merge::pairs(c)?);
+    Ok(report)
 }
 
 #[tauri::command]
@@ -227,6 +239,164 @@ pub async fn library_health() -> R<V> {
     tauri::async_runtime::spawn_blocking(|| health(&db()?))
         .await
         .map_err(err)?
+}
+
+// Durations already live in source facts. Register a query-only function so
+// older captures work without scanning or rewriting the library on upgrade.
+pub(super) fn register_search(c: &Connection) -> R<()> {
+    use rusqlite::functions::FunctionFlags;
+    c.create_scalar_function(
+        "stash_seconds",
+        1,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_DIRECTONLY,
+        |ctx| {
+            let value = ctx.get_raw(0).as_str().ok();
+            let facts = value.and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok());
+            Ok(facts.and_then(|items| {
+                items
+                    .iter()
+                    .find_map(|fact| duration(fact.strip_prefix("Duration ")?))
+            }))
+        },
+    )
+    .map_err(err)
+}
+
+// Integer seconds, clock notation, or a sequence of descending h/m/s units.
+// Supports ISO time components from page metadata, e.g. PT1H2M3S.
+fn duration(raw: &str) -> Option<i64> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.len() > 48 {
+        return None;
+    }
+    let number = |part: &str| {
+        if part.bytes().all(|b| b.is_ascii_digit()) {
+            part.parse::<i64>().ok()
+        } else {
+            None
+        }
+    };
+    if let Some(seconds) = number(raw) {
+        return Some(seconds);
+    }
+    if raw.contains(':') {
+        let mut fields = raw.split(':');
+        let mut value = number(fields.next()?)?;
+        for (i, part) in fields.enumerate() {
+            let field = number(part)?;
+            if i >= 2 || field >= 60 || part.len() != 2 {
+                return None;
+            }
+            value = value.checked_mul(60)?.checked_add(field)?;
+        }
+        return Some(value);
+    }
+    let lower = raw.to_ascii_lowercase();
+    let mut rest = lower.strip_prefix("pt").unwrap_or(&lower);
+    let mut total = 0i64;
+    let mut last = i64::MAX;
+    while !rest.is_empty() {
+        let end = rest.find(|c: char| !c.is_ascii_digit())?;
+        let count = number(&rest[..end])?;
+        let unit = rest[end..].trim_start();
+        let scale = match unit.as_bytes().first()? {
+            b'h' => 3600,
+            b'm' => 60,
+            b's' => 1,
+            _ => return None,
+        };
+        if scale >= last {
+            return None;
+        }
+        last = scale;
+        total = total.checked_add(count.checked_mul(scale)?)?;
+        rest = &unit[1..];
+    }
+    (last != i64::MAX).then_some(total)
+}
+
+fn duration_filter(value: &str) -> Option<(&'static str, i64)> {
+    for (op, sql) in [
+        (
+            ">=",
+            "stash_seconds(json_extract(links.data,'$.facts')) >= ?",
+        ),
+        (
+            "<=",
+            "stash_seconds(json_extract(links.data,'$.facts')) <= ?",
+        ),
+        (">", "stash_seconds(json_extract(links.data,'$.facts')) > ?"),
+        ("<", "stash_seconds(json_extract(links.data,'$.facts')) < ?"),
+        ("", "stash_seconds(json_extract(links.data,'$.facts')) = ?"),
+    ] {
+        if let Some(rest) = value.strip_prefix(op) {
+            return Some((sql, duration(rest)?));
+        }
+    }
+    None
+}
+
+// Explicit expansion keeps literal searches and field filters predictable.
+// Synonyms match whole tokens so "art" never silently expands to "article".
+fn lexical(text: &str) -> String {
+    const GROUPS: &[&[&str]] = &[
+        &[
+            "photo",
+            "photos",
+            "photograph",
+            "photographs",
+            "picture",
+            "pictures",
+            "image",
+            "images",
+        ],
+        &[
+            "guide",
+            "guides",
+            "tutorial",
+            "tutorials",
+            "walkthrough",
+            "walkthroughs",
+        ],
+        &[
+            "developer",
+            "developers",
+            "programmer",
+            "programmers",
+            "coder",
+            "coders",
+        ],
+        &["movie", "movies", "film", "films"],
+        &["colour", "color", "colours", "colors"],
+        &["favourite", "favorite", "favourites", "favorites"],
+    ];
+    if !text.contains('~') {
+        return keyword(text);
+    }
+    text.split_whitespace()
+        .map(|word| {
+            if let Some(key) = word.strip_prefix('~') {
+                if let Some(group) = GROUPS
+                    .iter()
+                    .find(|group| group.iter().any(|w| w.eq_ignore_ascii_case(key)))
+                {
+                    return format!(
+                        "({})",
+                        group
+                            .iter()
+                            .map(|w| format!("\"{w}\""))
+                            .collect::<Vec<_>>()
+                            .join(" OR ")
+                    );
+                }
+            }
+            keyword(word)
+        })
+        .filter(|v| !v.is_empty())
+        .collect::<Vec<_>>()
+        .join(" AND ")
 }
 
 fn terms(query: &str) -> Terms {
@@ -237,6 +407,8 @@ fn terms(query: &str) -> Terms {
         let condition = match part {
             "is:broken" => Some("links.note IN ('offline','blocked')"),
 
+            "has:code" => Some("length(json_extract(links.data,'$.developer.code'))>0"),
+            "is:tracking" => Some("json_extract(links.data,'$.developer.days') IN (1,7)"),
             "has:highlights" => Some("json_array_length(links.data,'$.highlights')>0"),
             "is:unread" => Some("coalesce(json_extract(links.data,'$.reading'),'unread')='unread'"),
             "is:reading" => Some("json_extract(links.data,'$.reading')='reading'"),
@@ -254,6 +426,13 @@ fn terms(query: &str) -> Terms {
             continue;
         }
         if let Some((name, value)) = part.split_once(':') {
+            if name == "duration" {
+                if let Some((sql, seconds)) = duration_filter(value) {
+                    out.conditions.push(sql);
+                    out.params.push(Value::Integer(seconds));
+                    continue;
+                }
+            }
             if matches!(name, "before" | "after")
                 && value.len() == 10
                 && value.bytes().enumerate().all(|(i, c)| {
@@ -443,6 +622,8 @@ pub struct Request {
     group: String,
     shuffle: Option<u32>,
     discovery: Option<Discovery>,
+    #[serde(default)]
+    preferred: Vec<i64>,
     cursor: Option<(String, i64)>,
     known: Vec<(i64, i64)>,
     selected: Option<i64>,
@@ -550,7 +731,7 @@ impl Matches {
             if req.semantic {
                 String::new()
             } else {
-                keyword(&text)
+                lexical(&text)
             },
         ]
         .into_iter()
@@ -604,6 +785,17 @@ impl Matches {
                 |r| r.get::<_, i64>(0),
             )
             .map_err(err)?;
+        if self.order == "idx.rank" && !req.preferred.is_empty() {
+            // The score is the first expression with a parameter in SELECT.
+            // Reuse ?1 in the cursor and ORDER BY. Membership never changes
+            // counts or multiplies matches, even for duplicate visit IDs.
+            self.args.insert(
+                0,
+                Value::Text(json!(&req.preferred[..req.preferred.len().min(256)]).to_string()),
+            );
+            // FTS5 returns negative rank, with smaller values first.
+            self.order = "(idx.rank * CASE WHEN cards.id IN (SELECT value FROM json_each(?1)) THEN 1.15 ELSE 1.0 END)".into();
+        }
         let order = &self.order;
         let sorting = if order == "0.0" {
             "cards.id DESC".into()
@@ -716,6 +908,13 @@ pub(super) fn card(c: &Connection, id: i64, ai: bool) -> R<Option<V>> {
         return Ok(None);
     };
     let mut d: V = serde_json::from_str(&data).map_err(err)?;
+    // Fetch the full snippet only when the user opens the resource.
+    if let Some(obj) = d.as_object_mut() {
+        if obj.remove("developer").is_some() {
+            obj.insert("hasDeveloper".into(), json!(true));
+        }
+        obj.remove("release");
+    }
     d["state"] = json!(state(&d, stage, pic, due, &note, ai));
     d["stage"] = json!(stage);
     d["id"] = json!(id);
@@ -863,6 +1062,21 @@ pub async fn suggestions(id: i64) -> R<V> {
         .await
         .map_err(err)?
 }
+pub(super) fn cli_search(c: &Connection, query: &str, limit: usize) -> R<V> {
+    let tx = c.unchecked_transaction().map_err(err)?;
+    let req = Request {
+        query: query.into(),
+        ..Default::default()
+    };
+    let (total, hits) = Matches::new(&req).window(&tx, &req, limit)?;
+    let mut items = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let item = super::read(&tx, hit.id)?;
+        items.push(json!({"id":hit.id,"url":item["url"],"title":item["title"],"collection":item["collection"],"tags":item["tags"]}));
+    }
+    Ok(json!({"items":items,"total":total}))
+}
+
 #[cfg(test)]
 pub(super) fn reader_hits(c: &Connection, query: &str) -> usize {
     quick_hits(c, query).unwrap().len()
@@ -901,7 +1115,7 @@ pub async fn quick_search(query: String) -> R<Vec<V>> {
 
 // Questions are scoped to the explicit selection, never to the whole library.
 // Only saved passages are eligible, not automatically generated summaries.
-fn passage(d: &V, words: &[String]) -> Option<(String, String)> {
+fn passage(d: &V, reader: &str, words: &[String]) -> Option<(String, String)> {
     use super::s;
     let mut fields = vec![
         ("Description", s(d, "description")),
@@ -913,6 +1127,7 @@ fn passage(d: &V, words: &[String]) -> Option<(String, String)> {
             fields.push(("Annotation", s(row, "annotation")));
         }
     }
+    fields.push(("Reader copy", reader));
     let mut best = None;
     let mut score = 0;
     for (label, text) in fields {
@@ -997,8 +1212,19 @@ fn passages(c: &Connection, ids: &[i64], question: &str) -> R<Vec<V>> {
             continue;
         }
         let d = super::read(&tx, id)?;
-        if let Some((field, excerpt)) = passage(&d, &words) {
-            evidence.push(json!({"id":id,"date":d["date"],"field":field,"excerpt":excerpt,"title":d["title"],"url":d["url"]}));
+        use rusqlite::OptionalExtension;
+        // Read at most one bounded snapshot after checking the selection and privacy.
+        let snapshot:Option<(String,i64)>=match d["readerKey"].as_str().filter(|key|!key.is_empty()){
+            Some(key)=>tx.query_row("SELECT body,captured FROM reader_versions WHERE owner=? ORDER BY id DESC LIMIT 1",[key],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(err)?,
+            None=>None,
+        };
+        let body = snapshot.as_ref().map(|r| r.0.as_str()).unwrap_or_default();
+        if let Some((field, excerpt)) = passage(&d, body, &words) {
+            let date = match (&snapshot, field.as_str()) {
+                (Some((_, captured)), "Reader copy") => json!(captured),
+                _ => d["date"].clone(),
+            };
+            evidence.push(json!({"id":id,"date":date,"field":field,"excerpt":excerpt,"title":d["title"],"url":d["url"]}));
         }
     }
     evidence.sort_by_key(|row| row["date"].as_i64().unwrap_or_default());
@@ -1062,7 +1288,7 @@ pub async fn research(ids: Vec<i64>, question: String, generate: bool) -> R<V> {
 }
 fn evidence_term(query: &str) -> String {
     let parsed = terms(query);
-    [parsed.fields, keyword(&parsed.text)]
+    [parsed.fields, lexical(&parsed.text)]
         .into_iter()
         .filter(|v| !v.is_empty())
         .collect::<Vec<_>>()
@@ -1103,6 +1329,7 @@ fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
                 group: req.group.clone(),
                 shuffle: req.shuffle,
                 discovery: req.discovery.clone(),
+                preferred: req.preferred.clone(),
                 ..Default::default()
             };
             let (_, lexical) = Matches::new(&exact).window(&tx, &exact, 30)?;
@@ -1167,7 +1394,7 @@ pub async fn page(mut request: Request) -> R<V> {
         active.0
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let prompt = terms(&request.query).text;
+        let prompt = terms(&request.query).text.replace('~', " ");
         let vector = if request.semantic && !prompt.is_empty() {
             query_vector(&prompt).unwrap_or_default()
         } else {
@@ -1211,6 +1438,28 @@ mod tests {
             .unwrap();
         }
         c
+    }
+
+    #[test]
+    fn code_filters_are_scoped_and_omit_source_in_lists() {
+        let c = fixture(3);
+        c.execute(
+            "UPDATE links SET data=json_set(data,'$.developer',json(?)) WHERE id=1",
+            [json!({"code":"fn demo() {}","days":1}).to_string()],
+        )
+        .unwrap();
+        for query in ["has:code collection:Shared", "is:tracking"] {
+            let page = load(
+                &c,
+                &Request {
+                    query: query.into(),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(page["ids"], json!([1]));
+            assert_eq!(page["changed"][0]["hasDeveloper"], true);
+            assert!(page["changed"][0].get("developer").is_none());
+        }
     }
 
     fn load(c: &Connection, req: &Request) -> V {
@@ -1330,13 +1579,15 @@ mod tests {
         UPDATE links SET note='private',data=json_set(data,'$.title','Other','$.collection','') WHERE id=3;
         UPDATE links SET url='https://example.org/a?msclkid=track&v=keep',data=json_set(data,'$.date',1) WHERE id=1;
         UPDATE links SET data=json_set(data,'$.failureKind','limited') WHERE id=2;
-        UPDATE links SET due=123 WHERE id=4;").unwrap();
+        UPDATE links SET data=json_set(data,'$.facts',json_array('Redirected'),'$.reading','reading','$.date',1),due=123 WHERE id=4;").unwrap();
         let report = super::health(&c).unwrap();
         assert_eq!(report["previewBytes"], 4);
         assert_eq!(report["is:limited"], 1);
         assert_eq!(report["is:blocked"], 0);
         assert_eq!(report["has:tracking"], 1);
         assert_eq!(report["is:stale"], 1);
+        assert_eq!(report["is:redirected"], 1);
+        assert!(report["reusableBytes"].is_number());
         assert_eq!(report["is:similar"], 3);
         assert_eq!(report["no:collection"], 1);
         for (filter, _) in super::REVIEW {
@@ -1523,6 +1774,26 @@ mod tests {
         }
     }
     #[test]
+    fn research_uses_latest_selected_nonprivate_reader_copy() {
+        let c = fixture(3);
+        c.execute_batch(
+            "UPDATE links SET data=json_set(data,'$.readerKey','copy'||id);
+            UPDATE links SET note='private' WHERE id=2;
+            INSERT INTO reader_versions(owner,captured,body) VALUES
+            ('copy1',120,'Old estimate.'),('copy1',130,'New estimate বাংলা.'),
+            ('copy2',140,'Private estimate.'),('copy3',150,'Other estimate.');",
+        )
+        .unwrap();
+        let rows = super::passages(&c, &[1, 2], "estimate").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["excerpt"], "New estimate বাংলা.");
+        assert_eq!(rows[0]["date"], 130);
+        assert_eq!(rows[0]["field"], "Reader copy");
+        c.execute_batch("DELETE FROM reader_versions WHERE owner='copy1'")
+            .unwrap();
+        assert!(super::passages(&c, &[1, 2], "estimate").unwrap().is_empty());
+    }
+    #[test]
     fn research_keeps_conflicts_and_rejects_invalid_citations() {
         let c = fixture(4);
         c.execute_batch("UPDATE links SET data=json_set(data,'$.notes','The budget was 40.','$.date',200) WHERE id=1;
@@ -1630,12 +1901,157 @@ mod tests {
     }
 
     #[test]
+    fn duration_filters_exclude_unknowns_and_apply_to_both_rankings() {
+        let c = fixture(5);
+        for (i, duration) in ["125 s", "PT1H2M3S", "09:59", "1z"].iter().enumerate() {
+            c.execute(
+                "UPDATE links SET data=json_set(data,'$.facts',json(?)) WHERE id=?",
+                rusqlite::params![
+                    json!(["Stars · 123", format!("Duration {duration}")]).to_string(),
+                    i as i64 + 1
+                ],
+            )
+            .unwrap();
+        }
+        c.execute_batch("UPDATE links SET vec=x'0000803f'").unwrap();
+        c.execute_batch("PRAGMA query_only=ON").unwrap();
+        super::register_search(&c).unwrap();
+        for (q, expected) in [
+            ("duration:125", json!([1])),
+            ("duration:>125s duration:<10m", json!([3])),
+            ("duration:>=1h site:example.org", json!([2])),
+            ("duration:<=2m5s", json!([1])),
+            ("duration:1:02:03", json!([2])),
+        ] {
+            for semantic in [false, true] {
+                let req = Request {
+                    query: q.to_string(),
+                    semantic,
+                    ..Default::default()
+                };
+                let vector: &[f32] = if semantic { &[1.] } else { &[] };
+                assert_eq!(
+                    read_page(&c, &req, vector, false).unwrap()["ids"],
+                    expected,
+                    "{q}"
+                );
+            }
+        }
+        for invalid in [
+            "PT",
+            "1:62",
+            "2s1m",
+            "1e3",
+            "-1",
+            "3hfoo",
+            "9223372036854775807h",
+        ] {
+            assert!(super::duration(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn labeled_multilingual_queries_and_explicit_synonyms() {
+        let c = fixture(6);
+        for (i, (title, notes)) in [
+            ("Café tutorial", ""),
+            ("বাংলা ভাষা", ""),
+            ("東京 写真", ""),
+            ("Дизайн", ""),
+            ("Learning", "café"),
+            ("Walkthrough", ""),
+        ]
+        .iter()
+        .enumerate()
+        {
+            c.execute(
+                "UPDATE links SET data=json_set(data,'$.title',?,'$.notes',?) WHERE id=?",
+                rusqlite::params![title, notes, i as i64 + 1],
+            )
+            .unwrap();
+        }
+        // Gold labels require the intended first result, including title vs.
+        // note weighting, a scoped match and an explicitly expanded synonym.
+        let labels = [
+            ("cafe", 1),
+            ("বাংলা", 2),
+            ("東京", 3),
+            ("дизайн", 4),
+            ("note:cafe", 5),
+            ("~guide cafe", 1),
+        ];
+        for (query, expected) in labels {
+            let page = load(
+                &c,
+                &Request {
+                    query: query.into(),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(page["ids"][0], expected, "{query}");
+            assert!(
+                page["changed"][0]["evidence"]
+                    .as_str()
+                    .is_some_and(|e| e.contains(char::from(2))),
+                "{query}"
+            );
+        }
+        for query in [
+            "guide",
+            "tag:guide",
+            "manualTopic",
+            "previewAttempt",
+            "favorite",
+        ] {
+            assert_eq!(
+                load(
+                    &c,
+                    &Request {
+                        query: query.into(),
+                        ..Default::default()
+                    }
+                )["total"],
+                0,
+                "{query}"
+            );
+        }
+        let both = load(
+            &c,
+            &Request {
+                query: "~guide site:example".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(both["total"], 2);
+        assert!(both["ids"].as_array().unwrap().contains(&json!(6)));
+    }
+
+    #[test]
+    fn usage_ranking_is_optional_and_never_adds_results() {
+        let c = fixture(3);
+        let mut req = Request {
+            query: "test".into(),
+            ..Default::default()
+        };
+        assert_eq!(load(&c, &req)["ids"], json!([3, 2, 1]));
+        req.preferred = vec![1, 1, 99];
+        assert_eq!(load(&c, &req)["ids"], json!([1, 3, 2]));
+        req.query = "absent".into();
+        assert_eq!(load(&c, &req)["total"], 0);
+    }
+
+    #[test]
     fn stable_cursors() {
         let c = fixture(113);
         for mut req in [
             Request::default(),
             Request {
                 query: "test".into(),
+                ..Default::default()
+            },
+            Request {
+                query: "test".into(),
+                preferred: (1..=90).step_by(2).collect(),
                 ..Default::default()
             },
             Request {
