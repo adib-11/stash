@@ -1401,18 +1401,41 @@ fn requeue(c: &Connection, ids: &[i64]) -> R<()> {
     }
     Ok(())
 }
-#[tauri::command]
-fn retry(ids: Vec<i64>) -> R<()> {
-    let mut c = db()?;
-    let tx = c
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(err)?;
-    requeue(&tx, &ids)?;
-    tx.commit().map_err(err)?;
-    if let [id] = ids.as_slice() {
-        PRIORITY.store(*id, AtomicOrder::Relaxed);
+fn retry_selection(c: &Connection, ids: &[i64]) -> R<Vec<i64>> {
+    if ids.is_empty() || ids.len() > 1000 {
+        return Err("Select between 1 and 1,000 links.".into());
     }
-    Ok(())
+    let mut stmt=c.prepare("SELECT links.id FROM links JOIN cards USING(id) WHERE links.id IN (SELECT value FROM json_each(?)) AND links.note<>'private' AND (cards.retry BETWEEN 1 AND ? OR links.due>0)").map_err(err)?;
+    let selected = stmt
+        .query_map(
+            params![
+                json!(ids).to_string(),
+                library::retry_limit(ai::ready("qwen"))
+            ],
+            |r| r.get(0),
+        )
+        .map_err(err)?
+        .collect::<Result<Vec<i64>, _>>()
+        .map_err(err)?;
+    requeue(c, &selected)?;
+    Ok(selected)
+}
+#[tauri::command]
+async fn retry(ids: Vec<i64>) -> R<usize> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut c = db()?;
+        let tx = c
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let selected = retry_selection(&tx, &ids)?;
+        tx.commit().map_err(err)?;
+        if let [id] = selected.as_slice() {
+            PRIORITY.store(*id, AtomicOrder::Relaxed);
+        }
+        Ok(selected.len())
+    })
+    .await
+    .map_err(err)?
 }
 fn worker(app: tauri::AppHandle) -> R<()> {
     let mut c = db()?;
@@ -2137,6 +2160,28 @@ mod tests {
         finish(&mut c, 1, 3, 3, &before, json!({"summary":"Old"}), None).unwrap();
         assert_eq!(field::<i64>(&c, 1, "stage"), 1);
         assert_eq!(s(&read(&c, 1).unwrap(), "summary"), "");
+    }
+    #[test]
+    fn retry_selection_excludes_private_complete_and_unselected_links() {
+        let c = library(&[
+            json!({"url":"a.com"}),
+            json!({"url":"b.com"}),
+            json!({"url":"c.com"}),
+            json!({"url":"d.com"}),
+        ]);
+        c.execute_batch("UPDATE links SET stage=4,note='offline',data=json_set(data,'$.previewAttempt',1,'$.notes','keep');
+            UPDATE links SET note='private' WHERE id=2;
+            UPDATE links SET thumb='x',data=json_set(data,'$.title','T','$.summary','S') WHERE id=3").unwrap();
+        assert_eq!(retry_selection(&c, &[1, 2, 3, 1, 999]).unwrap(), [1]);
+        assert_eq!(field::<i64>(&c, 1, "stage"), 0);
+        assert_eq!(read(&c, 1).unwrap()["notes"], "keep");
+        assert_eq!(field::<String>(&c, 2, "note"), "private");
+        assert_eq!(field::<i64>(&c, 4, "stage"), 4);
+        c.execute_batch("UPDATE links SET stage=0,due=900 WHERE id=4")
+            .unwrap();
+        assert_eq!(retry_selection(&c, &[4]).unwrap(), [4]);
+        assert_eq!(field::<i64>(&c, 4, "due"), 0);
+        assert!(retry_selection(&c, &[]).is_err());
     }
     #[test]
     fn retry_redoes_only_what_is_missing() {
