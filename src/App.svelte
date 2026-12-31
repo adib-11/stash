@@ -38,8 +38,10 @@
   import Research from "./Research.svelte";
   import Windowed from "./Windowed.svelte";
   import Picture from "./Picture.svelte";
+  import Developer from "./Developer.svelte";
   import Suggestions from "./Suggestions.svelte";
   type Item = {
+    hasDeveloper?:boolean;
     confirmTopic?: boolean;
     reading?: string;
     highlights?: {quote:string; captured:number; annotation:string}[];
@@ -1159,6 +1161,11 @@
         {current.description || ""}
       </p>{/if}
     <p>{current.notes || ""}</p>
+    {#if current.id}
+      {#key current.id}
+        <Developer id={current.id} saved={!!current.hasDeveloper} offline={offline || switching} changed={scheduleRefresh}/>
+      {/key}
+    {/if}
     {#if current.reading}<small>Reading status · {current.reading}</small>{/if}
     {#if current.highlights?.length}
       <h3>Highlights</h3>
@@ -1377,7 +1384,7 @@
       {modKey}N saves one or more links. {modKey}K focuses search.
     </p>
     <p>
-      Filter with site:example.org, tag:design, type:video, topic:art, collection:work or note:idea. Combine these with has:highlights, is:unread, is:reading, is:read, is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
+      Filter with site:example.org, tag:design, type:video, topic:art, collection:work or note:idea. Combine these with has:code, is:tracking, has:highlights, is:unread, is:reading, is:read, is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
       field to combine keyword matches with local similarity. Keyword search still works when the model is unavailable.
     </p>
   {:else if mode === "Import bookmarks"}<p>

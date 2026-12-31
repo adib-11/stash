@@ -237,6 +237,8 @@ fn terms(query: &str) -> Terms {
         let condition = match part {
             "is:broken" => Some("links.note IN ('offline','blocked')"),
 
+            "has:code" => Some("length(json_extract(links.data,'$.developer.code'))>0"),
+            "is:tracking" => Some("json_extract(links.data,'$.developer.days') IN (1,7)"),
             "has:highlights" => Some("json_array_length(links.data,'$.highlights')>0"),
             "is:unread" => Some("coalesce(json_extract(links.data,'$.reading'),'unread')='unread'"),
             "is:reading" => Some("json_extract(links.data,'$.reading')='reading'"),
@@ -695,6 +697,13 @@ fn card(c: &Connection, id: i64, ai: bool) -> R<Option<V>> {
         return Ok(None);
     };
     let mut d: V = serde_json::from_str(&data).map_err(err)?;
+    // Fetch the full snippet only when the user opens the resource.
+    if let Some(obj) = d.as_object_mut() {
+        if obj.remove("developer").is_some() {
+            obj.insert("hasDeveloper".into(), json!(true));
+        }
+        obj.remove("release");
+    }
     d["state"] = json!(state(&d, stage, pic, due, &note, ai));
     d["stage"] = json!(stage);
     d["id"] = json!(id);
@@ -1186,6 +1195,28 @@ mod tests {
             .unwrap();
         }
         c
+    }
+
+    #[test]
+    fn code_filters_are_scoped_and_omit_source_in_lists() {
+        let c = fixture(3);
+        c.execute(
+            "UPDATE links SET data=json_set(data,'$.developer',json(?)) WHERE id=1",
+            [json!({"code":"fn demo() {}","days":1}).to_string()],
+        )
+        .unwrap();
+        for query in ["has:code collection:Shared", "is:tracking"] {
+            let page = load(
+                &c,
+                &Request {
+                    query: query.into(),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(page["ids"], json!([1]));
+            assert_eq!(page["changed"][0]["hasDeveloper"], true);
+            assert!(page["changed"][0].get("developer").is_none());
+        }
     }
 
     fn load(c: &Connection, req: &Request) -> V {

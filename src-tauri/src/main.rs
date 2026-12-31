@@ -6,6 +6,7 @@ mod bench;
 #[cfg(any(not(target_os = "macos"), test))]
 #[cfg_attr(test, allow(dead_code))]
 mod chromium;
+mod developer;
 mod launcher;
 mod library;
 mod organize;
@@ -1586,6 +1587,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            developer::developer_info,
             launcher::launcher_key,
             library::research,
             library::quick_search,
