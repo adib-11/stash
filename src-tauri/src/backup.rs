@@ -51,9 +51,11 @@ pub(super) fn encode(
     progress: &impl Fn(usize, usize) -> R<()>,
 ) -> R<usize> {
     let snapshot = c.unchecked_transaction().map_err(err)?;
+    let extra = super::collections::export(&snapshot)?;
     let total = snapshot
         .query_row("SELECT count(*) FROM links", [], |r| r.get::<_, i64>(0))
-        .map_err(err)? as usize;
+        .map_err(err)? as usize
+        + usize::from(extra.is_some());
     let mut gzip = GzEncoder::new(out, Compression::fast());
     writeln!(gzip, "STASH 1 {total}").map_err(err)?;
     let mut digest = Sha256::new();
@@ -81,9 +83,20 @@ pub(super) fn encode(
         gzip.write_all(&line).map_err(err)?;
         n += 1;
     }
+    if let Some(extra) = extra {
+        let mut line = serde_json::to_vec(&extra).map_err(err)?;
+        line.push(b'\n');
+        if line.len() > LIMIT {
+            return Err(
+                "Projects and smart collections exceed the 16 MiB backup record limit".into(),
+            );
+        }
+        digest.update(&line);
+        gzip.write_all(&line).map_err(err)?;
+    }
     gzip.write_all(&digest.finalize()).map_err(err)?;
     gzip.finish().map_err(err)?.flush().map_err(err)?;
-    progress(n, total)?;
+    progress(total, total)?;
     Ok(n)
 }
 
@@ -181,6 +194,10 @@ pub struct Report {
 }
 impl Report {
     pub fn add(&mut self, c: &Connection, item: V, backup: bool) -> R<()> {
+        if backup && item["organization"].is_object() {
+            self.invalid += super::collections::restore(c, &item["organization"])?;
+            return Ok(());
+        }
         let Ok(url) = clean(s(&item, "url")) else {
             self.invalid += 1;
             return Ok(());
