@@ -103,3 +103,7 @@ The 48 hand-labeled queries cover exact matches, typos, explicit synonyms, index
 On this fixture the 43 queries outside the meaning-only group scored 1.00 on both metrics with and without the model. All five meaning-only queries scored zero without the model and 1.00 with BGE Small English v1.5 Q8. These small examples also informed the ranking rules. They do not estimate quality on unseen libraries or measure how many unrelated links appear farther down the list.
 
 The picture-backed storage benchmark also reports `hybrid page (no model)`. This combines a keyword matching 1% of the library with a synthetic 384-value vector. It includes ranking, deduplication, counts and card loading. It excludes query embedding, UI rendering, and searches in libraries containing OCR or article text.
+
+## Vector indexes
+
+See the [offline top-30 comparison](vector.md) for exact, sqlite-vec and HNSW retrieval at 10k–100k links.
