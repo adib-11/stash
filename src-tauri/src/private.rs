@@ -223,6 +223,26 @@ mod tests {
         }
     }
 
+    // Synthetic file created on Apple Silicon. Read the same bytes on every CI host.
+    #[test]
+    fn recover_mac_private_collection_on_another_device() {
+        let recovered = tempfile::tempdir().unwrap();
+        fs::write(
+            recovered.path().join(NAME),
+            include_bytes!("../../tests/private-mac.age"),
+        )
+        .unwrap();
+        let loaded = open(
+            recovered.path(),
+            secret("synthetic passphrase".to_owned()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(loaded.items.len(), 1);
+        assert_eq!(loaded.items[0].url, entry().url);
+        assert_eq!(loaded.items[0].notes, entry().notes);
+        assert!(!recovered.path().join("library.sqlite").exists());
+    }
+
     #[test]
     fn validation() {
         assert!(secret("  short phrase  ".to_owned()).is_ok());
