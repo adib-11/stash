@@ -29,3 +29,6 @@ check_route native src-tauri/src/backup.rs src-tauri/src/reader.rs src-tauri/src
 check_route web tests/boards.mjs src/Boards.svelte
 check_route package src-tauri/src/visual.rs src-tauri/src/platform.rs
 check_route package .github/package.sh
+check_route web tests/boards.py tests/launcher.py tests/developer.mjs
+check_route native src-tauri/src/source.rs src-tauri/src/boards.rs src-tauri/src/snapshots.rs src-tauri/src/organize/merge.rs src-tauri/src/developer.rs
+check_route package src-tauri/Preview.swift src-tauri/src/visual/ocr.rs

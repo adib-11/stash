@@ -21,6 +21,14 @@ cat > "$RUNNER_TEMP/npm" <<'NPM'
 #!/usr/bin/env bash
 set -eu
 [[ "$*" == 'run tauri -- build --bundles dmg' ]]
+echo attempt >> "$RUNNER_TEMP/attempts"
+if [[ -n "${BUSY:-}" ]]; then
+  echo 'hdiutil: create failed - Resource busy' >&2
+  if [[ $BUSY == always || ! -f "$RUNNER_TEMP/packaging" ]]; then
+    touch "$RUNNER_TEMP/packaging"
+    exit 8
+  fi
+fi
 touch "$RUNNER_TEMP/packaging"
 for i in {1..100}; do
   if [[ -f "$RUNNER_TEMP/started" ]]; then exit "$BUILD_STATUS"; fi
@@ -38,3 +46,13 @@ check_build() {
 check_build 0 0 0
 check_build 7 0 7
 check_build 0 9 9
+[[ $(wc -l < "$RUNNER_TEMP/attempts") -eq 3 ]]
+# Exercise retry logic without adding ten seconds to every web check.
+cat > "$RUNNER_TEMP/sleep" <<'SLEEP'
+#!/usr/bin/env bash
+if [[ $1 != 5 ]]; then exec /bin/sleep "$@"; fi
+SLEEP
+chmod +x "$RUNNER_TEMP/sleep"
+BUSY=once check_build 0 0 0
+BUSY=always check_build 0 0 8
+[[ $(wc -l < "$RUNNER_TEMP/attempts") -eq 7 ]]
