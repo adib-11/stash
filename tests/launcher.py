@@ -27,7 +27,8 @@ Object.defineProperty(navigator, 'clipboard', {value: {
 const rows = Array.from({length:48}, (_,i) => ({
   id:i+1, title:'Item '+(i+1), url:'https://example.org/'+(i+1),
   domain:'example.org', kind:'Website', date:1770000000, stage:4,
-  pictureRevision:0, favorite:false, revision:1, state:""
+  pictureRevision:0, favorite:false, revision:1, state:"",
+  facts:['Stars · 90597', 'License · MIT License', 'README · '+'words '.repeat(20), 'Language · Rust', 'By Ada']
 }));
 let shown = rows;
 window.queue = {limit:4, maximum:12, metadata:3, renders:1, total:10,
@@ -94,6 +95,10 @@ def exercise(page):
     def restored():
         page.wait_for_selector('[data-resource-id="1"] .card:focus')
 
+    # Short facts share one line, because every row has the same fixed height.
+    source = card.locator(".source span")
+    assert source.inner_text() == "example.org · Stars · 90597 · License · MIT License · Language · Rust"
+    assert source.bounding_box()["height"] < 24
     assert page.evaluate("registrations") == ["J"]
     page.evaluate("window.summon({payload:'L'})")
     assert not page.locator('dialog').is_visible()

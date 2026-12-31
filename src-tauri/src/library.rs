@@ -289,7 +289,7 @@ pub(super) fn register_search(c: &Connection) -> R<()> {
 
 // Integer seconds, clock notation, or a sequence of descending h/m/s units.
 // Supports ISO time components from page metadata, e.g. PT1H2M3S.
-fn duration(raw: &str) -> Option<i64> {
+pub(super) fn duration(raw: &str) -> Option<i64> {
     let raw = raw.trim();
     if raw.is_empty() || raw.len() > 48 {
         return None;

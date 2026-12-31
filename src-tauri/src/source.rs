@@ -1,6 +1,23 @@
 //! Extract text fields from the response already in hand. No external JSON-LD
 //! contexts, embeds or linked objects are resolved.
-use super::{s, short, Html, Selector, V};
+use super::{json, library, s, short, Html, Selector, Url, V};
+
+/// Read more than a card shows, then keep the facts that help to choose what to open.
+const LIMIT: usize = 16;
+const LEAD: [&str; 8] = [
+    "Stars ",
+    "License ",
+    "Language ",
+    "Price ",
+    "~",
+    "Duration ",
+    "Version ",
+    "Dimensions ",
+];
+pub(super) fn rank(facts: &mut Vec<String>) {
+    facts.sort_by_key(|f| !LEAD.iter().any(|p| f.starts_with(p)));
+    facts.truncate(8);
+}
 
 fn scalar(value: &V) -> Option<String> {
     match value {
@@ -12,21 +29,98 @@ fn scalar(value: &V) -> Option<String> {
     }
 }
 
-fn add(facts: &mut Vec<String>, label: &str, value: &V) {
-    if facts.len() >= 8 || facts.iter().any(|f| f.starts_with(label)) {
+pub(super) fn add(facts: &mut Vec<String>, label: &str, value: &V) {
+    if facts.len() >= LIMIT || facts.iter().any(|f| f.starts_with(label)) {
         return;
     }
-    if let Some(v) = scalar(value) {
+    if let Some(mut v) = scalar(value) {
+        if label == "Published " && v.as_bytes().get(10) == Some(&b'T') {
+            v.truncate(10)
+        }
         facts.push(format!("{label}{v}"))
     }
 }
 
+/// Clock notation reads well and still works with the duration filter.
 pub(super) fn duration(facts: &mut Vec<String>, value: &V) {
-    if let Some(mut v) = scalar(value) {
-        if v.parse::<u64>().is_ok() {
-            v.push_str(" s")
-        }
+    if let Some(v) = scalar(value) {
+        let v = match library::duration(&v.replace("P0DT", "PT")) {
+            Some(0) => return,
+            Some(t) if t >= 3600 => format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
+            Some(t) => format!("{}:{:02}", t / 60, t % 60),
+            None => v,
+        };
         add(facts, "Duration ", &V::String(v));
+    }
+}
+
+pub(super) fn reading_time(facts: &mut Vec<String>, words: u64) {
+    if words >= 100 && !facts.iter().any(|f| f.starts_with('~')) {
+        facts.push(format!("~{} min read", words.div_ceil(220)))
+    }
+}
+
+/// Facts and whether the file is a picture. None means that it is something else, such as HTML.
+pub(super) fn file(bytes: &[u8]) -> Option<(Vec<String>, bool)> {
+    if bytes.starts_with(b"%PDF-") {
+        let mut facts = vec!["PDF".into()];
+        facts.extend(pages(&String::from_utf8_lossy(bytes)).map(|n| format!("Pages {n}")));
+        return Some((facts, false));
+    }
+    if bytes.starts_with(b"8BPS") && bytes.len() >= 26 {
+        let side = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        let size = format!("{} × {} px", side(18), side(14));
+        return Some((vec!["Design Photoshop".into(), size], false));
+    }
+    if !(bytes.starts_with(b"\x89PNG")
+        || bytes.starts_with(b"\xff\xd8")
+        || bytes.starts_with(b"GIF8")
+        || bytes.get(8..12) == Some(b"WEBP"))
+    {
+        return None;
+    }
+    let mut facts = vec![];
+    if let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format() {
+        let format = reader.format().map(|f| f.extensions_str()[0]);
+        if let Ok((w, h)) = reader.into_dimensions() {
+            facts.push(format!("{w} × {h} px"));
+            facts.extend(format.map(|f| format!("Format {}", f.to_uppercase())));
+        }
+    }
+    Some((facts, true))
+}
+
+// ponytail: finds plain page trees only. Compressed object streams need a PDF parser.
+fn pages(pdf: &str) -> Option<u64> {
+    let number = |dict: &str, key: &str| {
+        dict.split(key).skip(1).find_map(|rest| {
+            let rest = rest.trim_start();
+            let end = rest.find(|c: char| !c.is_ascii_digit())?;
+            rest[..end].parse::<u64>().ok().filter(|n| *n > 0)
+        })
+    };
+    let first = pdf.split("endobj").next()?;
+    if first.contains("/Linearized") {
+        return number(first, "/N");
+    }
+    // The download limit can cut off the root, which holds the total.
+    if !pdf.trim_end().ends_with("%%EOF") {
+        return None;
+    }
+    pdf.split("endobj")
+        .filter(|o| o.contains("/Type /Pages") || o.contains("/Type/Pages"))
+        .filter_map(|o| number(o, "/Count"))
+        .max()
+}
+
+/// The public embed service has no duration or date, but the video's own page does.
+pub(super) fn video(facts: &mut Vec<String>, page: &Html, u: &Url) {
+    for fact in super::page_facts(page, u) {
+        for label in ["Duration ", "Published "] {
+            if let Some(value) = fact.strip_prefix(label) {
+                add(facts, label, &json!(value))
+            }
+        }
     }
 }
 
@@ -35,17 +129,15 @@ fn details(item: &V, facts: &mut Vec<String>) {
         V::Array(kinds) => kinds.first().and_then(V::as_str).unwrap_or(""),
         _ => s(item, "@type"),
     };
-    match kind {
-        "Product" => {
+    match kind.rsplit('/').next().unwrap_or_default() {
+        "Product" | "ProductGroup" => {
             let offer = item["offers"]
                 .as_array()
                 .and_then(|o| o.first())
                 .unwrap_or(&item["offers"]);
-            if let Some(price) = scalar(&offer["price"]) {
+            if let Some(price) = scalar(&offer["price"]).or_else(|| scalar(&offer["lowPrice"])) {
                 let amount = format!("{price} {}", s(offer, "priceCurrency"));
-                if !facts.iter().any(|f| f == amount.trim()) {
-                    add(facts, "Price ", &V::String(amount))
-                }
+                add(facts, "Price ", &json!(amount.trim()))
             }
             add(facts, "Brand ", &item["brand"]);
             add(facts, "SKU ", &item["sku"]);
@@ -57,7 +149,7 @@ fn details(item: &V, facts: &mut Vec<String>) {
                 add(facts, "Availability ", &V::String(v.into()))
             }
         }
-        "VideoObject" | "PodcastEpisode" | "AudioObject" => {
+        "VideoObject" | "PodcastEpisode" | "PodcastSeries" | "AudioObject" => {
             add(facts, "Series ", &item["partOfSeries"]);
             add(facts, "Episode ", &item["episodeNumber"]);
             duration(facts, &item["duration"]);
@@ -75,19 +167,34 @@ fn details(item: &V, facts: &mut Vec<String>) {
             add(facts, "Pages ", &item["pagination"]);
         }
         "ImageObject" | "VisualArtwork" => {
-            if let (Some(w), Some(h)) = (item["width"].as_u64(), item["height"].as_u64()) {
+            let side = |k: &str| {
+                let v = scalar(&item[k])?;
+                v.trim_end_matches("px").trim().parse::<u32>().ok()
+            };
+            if let (Some(w), Some(h)) = (side("width"), side("height")) {
                 add(facts, "Dimensions ", &V::String(format!("{w} × {h} px")))
             }
             add(facts, "Format ", &item["encodingFormat"]);
             add(facts, "Design ", &item["artMedium"]);
         }
         "Article" | "BlogPosting" | "NewsArticle" => {
-            add(facts, "Reading time ", &item["timeRequired"])
+            let seconds = library::duration(s(item, "timeRequired")).unwrap_or(0) as u64;
+            reading_time(facts, seconds.div_ceil(60).saturating_mul(220));
+            reading_time(
+                facts,
+                scalar(&item["wordCount"])
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(0),
+            );
+        }
+        "SocialMediaPosting" | "DiscussionForumPosting" => {
+            add(facts, "Replies ", &item["commentCount"])
         }
         _ => return,
     }
     add(facts, "By ", &item["author"]);
     add(facts, "Published ", &item["datePublished"]);
+    add(facts, "Published ", &item["uploadDate"]);
     add(facts, "License ", &item["license"]);
 }
 
@@ -98,7 +205,7 @@ pub(super) fn enrich(page: &Html, facts: &mut Vec<String>) {
         .select(&Selector::parse("script[type='application/ld+json']").unwrap())
         .take(12)
     {
-        if facts.len() >= 8 {
+        if facts.len() >= LIMIT {
             break;
         }
         let Some(text) = tag.text().next() else {
@@ -115,7 +222,7 @@ pub(super) fn enrich(page: &Html, facts: &mut Vec<String>) {
         if let Some(nodes) = nodes {
             for item in nodes.iter().take(16) {
                 details(item, facts);
-                if facts.len() >= 8 {
+                if facts.len() >= LIMIT {
                     break;
                 }
             }
@@ -152,7 +259,7 @@ pub(super) fn enrich(page: &Html, facts: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{clean, json, page_facts, video_facts};
+    use crate::{clean, page_facts, video_facts};
     fn parse(raw: &str) -> Vec<String> {
         page_facts(&Html::parse_document(raw), &clean("example.org").unwrap())
     }
@@ -169,9 +276,9 @@ mod tests {
                 r#"<script type="application/ld+json">[{"@type":"PodcastEpisode","partOfSeries":{"name":"Design Notes"},"episodeNumber":8,"duration":"PT31M","publisher":{"name":"Lab"}}]</script>"#
             ),
             [
+                "Duration 31:00",
                 "Series Design Notes",
                 "Episode 8",
-                "Duration PT31M",
                 "Channel · Lab"
             ]
         );
@@ -188,7 +295,7 @@ mod tests {
             parse(
                 r#"<meta name="figma:file_type" content="Prototype"><script type="application/ld+json">{"@type":"ImageObject","width":900,"height":600}</script>"#
             ),
-            ["Design Prototype", "Dimensions 900 × 600 px"]
+            ["Dimensions 900 × 600 px", "Design Prototype"]
         );
         assert_eq!(
             parse(
@@ -201,8 +308,125 @@ mod tests {
                 &clean("youtu.be/abcdefghijk?start=5").unwrap(),
                 &json!({"duration":45})
             ),
-            ["Starts at 5 s", "Duration 45 s"]
+            ["Starts at 5 s", "Duration 0:45"]
         );
+    }
+    #[test]
+    fn articles_threads_and_papers() {
+        // Real pages give full timestamps and vary in how they spell types and sizes.
+        for (raw, expected) in [
+            (
+                r#"<meta property="og:type" content="article"><script type="application/ld+json">{"@type":["https://schema.org/NewsArticle"],"timeRequired":"PT4M30S","wordCount":9000,"author":{"name":"Ada"},"datePublished":"2026-01-02T03:04:05Z"}</script>"#,
+                &["~5 min read", "By Ada", "Published 2026-01-02", "article"][..],
+            ),
+            (
+                r#"<script type="application/ld+json">{"@type":"BlogPosting","wordCount":"660"}</script>"#,
+                &["~3 min read"],
+            ),
+            (
+                r#"<script type="application/ld+json">{"@type":"Article","timeRequired":"9000000000000000000"}</script>"#,
+                &["~83848836698679781 min read"],
+            ),
+            (
+                r#"<script type="application/ld+json">{"@type":"DiscussionForumPosting","commentCount":7,"author":{"name":"Ada"}}</script>"#,
+                &["Replies 7", "By Ada"],
+            ),
+            (
+                r#"<meta property="og:type" content="website"><meta name="citation_author" content="Vaswani, Ashish"><meta name="citation_date" content="2017/06/12">"#,
+                &["By Vaswani, Ashish", "Published 2017/06/12"],
+            ),
+            (
+                r#"<meta name="docsearch:version" content="3.1"><script type="application/ld+json">{"@type":"ProductGroup","offers":{"lowPrice":"9.50","priceCurrency":"USD"}}</script>"#,
+                &["Version 3.1", "Price 9.50 USD"],
+            ),
+            (
+                r#"<script type="application/ld+json">{"@type":"ImageObject","width":"900px","height":{"value":600}}</script>"#,
+                &[],
+            ),
+            (
+                r#"<script type="application/ld+json">{"@type":"ImageObject","width":"900px","height":"600"}</script>"#,
+                &["Dimensions 900 × 600 px"],
+            ),
+        ] {
+            assert_eq!(parse(raw), expected, "{raw}");
+        }
+    }
+    #[test]
+    fn github_embedded_data() {
+        let facts = |raw: &str| {
+            page_facts(
+                &Html::parse_document(raw),
+                &clean("github.com/a/b").unwrap(),
+            )
+        };
+        assert_eq!(
+            facts(
+                r#"<meta property="og:type" content="object"><script type="application/json" data-target="react-app.embeddedData">{"payload":{"sidebarAbout":{"stargazerCount":90597,"repo":{"license":{"spdxId":"MIT","name":"MIT License"}}}}}</script><article class="markdown-body"><p><img src="badge"></p><p>Web development</p></article>"#
+            ),
+            [
+                "Stars · 90597",
+                "License · MIT License",
+                "README · Web development"
+            ]
+        );
+        assert_eq!(
+            facts(
+                r#"<script data-target="react-app.embeddedData">{"payload":{"codeViewBlobLayoutRoute":{"blob":{"language":"Rust"}}}}</script>"#
+            ),
+            ["Language · Rust"]
+        );
+        assert!(
+            facts(r#"<script data-target="react-app.embeddedData">{"payload":null}</script>"#)
+                .is_empty()
+        );
+    }
+    #[test]
+    fn video_page_adds_duration_and_date() {
+        let u = clean("youtu.be/abcdefghijk").unwrap();
+        let mut facts = video_facts(&u, &json!({"author_name":"Ada"}));
+        // Consent and bot-check pages add nothing.
+        video(
+            &mut facts,
+            &Html::parse_document("<title>Sign in</title>"),
+            &u,
+        );
+        assert_eq!(facts, ["Channel · Ada"]);
+        let page = Html::parse_document(
+            r#"<meta property="og:type" content="video.other"><script type="application/ld+json">{"@type":"VideoObject","uploadDate":"2009-10-24T23:57:33-07:00"}</script><meta itemprop="duration" content="PT1H3M34S">"#,
+        );
+        video(&mut facts, &page, &u);
+        assert_eq!(
+            facts,
+            ["Channel · Ada", "Duration 1:03:34", "Published 2009-10-24"]
+        );
+        assert_eq!(library::duration("1:03:34"), Some(3814));
+    }
+    #[test]
+    fn files() {
+        let pdf = |raw: &str| file(raw.as_bytes()).unwrap().0;
+        assert_eq!(
+            pdf("%PDF-1.7\n1 0 obj <</Linearized 1/L 9/E 7/N 12/T 8>> endobj cut off"),
+            ["PDF", "Pages 12"]
+        );
+        let tree = "%PDF-1.4\n1 0 obj <</Type /Outlines /Count 90>> endobj 2 0 obj <</Type /Pages /Count 3>> endobj 3 0 obj <</Type/Pages/Kids[2 0 R]/Count 5>> endobj trailer\n";
+        assert_eq!(pdf(&format!("{tree}%%EOF\n")), ["PDF", "Pages 5"]);
+        assert_eq!(pdf(tree), ["PDF"]);
+        let mut psd = b"8BPS\0\x01\0\0\0\0\0\0\0\x03\0\0\x02\x58\0\0\x03\x20\0\x08\0\x03".to_vec();
+        assert_eq!(
+            file(&psd).unwrap(),
+            (
+                vec!["Design Photoshop".into(), "800 × 600 px".into()],
+                false
+            )
+        );
+        psd.truncate(20);
+        assert_eq!(file(&psd), None);
+        assert_eq!(
+            file(include_bytes!("../icons/32x32.png")).unwrap(),
+            (vec!["32 × 32 px".into(), "Format PNG".into()], true)
+        );
+        assert_eq!(file(b"\x89PNG broken").unwrap().0, Vec::<String>::new());
+        assert_eq!(file(b"<html>"), None);
     }
     #[test]
     fn untrusted_markup_is_never_executed_or_resolved() {
