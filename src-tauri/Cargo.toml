@@ -27,3 +27,13 @@ flate2="1"
 [profile.release]
 strip=true
 opt-level=2
+
+# Unoptimized scrypt takes minutes per backup test.
+[profile.dev.package.scrypt]
+opt-level=3
+[profile.dev.package.salsa20]
+opt-level=3
+[profile.dev.package.chacha20]
+opt-level=3
+[profile.dev.package.poly1305]
+opt-level=3
