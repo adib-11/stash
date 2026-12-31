@@ -36,6 +36,7 @@
     Image as PictureIcon,
     Activity,
   } from "@lucide/svelte";
+  import Boards from "./Boards.svelte";
   import Research from "./Research.svelte";
   import Windowed from "./Windowed.svelte";
   import Reader from "./Reader.svelte";
@@ -805,6 +806,7 @@
           >
             <Download />Import bookmarks
           </button>
+          <button class="ghost" onclick={() => show("Boards")}>Boards</button>
         </div>
       </section>
       <section class="art" aria-label="Illustration of stacked bookmarks">
@@ -833,6 +835,7 @@
           </button>{/if}
         <h1>{filter || tab}</h1>
         <small>{groupsView ? groups.length : total}</small>
+        <button class="ghost" onclick={() => show("Boards")}>Boards</button>
       </div>
       {#if !groupsView && items.length}
         <button class="ghost" onclick={() => selecting ? clearSelection() : selecting = true}>{selecting ? "Done" : "Select"}</button>
@@ -1028,7 +1031,7 @@
     {/if}
   {/if}
 </main>
-<dialog bind:this={dialog} oncancel={(event) => { if (transferProgress) event.preventDefault(); else mode = ""; }}>
+<dialog style:width={mode === "Boards" ? "min(1400px, 96vw)" : undefined} bind:this={dialog} oncancel={(event) => { if (transferProgress) event.preventDefault(); else mode = ""; }}>
   <div class="line">
     <h2>{mode}</h2>
     <button disabled={!!transferProgress} title="Close" class="round" onclick={close}><X /></button>
@@ -1038,6 +1041,8 @@
       {transferProgress[1] ? `${transferProgress[0]} of ${transferProgress[1]} links` : "Preparing transfer…"}
     </p>
     <button class="ghost" onclick={() => invoke("cancel_transfer")}>Cancel transfer</button>
+  {:else if mode === "Boards"}
+    <Boards ids={[...chosen]} />
   {:else if mode === "Ask selected sources"}
     <Research ids={[...chosen]} ready={!!ai?.ready} inspect={(id)=>{
       const source=items.find(x=>x.id===id);
