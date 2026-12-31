@@ -2109,7 +2109,7 @@ fn main() {
             .show();
         return;
     }
-    tauri::Builder::default()
+    updates::enable_signed_updater(tauri::Builder::default())
         .menu(updates::menu)
         .on_menu_event(updates::menu_event)
         .setup(|a| {
@@ -2137,6 +2137,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             updates::check_app_update,
+            updates::install_app_update,
             updates::open_app_release,
             developer::developer_info,
             launcher::launcher_key,

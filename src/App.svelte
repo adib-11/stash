@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
+  import { Channel, invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { onMount, tick, untrack } from "svelte";
   import {
@@ -243,12 +243,20 @@
   let updateRetry = 30 * 60 * 1000;
   let updateClosed = false;
   let updateError = $state("");
+  let installingUpdate = $state(false);
+  let installedUpdate = $state("");
+  let updateProgress = $state<{ received: number; total: number | null } | null>(null);
   function scheduleUpdate(delay: number) {
     clearTimeout(updateTimer);
     if (automaticUpdates && !updateClosed)
       updateTimer = setTimeout(checkUpdate, delay);
   }
   async function checkUpdate() {
+    if (installedUpdate) return;
+    if (installingUpdate) {
+      scheduleUpdate(60_000);
+      return;
+    }
     if (updateStatus.status === "checking") return;
     updateStatus = { status: "checking" };
     updateError = "";
@@ -295,6 +303,23 @@
   async function openUpdate(version: string) {
     try { await invoke("open_app_release", { version }); }
     catch { updateError = "Could not open GitHub. Check network access and try again."; }
+  }
+  async function installUpdate(version: string) {
+    if (installingUpdate || installedUpdate || offline || switching) return;
+    installingUpdate = true;
+    updateError = "";
+    updateProgress = null;
+    const progress = new Channel<{ received: number; total: number | null }>();
+    progress.onmessage = value => { updateProgress = value; };
+    try {
+      await invoke("install_app_update", { version, progress });
+      installedUpdate = version;
+    } catch {
+      updateError = "Could not install the verified update. Try again or use the release on GitHub.";
+    } finally {
+      installingUpdate = false;
+      updateProgress = null;
+    }
   }
   function showUpdate(manual: boolean) {
     void show("Desktop updates");
@@ -1945,7 +1970,8 @@
   {:else if mode === "Desktop updates"}
     <AppUpdate result={offline || switching ? { status: "offline" } : updateStatus} error={updateError}
       automatic={automaticUpdates} setAutomatic={setAutomaticUpdates}
-      check={checkUpdate} open={openUpdate} defer={deferUpdate}/>
+      check={checkUpdate} open={openUpdate} defer={deferUpdate} install={installUpdate}
+      installing={installingUpdate} installed={installedUpdate} progress={updateProgress}/>
   {:else if mode === "Settings"}
     <button class="option" onclick={() => showUpdate(true)}><Download />Check for Updates…</button>
     <button class="option" disabled={working} onclick={() => show("Trash")}><Trash2 />Trash</button>
