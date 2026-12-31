@@ -1,16 +1,20 @@
 <script lang="ts">
-  import { subscribePicture } from "./thumbnails";
+  import { devicePixelRatio } from "svelte/reactivity/window";
+  import { pictureWidth, subscribePicture } from "./thumbnails";
   let { item } = $props();
   let pic = $state("");
+  let width = $state(0);
+  let height = $state(0);
+  const size = $derived(pictureWidth(width, height, devicePixelRatio.current ?? 1));
   const id = $derived(item.id);
   const revision = $derived(item.pictureRevision);
   $effect(() => {
     pic = "";
-    return subscribePicture(id, revision, (image) => (pic = image));
+    return subscribePicture(id, revision, size, (image) => (pic = image));
   });
 </script>
 
-<div class={"picture tone" + (item.id % 4) + (item.kind === "Post" ? " post" : "")}>
+<div bind:clientWidth={width} bind:clientHeight={height} class={"picture tone" + (item.id % 4) + (item.kind === "Post" ? " post" : "")}>
   {#if pic}<img src={pic} alt="" loading="lazy" decoding="async" />
   {:else}
     <div class="excerpt">

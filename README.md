@@ -47,6 +47,12 @@ AI needs a processor with AVX2 on Windows, Linux and Intel Macs (most computers 
 
 Use the [command line and read-only integrations](docs/cli.md) to search from a launcher, export Markdown or CSV, or connect a single collection to an MCP host.
 
+### Keep your previews when moving Stash
+
+Use a Stash backup to move your library. If you copy the data folder by hand, quit Stash first and keep **library.pictures** together with **library.sqlite**. The folder contains saved captures, including pictures of pages that may no longer be available. Missing or damaged files leave text on the card and prevent a complete backup. Restore the folder from the same library copy or restore a prior Stash backup into an empty library.
+
+Stash moves existing JPEG previews into shared files in the background. You can pause this work with the preview controls. Allow extra disk space during the upgrade. SQLite keeps released space available for reuse. Earlier releases cannot open the upgraded library. [Preview sizes and upgrade details](docs/preview-storage.md)
+
 ### Encrypt a manual backup
 
 1. In **Settings → Export encrypted backup**, enter and confirm a long, unique passphrase (at least 12 characters). Save it separately, for example in a password manager. **Stash does not save it and cannot recover it.**

@@ -22,7 +22,7 @@ fn purge(c: &Connection, ids: &[i64]) -> R<()> {
     if gone != ids.len() {
         return Err(CHANGED.into());
     }
-    // Pictures are stored inside each row. Offline copies are the only media that links can share.
+    // Picture triggers queue cleanup after commit. Reader versions use separate owners.
     if !owners.is_empty() {
         c.execute(
             "DELETE FROM reader_versions WHERE owner IN (SELECT value FROM json_each(?))
@@ -68,6 +68,10 @@ fn everything(c: &Connection) -> R<Vec<i64>> {
     ids(c, "SELECT id FROM trash ORDER BY id", [])
 }
 
+fn reclaim(c: &mut Connection) -> i64 {
+    compact(c) + crate::pictures::collect(c).unwrap_or_default()
+}
+
 /// Returns the bytes given back to the disk.
 fn compact(c: &Connection) -> i64 {
     let measure = || {
@@ -94,11 +98,12 @@ fn compact(c: &Connection) -> i64 {
 fn state(c: &Connection, days: i64) -> R<V> {
     let bytes: i64 = c
         .query_row(
-            "SELECT coalesce(sum(octet_length(data)+octet_length(coalesce(thumb,''))),0) FROM trash",
+            "SELECT coalesce(sum(octet_length(data)+CASE WHEN thumb GLOB 'pic:*' THEN 0 ELSE octet_length(coalesce(thumb,'')) END),0) FROM trash",
             [],
             |r| r.get(0),
         )
         .map_err(err)?;
+    let bytes = bytes + crate::pictures::file_bytes(c, "trash")?;
     let all = everything(c)?;
     let due = expired(c, days)?;
     Ok(
@@ -119,7 +124,7 @@ pub(super) fn delete(c: &mut Connection, id: Option<i64>, seen: &str) -> R<V> {
     }
     purge(&tx, &ids)?;
     tx.commit().map_err(err)?;
-    Ok(json!({"deleted":ids.len(),"freed":compact(c)}))
+    Ok(json!({"deleted":ids.len(),"freed":reclaim(c)}))
 }
 
 /// `seen` marks the links that the user agreed to delete at once.
@@ -136,7 +141,7 @@ fn retain(c: &mut Connection, days: i64, seen: &str) -> R<V> {
         .map_err(err)?;
     purge(&tx, &ids)?;
     tx.commit().map_err(err)?;
-    let freed = if ids.is_empty() { 0 } else { compact(c) };
+    let freed = if ids.is_empty() { 0 } else { reclaim(c) };
     Ok(json!({"deleted":ids.len(),"freed":freed}))
 }
 
@@ -149,7 +154,7 @@ fn expire(c: &mut Connection) -> R<()> {
     let ids = expired(&tx, retention(&tx)?)?;
     purge(&tx, &ids)?;
     tx.commit().map_err(err)?;
-    compact(c);
+    reclaim(c);
     Ok(())
 }
 

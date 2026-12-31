@@ -4,6 +4,7 @@ type Listener = (image: string) => void;
 type Request = {
   id: number;
   revision: number;
+  width: number;
   listeners: Set<Listener>;
   active: boolean;
 };
@@ -43,7 +44,8 @@ function flush() {
     r.active = true;
     return [r.id, r.revision];
   });
-  invoke<[number, string][]>("thumbnails", { keys })
+  const widths = batch.map(([, request]) => request.width);
+  invoke<[number, string][]>("thumbnails", { keys, widths })
     .then((rows) => {
       const images = new Map(rows);
       for (const [index, [key, request]] of batch.entries()) {
@@ -64,9 +66,16 @@ function flush() {
   if (batch.length === batchSize) schedule();
 }
 
-export function subscribePicture(id: number, revision: number, display: Listener) {
-  if (!revision) return;
-  const key = id + "/" + revision;
+export function pictureWidth(width: number, height: number, density: number) {
+  // object-fit: cover can scale by height on narrow cards.
+  const target = Math.max(width, height * 720 / 500) * density;
+  if (!target) return 0;
+  return target <= 240 ? 240 : target <= 480 ? 480 : 720;
+}
+
+export function subscribePicture(id: number, revision: number, width: number, display: Listener) {
+  if (!revision || !width) return;
+  const key = id + "/" + revision + "/" + width;
   const hit = cache.get(key);
   if (hit) {
     cache.delete(key);
@@ -76,7 +85,7 @@ export function subscribePicture(id: number, revision: number, display: Listener
   }
   let request = requests.get(key);
   if (!request) {
-    request = { id, revision, listeners: new Set(), active: false };
+    request = { id, revision, width, listeners: new Set(), active: false };
     requests.set(key, request);
   }
   request.listeners.add(display);

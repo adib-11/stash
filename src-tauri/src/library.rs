@@ -291,10 +291,11 @@ pub(super) fn health(c: &Connection) -> R<V> {
         .map(|(_, condition)| format!("count(*) FILTER (WHERE {condition})"))
         .collect::<Vec<_>>()
         .join(",");
-    let sql = format!("SELECT coalesce(sum(octet_length(thumb)),0),{counts} FROM links");
+    let sql = format!("SELECT coalesce(sum(octet_length(thumb)) FILTER(WHERE thumb NOT GLOB 'pic:*'),0),{counts} FROM links");
+    let files = crate::pictures::file_bytes(c, "links")?;
     let mut report = c
         .query_row(&sql, [], |row| {
-            let mut report = json!({"previewBytes":row.get::<_,i64>(0)?});
+            let mut report = json!({"previewBytes":row.get::<_,i64>(0)?+files});
             for (i, (name, _)) in REVIEW.iter().enumerate() {
                 report[*name] = json!(row.get::<_, i64>(i + 1)?);
             }
@@ -2021,7 +2022,7 @@ mod tests {
         assert_eq!(super::cli_search(&c, "tset", 5).unwrap()["total"], 0);
         let c = init(c).unwrap();
         assert!(super::index_current(&c).unwrap());
-        assert_eq!(schema_version(&c).unwrap(), 5);
+        assert_eq!(schema_version(&c).unwrap(), 6);
         assert_eq!(super::cli_search(&c, "tset", 5).unwrap()["total"], 2);
         c.execute_batch("UPDATE links SET data=json_set(data,'$.title','বাংলা') WHERE id=2")
             .unwrap();
@@ -2041,7 +2042,7 @@ mod tests {
         )
         .unwrap();
         let c = init(init(c).unwrap()).unwrap();
-        assert_eq!(schema_version(&c).unwrap(), 5);
+        assert_eq!(schema_version(&c).unwrap(), 6);
         assert_eq!(load(&c, &Request::default())["ids"], json!([3, 2, 1]));
     }
 
