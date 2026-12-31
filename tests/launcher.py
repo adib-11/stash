@@ -187,6 +187,7 @@ def updates(page):
     button("Check for Updates…").click()
     panel.get_by_text("Stash 0.7.1 is available.", exact=False).wait_for()
     button("Remind Me Later").click()
+    assert page.evaluate("localStorage.getItem('skippedUpdate')") is None
     assert page.evaluate("Number(localStorage.updateReminderAt) > Date.now()")
     button("Library settings").click()
     page.evaluate("updateFails = true")

@@ -263,6 +263,10 @@
       skippedUpdate = version;
       localStorage.setItem("skippedUpdate", version);
     } else {
+      if (skippedUpdate === version) {
+        skippedUpdate = "";
+        localStorage.removeItem("skippedUpdate");
+      }
       reminderVersion = version;
       reminderAt = Date.now() + day;
       localStorage.setItem("updateReminderVersion", reminderVersion);
