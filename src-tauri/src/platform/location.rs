@@ -132,7 +132,12 @@ fn change(config: &Path, default: &Path, target: Option<&Path>) -> R<()> {
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .map_err(err)?;
-    if crate::schema_version(&c)? == 0 || !c.table_exists(None, "links").map_err(err)? {
+    // Early Stash releases had the links table before they set user_version.
+    crate::schema_version(&c)?;
+    if !c.table_exists(None, "links").map_err(err)?
+        || c.prepare("SELECT id,url,data,thumb,vec,stage FROM links LIMIT 0")
+            .is_err()
+    {
         return Err("This directory does not contain an initialized Stash library.".into());
     }
     crate::library::register_search(&c)?;
@@ -156,6 +161,31 @@ fn change(config: &Path, default: &Path, target: Option<&Path>) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unversioned_stash_copy_can_be_selected_and_migrated() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path();
+        let target = config.join("old library");
+        fs::create_dir(&target).unwrap();
+        let path = target.join("library.sqlite");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE links(id INTEGER PRIMARY KEY AUTOINCREMENT,url TEXT UNIQUE,data TEXT,thumb TEXT DEFAULT '',vec TEXT DEFAULT '',stage INTEGER DEFAULT 0);
+                 INSERT INTO links(url,data) VALUES('https://example.org/legacy','{\"title\":\"Legacy bookmark\",\"url\":\"https://example.org/legacy\"}');",
+            )
+            .unwrap();
+        let default = config.join("default");
+        change(config, &default, Some(&target)).unwrap();
+        let active = open(&default).unwrap();
+        assert_eq!(active.path, target);
+        let c = crate::init(Connection::open(path).unwrap()).unwrap();
+        assert_eq!(
+            crate::library::cli_search(&c, "legacy", 10).unwrap()["total"],
+            1
+        );
+    }
 
     #[test]
     fn location_switch_keeps_the_previous_library_after_a_failed_copy() {
