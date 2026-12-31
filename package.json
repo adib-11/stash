@@ -7,7 +7,10 @@
     "build": "vite build",
     "dev": "vite",
     "tauri": "tauri",
-    "check": "svelte-check"
+    "check": "svelte-check",
+    "package:chromium": "python3 scripts/chromium.py",
+    "check:chromium": "python3 scripts/chromium.py --check",
+    "test:chromium": "python3 -m unittest discover -s tests -p test_chromium.py && node tests/capture.mjs"
   },
   "keywords": [],
   "author": "",

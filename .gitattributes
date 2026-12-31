@@ -1,0 +1,5 @@
+# Keep unpacked extension bytes identical across checkout platforms.
+extension/*.js text eol=lf
+extension/*.html text eol=lf
+extension/manifest.json text eol=lf
+extension/icon.png binary
