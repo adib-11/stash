@@ -78,3 +78,38 @@ export function recover(serialized, local = []) {
   check(snapshot.version === 1 && Array.isArray(snapshot.events));
   return merge(local, snapshot.events);
 }
+
+// One independently permissioned journal per (library, collection). The caller
+// supplies authenticated envelope fields and owner-approved membership.
+// Earlier writers' accepted events survive rotation in the local checkpoint.
+export function receive(scope, local, packet) {
+  const { library, collection, epoch, writers } = scope;
+  check([library, collection].every(id => typeof id === 'string' && id.length > 0));
+  check(Number.isSafeInteger(epoch) && epoch > 0);
+  check(packet.library === library && packet.collection === collection && packet.epoch === epoch);
+  check(Array.isArray(writers) && writers.includes(packet.writer));
+  check(Array.isArray(packet.events));
+  const incoming = merge(packet.events);
+  check(incoming.every(event => event.id.split(':')[0] === packet.writer));
+  return merge(local, incoming);
+}
+
+// A local move projects into independent journals. Missing entries in the map
+// are local-only. Never copy a source history or identify the other endpoint.
+// Stage both changes before replacing either journal.
+export function move(journals, device, from, to, { url, title, note }) {
+  check(from !== to);
+  const next = new Map(journals);
+  if (next.has(from)) {
+    next.set(from, append(next.get(from), device, url, 'delete'));
+  }
+  if (next.has(to)) {
+    const destination = next.get(to);
+    // An existing edit or deletion needs an explicit user decision.
+    check(read(destination, url) === null);
+    let log = append(destination, device, url, 'share', title);
+    if (note) log = append(log, device, url, 'note', note);
+    next.set(to, log);
+  }
+  return next;
+}
