@@ -103,7 +103,7 @@ fn post_details(v: &V, id: &str) -> PageMetadata {
     {
         facts.push(format!("Reply to post · {parent}"));
     }
-    Ok((title, body, String::new(), facts))
+    Ok((title, body, String::new(), facts, String::new()))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -619,7 +619,15 @@ mod queue_tests {
         drop(c);
 
         let mut c = open();
-        let page = |title: &str| Ok((title.into(), "Words".into(), String::new(), vec![]));
+        let page = |title: &str| {
+            Ok((
+                title.into(),
+                "Words".into(),
+                String::new(),
+                vec![],
+                String::new(),
+            ))
+        };
         // A result from before the restart no longer matches the card.
         loaded(
             &mut c,
@@ -709,7 +717,7 @@ fn shared_media_hosts_wait_without_blocking_other_hosts() {
 #[test]
 fn post_context_uses_supplied_embed_only() {
     let v = json!({"author_name":"Alex","html":"<blockquote><p>More <a>pic.twitter.com/ab</a></p><a href='https://x.com/a/status/11'>other</a></blockquote>","in_reply_to_status_id_str":"9"});
-    let (title, body, _, facts) = post_details(&v, "10").unwrap();
+    let (title, body, _, facts, _) = post_details(&v, "10").unwrap();
     assert_eq!(title, "Alex");
     assert_eq!(body, "More");
     assert_eq!(

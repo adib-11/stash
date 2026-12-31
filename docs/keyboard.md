@@ -4,7 +4,7 @@ Run with VoiceOver on macOS, NVDA on Windows and Orca on Linux. Repeat at 200% z
 
 - Use Cmd/Ctrl+N to save links. Check invalid links remain editable and successful saves announce their count.
 - Use Cmd/Ctrl+K to search. Verify result counts and selected filter states. Tab to a card.
-- Use arrows in grid and compact views across the 48-item boundary. Home and End move to the first and last loaded cards. Tab reaches favorite and open actions. Check the favorite state.
+- Use arrows in Grid, List and Masonry at both densities across the 48-item boundary. Home and End move to the first and last loaded cards. Tab reaches favorite and open actions. Check the favorite state.
 - Press Enter to inspect. Tab through actions and press Escape to return to the same card, including after scrolling. Check editing and cancellation.
 - Import a backup and verify progress, completion and failures with keyboard only.
 - Test selection without dragging, confirmation, undo, restoring and focus after removal.
@@ -15,12 +15,24 @@ Run with VoiceOver on macOS, NVDA on Windows and Orca on Linux. Repeat at 200% z
 - Load a second page and scroll into it. Switch to Favorites, then use Alt+Left and Alt+Right or Cmd+[ and Cmd+] to check position and filter history.
 - With a test library, simulate a failed edit. The heart should change immediately, then revert and announce the error.
 
+## Library views
+
+- Use the sidebar to open Inbox (unfiled links), Recent (last 30 days) and Unread. Tab to the Sidebar width separator and press Left or Right to resize it by 10 pixels. Home and End choose the minimum and maximum widths. Collapse the sidebar and check the icons still have accessible names. Narrow windows switch to icons automatically.
+- Open View options and use the arrow keys to choose the layout and density. Press Escape to return to View options. Left and Right move between cards in reading order. Up and Down move within a column. Check that Show more focuses the first new card.
+- In a window at least 1,100 pixels wide, enable Side inspector. Press Space on a card and move between cards with the arrow keys. The preview follows focus. Press Enter to move into the inspector and Escape to return to the card. In narrower windows, details open in a dialog.
+- With the inspector off, enable Preview on hover. Point at a card, then press Escape. Focus should stay put. Space on a card provides the keyboard alternative.
+- Scroll past the first page, wait a moment and reopen Stash. Check the same card appears at the same position. A text search should leave the last browsing position intact.
+- In both themes, check the progress and placeholder text while a link saves, a site's icon or fallback symbol, the date, empty views and Try again after a failed load.
+
 ## Organizing resources
 
-1. Choose Select. Press Enter on cards to toggle them. Use Shift-click for a range or Select loaded for every loaded page. Loading more keeps the selection. Escape or changing the search clears it.
+1. Choose Select. Press Enter on cards to toggle them. Use Shift-click for a range or Select loaded for every loaded page. For keyword searches and filters with more pages, Select all results includes unloaded cards. Toggle individual cards to exclude them. Loading more keeps the selection. Escape or changing the search clears it.
 2. Choose Organize to set favorites, move to a collection, add comma-separated tags or move the selection to Trash. Check the count before confirming.
 3. Undo the latest batch using the notification or Settings during the session. An intervening edit to the same field blocks undo. The next batch or a restore replaces the undo history.
-4. Open Settings → Trash to restore individual resources after a restart. Trash retains previews locally indefinitely. It is excluded from library exports. Restores never replace an existing URL.
+4. Open Settings → Trash to restore individual resources after a restart. Trash stays local and is excluded from library exports. Restores never replace an existing URL.
+5. Focus a card. Right-click or press Shift+F10 to open Link actions. F2 edits the title in place. Press Enter to save or Escape to cancel. M moves the card to an existing or new collection. With the mouse, drag a card and release over the destination in the collection list. Delete opens a confirmation before moving the card to Trash.
+6. In Settings → Trash, choose Delete for one item or Empty Trash. Check the count before confirming. Cancel should have focus first. Permanent deletion cannot be undone. Offline copies shared by other resources remain available.
+7. Automatic deletion defaults to Never. Choose 7, 30, 90 or 365 days and review how many items would be deleted immediately. Confirm only on a test library. Stash checks for expired items at startup and hourly while running. Switch back to Never to keep future items indefinitely.
 
 ## Quick search
 

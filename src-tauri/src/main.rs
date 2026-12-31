@@ -60,6 +60,7 @@ fn migrate(c: &mut Connection) -> R<()> {
         && c.table_exists(None, "smart_collections").map_err(err)?
         && library::vectors_current(c, ai::embedding_model())?
         && c.table_exists(None, "vectors").map_err(err)?
+        && c.table_exists(None, "icons").map_err(err)?
     {
         return Ok(());
     }
@@ -96,7 +97,8 @@ fn migrate(c: &mut Connection) -> R<()> {
         tx.execute_batch(library::MIGRATE).map_err(err)?;
     }
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS filing_rules(domain TEXT PRIMARY KEY,folder TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS filing_rules(domain TEXT PRIMARY KEY,folder TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS icons(domain TEXT PRIMARY KEY,image TEXT NOT NULL)",
     )
     .map_err(err)?;
     tx.execute_batch(enrichment::SETUP).map_err(err)?;
@@ -402,6 +404,27 @@ fn preview(bytes: &[u8]) -> String {
     }
     String::new()
 }
+/// A small PNG of a site's icon, or nothing if the file is not a supported picture.
+fn icon(bytes: &[u8]) -> String {
+    let _decoder = previews::Slot::claim("#image", previews::budget("DECODERS", 1));
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1024);
+    limits.max_image_height = Some(1024);
+    let mut buf = std::io::Cursor::new(vec![]);
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|mut rd| {
+            rd.limits(limits);
+            rd.decode().ok()
+        })
+        .and_then(|im| {
+            let small = image::DynamicImage::ImageRgba8(im.thumbnail(32, 32).to_rgba8());
+            small.write_to(&mut buf, image::ImageFormat::Png).ok()
+        })
+        .map(|_| format!("data:image/png;base64,{}", B.encode(buf.into_inner())))
+        .unwrap_or_default()
+}
 fn save(c: &Connection, v: V) -> R<bool> {
     let u = clean(s(&v, "url"))?;
     let h = u.host_str().unwrap().trim_start_matches("www.");
@@ -572,6 +595,26 @@ fn picture_batch(c: &Connection, keys: &[(i64, i64)]) -> R<Vec<(i64, String)>> {
         .map_err(err)?;
     let rows = st
         .query_map([json!(keys).to_string()], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
+}
+#[tauri::command]
+async fn icons(domains: Vec<String>) -> R<Vec<(String, String)>> {
+    tauri::async_runtime::spawn_blocking(move || with_reader(|c| icon_batch(c, &domains)))
+        .await
+        .map_err(err)?
+}
+fn icon_batch(c: &Connection, domains: &[String]) -> R<Vec<(String, String)>> {
+    if domains.len() > 100 {
+        return Err("Too many icons requested".into());
+    }
+    let mut st = c
+        .prepare_cached(
+            "SELECT domain,image FROM icons WHERE domain IN (SELECT value FROM json_each(?1))",
+        )
+        .map_err(err)?;
+    let rows = st
+        .query_map([json!(domains).to_string()], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(err)?;
     rows.collect::<Result<_, _>>().map_err(err)
 }
@@ -790,9 +833,15 @@ fn fetch(u: Url, limit: u64) -> Result<Vec<u8>, Fail> {
 
 const PAGE_BYTES: u64 = 1_500_000;
 /// Also returns the final address after a redirect.
-/// `page` marks a saved page, which must not redirect to a limited site. It holds whether the
-/// page is wanted for a browser render.
-fn fetch_page(mut u: Url, limit: u64, page: Option<bool>) -> Result<(Vec<u8>, Option<Url>), Fail> {
+fn fetch_page(u: Url, limit: u64, page: Option<bool>) -> Result<(Vec<u8>, Option<Url>), Fail> {
+    download(u, limit, true, page)
+}
+fn download(
+    mut u: Url,
+    limit: u64,
+    allow_redirects: bool,
+    page: Option<bool>,
+) -> Result<(Vec<u8>, Option<Url>), Fail> {
     let saved = u.clone();
     for redirects in 0..5 {
         let host = u.host_str().ok_or(Fail::Final)?;
@@ -826,6 +875,9 @@ fn fetch_page(mut u: Url, limit: u64, page: Option<bool>) -> Result<(Vec<u8>, Op
             .map_err(|_| Fail::Retry)?;
         let header = |k| res.headers().get(k).and_then(|v| v.to_str().ok());
         if res.status().is_redirection() {
+            if !allow_redirects {
+                return Err(Fail::Final);
+            }
             u = header("location")
                 .and_then(|l| u.join(l).ok())
                 .ok_or(Fail::Final)?;
@@ -1093,6 +1145,7 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
                 format!("Video by {}", s(&v, "author_name")),
                 s(&v, "thumbnail_url").into(),
                 facts,
+                String::new(),
             ));
         }
     }
@@ -1114,6 +1167,7 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
                 String::new()
             },
             details(facts),
+            String::new(),
         ));
     }
     let page = Html::parse_document(&String::from_utf8_lossy(&bytes));
@@ -1166,7 +1220,29 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
         } else {
             page_facts(&page, u)
         }),
+        if shell(&get("title")) {
+            String::new()
+        } else {
+            icon_link(&page, u, redirected.as_ref().unwrap_or(u))
+        },
     ))
+}
+/// The address of the icon that a page declares. A redirect to another site must not name this one.
+fn icon_link(page: &Html, saved: &Url, base: &Url) -> String {
+    if saved.origin() != base.origin() {
+        return String::new();
+    }
+    page.select(
+        &Selector::parse("link[rel~='icon' i][href], link[rel='apple-touch-icon'][href]").unwrap(),
+    )
+    .filter_map(|e| base.join(e.value().attr("href")?).ok())
+    // The decoder does not read vector icons.
+    .find(|u| u.origin() == saved.origin() && !u.path().ends_with(".svg"))
+    .map(String::from)
+    .unwrap_or_default()
+}
+fn site(u: &Url) -> &str {
+    u.host_str().unwrap_or_default().trim_start_matches("www.")
 }
 /// The text that the category, embedding and summary are made from.
 fn body(d: &V) -> String {
@@ -1231,7 +1307,9 @@ struct FetchJob {
     video: bool,
 }
 
-type PageMetadata = Result<(String, String, String, Vec<String>), Fail>;
+/// Title, description, picture address, source details and icon. The icon is an address until
+/// `load_page` replaces it with the picture itself.
+type PageMetadata = Result<(String, String, String, Vec<String>, String), Fail>;
 
 fn pending_fetch(c: &Connection, active: &[String], at: i64) -> R<Option<FetchJob>> {
     match fetch_candidate(c, active, at, true)? {
@@ -1278,9 +1356,22 @@ fn fetch_candidate(
 }
 
 fn load_page(url: &Url, video: bool) -> (PageMetadata, String) {
-    let page = metadata(url, video);
+    // One icon request per site and run, under the same permit as the saved page.
+    // Icons cannot contact another origin, including via redirects.
+    static ICONS: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut page = metadata(url, video);
     if matches!(page, Err(Fail::Rule)) {
         return (page, String::new());
+    }
+    if let Ok((.., link)) = &mut page {
+        let new = !link.is_empty() && ICONS.lock().unwrap().insert(site(url).into());
+        *link = Url::parse(link)
+            .ok()
+            .filter(|_| new && with_reader(|c| enrichment::allowed(c, url, false)).unwrap_or(false))
+            .and_then(|v| download(v, 200_000, false, None).ok())
+            .map(|(bytes, _)| icon(&bytes))
+            .unwrap_or_default();
     }
     let mut pic = page
         .as_ref()
@@ -1425,7 +1516,14 @@ fn loaded(
     )
     .map_err(err)?;
     match page {
-        Ok((title, description, _, facts)) => {
+        Ok((title, description, _, facts, icon)) => {
+            if !icon.is_empty() {
+                tx.execute(
+                    "INSERT OR REPLACE INTO icons(domain,image) VALUES(?1,?2)",
+                    [site(u), &icon],
+                )
+                .map_err(err)?;
+            }
             tx.execute(
                 "UPDATE links SET stage=1,tries=0,due=min(due,0),note='' WHERE id=? AND stage=0",
                 [id],
@@ -1973,6 +2071,7 @@ fn main() {
                 thread::sleep(Duration::from_secs(5));
             });
             thread::spawn(snapshots::worker);
+            thread::spawn(organize::trash::worker);
             let handle = a.handle().clone();
             thread::spawn(move || {
                 if let Err(e) = worker(handle) {
@@ -2002,9 +2101,15 @@ fn main() {
             add,
             edit,
             organize::organize,
+            organize::select_matching,
+            organize::organize_matching,
             organize::discarded,
+            organize::trash::trash_state,
+            organize::trash::purge_trash,
+            organize::trash::trash_retention,
             organize::merge_preview,
             thumbnails,
+            icons,
             boards::board_sources,
             boards::save_board_png,
             visit,
@@ -2450,7 +2555,13 @@ mod tests {
         s(rows.iter().find(|x| x["id"] == id).unwrap(), "state").into()
     }
     fn found(title: &str, description: &str) -> PageMetadata {
-        Ok((title.into(), description.into(), String::new(), vec![]))
+        Ok((
+            title.into(),
+            description.into(),
+            String::new(),
+            vec![],
+            String::new(),
+        ))
     }
     #[test]
     fn limit_retries_and_missing_pages_have_distinct_outcomes() {
