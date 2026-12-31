@@ -2,6 +2,7 @@
 
 Checks focus, names, live-region updates and layout with mocked IPC. This is not a screen reader run.
 """
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -262,13 +263,20 @@ class Quiet(SimpleHTTPRequestHandler):
         pass
 
 
+def check(engine, options, url):
+    with sync_playwright() as playback:
+        browser = getattr(playback, engine).launch(**options)
+        exercise(browser, engine, url)
+        print(f"{engine} {browser.version} on {platform.platform()}: accessibility checks passed")
+        browser.close()
+
+
 dist = Path(__file__).resolve().parents[1] / "dist"
 with ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(dist))) as server:
     Thread(target=server.serve_forever, daemon=True).start()
-    with sync_playwright() as playback:
-        for engine, options in [("chromium", {"channel": "chrome"}), ("webkit", {})]:
-            browser = getattr(playback, engine).launch(**options)
-            exercise(browser, engine, f"http://127.0.0.1:{server.server_port}")
-            print(f"{engine} {browser.version} on {platform.platform()}: accessibility checks passed")
-            browser.close()
+    with ThreadPoolExecutor() as pool:
+        runs = [pool.submit(check, engine, options, f"http://127.0.0.1:{server.server_port}")
+                for engine, options in [("chromium", {"channel": "chrome"}), ("webkit", {})]]
     server.shutdown()
+    for run in runs:
+        run.result()
