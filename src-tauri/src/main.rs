@@ -19,6 +19,7 @@ use platform::{origins, root};
 mod developer;
 mod enrichment;
 mod network;
+mod pictures;
 mod previews;
 mod snapshots;
 mod source;
@@ -54,7 +55,7 @@ fn init(mut c: Connection) -> R<Connection> {
     Ok(c)
 }
 fn migrate(c: &mut Connection) -> R<()> {
-    if schema_version(c)? == 5
+    if schema_version(c)? == 6
         && c.table_exists(None, "enrichment_rules").map_err(err)?
         && c.table_exists(None, "reader_versions").map_err(err)?
         && c.table_exists(None, "filing_rules").map_err(err)?
@@ -113,6 +114,7 @@ fn migrate(c: &mut Connection) -> R<()> {
     if schema_version(&tx)? < 5 || !library::index_current(&tx)? {
         library::index_fields(&tx)?;
     }
+    pictures::setup(&tx)?;
     tx.commit().map_err(err)
 }
 fn schema_version(c: &Connection) -> R<i64> {
@@ -120,7 +122,7 @@ fn schema_version(c: &Connection) -> R<i64> {
         .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
         .map_err(err)?
     {
-        version @ 0..=5 => Ok(version),
+        version @ 0..=6 => Ok(version),
         _ => Err("This library requires a newer version of Stash".into()),
     }
 }
@@ -577,13 +579,15 @@ fn edit_record(tx: rusqlite::Transaction<'_>, id: i64, input: V) -> R<()> {
     tx.commit().map_err(err)
 }
 #[tauri::command]
-async fn thumbnails(keys: Vec<(i64, i64)>) -> R<Vec<(i64, String)>> {
-    tauri::async_runtime::spawn_blocking(move || with_reader(|c| picture_batch(c, &keys)))
-        .await
-        .map_err(err)?
+async fn thumbnails(keys: Vec<(i64, i64)>, widths: Option<Vec<u32>>) -> R<Vec<(i64, String)>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        with_reader(|c| picture_batch(c, &keys, widths.as_deref().unwrap_or_default()))
+    })
+    .await
+    .map_err(err)?
 }
 
-fn picture_batch(c: &Connection, keys: &[(i64, i64)]) -> R<Vec<(i64, String)>> {
+fn picture_batch(c: &Connection, keys: &[(i64, i64)], widths: &[u32]) -> R<Vec<(i64, String)>> {
     if keys.len() > 12 {
         return Err("Too many thumbnails requested".into());
     }
@@ -598,7 +602,18 @@ fn picture_batch(c: &Connection, keys: &[(i64, i64)]) -> R<Vec<(i64, String)>> {
     let rows = st
         .query_map([json!(keys).to_string()], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(err)?;
-    rows.collect::<Result<_, _>>().map_err(err)
+    let mut out = Vec::new();
+    for row in rows {
+        let (idx, raw): (i64, String) = row.map_err(err)?;
+        if let Ok(data) = pictures::variant(
+            c,
+            raw,
+            widths.get(idx as usize).copied().unwrap_or_default(),
+        ) {
+            out.push((idx, data));
+        }
+    }
+    Ok(out)
 }
 #[tauri::command]
 async fn icons(domains: Vec<String>) -> R<Vec<(String, String)>> {
@@ -2049,6 +2064,7 @@ fn main() {
                 thread::sleep(Duration::from_secs(5));
             });
             thread::spawn(snapshots::worker);
+            thread::spawn(pictures::worker);
             thread::spawn(organize::trash::worker);
             let handle = a.handle().clone();
             thread::spawn(move || {
@@ -2826,14 +2842,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            picture_batch(&c, &[(1, 1), (2, 1), (3, 1), (4, 1)]).unwrap(),
+            picture_batch(&c, &[(1, 1), (2, 1), (3, 1), (4, 1)], &[]).unwrap(),
             vec![(1, "def".to_string())]
         );
         assert_eq!(
-            picture_batch(&c, &[(1, 2)]).unwrap(),
+            picture_batch(&c, &[(1, 2)], &[]).unwrap(),
             vec![(0, "xyz".to_string())]
         );
-        assert!(picture_batch(&c, &[(1, 2); 13]).is_err());
+        assert!(picture_batch(&c, &[(1, 2); 13], &[]).is_err());
     }
 
     #[test]
@@ -2981,7 +2997,7 @@ mod tests {
         drop(c);
         for _ in 0..2 {
             let c = init(Connection::open(&path).unwrap()).unwrap();
-            assert_eq!(schema_version(&c).unwrap(), 5);
+            assert_eq!(schema_version(&c).unwrap(), 6);
             assert_eq!(rows(&c), before);
             for query in ["নোট", "tag:docs", "collection:Tech"] {
                 assert_eq!(

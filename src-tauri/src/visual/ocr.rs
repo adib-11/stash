@@ -148,7 +148,8 @@ pub fn pass(
     };
     let (text, vector) = if allowed(&url) {
         // Feed only re-encoded pixels to the executable, never arbitrary file contents.
-        let image = pixels(&data).ok_or("Unable to decode the indexed preview.")?;
+        let image =
+            pixels(&pictures::original(c, data)?).ok_or("Unable to decode the indexed preview.")?;
         let (text, vector) = read(png(&image)?)?;
         (short(&text, 4096), vector)
     } else {

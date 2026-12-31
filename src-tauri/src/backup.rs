@@ -73,7 +73,10 @@ pub(super) fn encode(
             item["readerVersions"] = V::Array(versions);
             item.as_object_mut().unwrap().remove("readerKey");
         }
-        item["capture"] = V::String(row.get(1).map_err(err)?);
+        item["capture"] = V::String(super::pictures::original(
+            &snapshot,
+            row.get(1).map_err(err)?,
+        )?);
         let mut line = serde_json::to_vec(&item).map_err(err)?;
         line.push(b'\n');
         if line.len() > LIMIT {

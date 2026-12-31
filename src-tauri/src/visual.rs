@@ -6,7 +6,7 @@ use super::*;
 use rusqlite::{params_from_iter, types::Value};
 use std::collections::HashSet;
 
-const SETUP:&str="
+pub(super) const SETUP:&str="
 CREATE VIRTUAL TABLE IF NOT EXISTS visual_text USING fts5(body, tokenize='unicode61 remove_diacritics 2');
 CREATE TABLE IF NOT EXISTS visual(id INTEGER PRIMARY KEY, layout BLOB NOT NULL,palette BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS visual_image(id INTEGER PRIMARY KEY, body TEXT NOT NULL, embedding BLOB);
@@ -19,7 +19,7 @@ CREATE TRIGGER IF NOT EXISTS visual_purge AFTER DELETE ON visual BEGIN
 CREATE TRIGGER IF NOT EXISTS visual_url AFTER UPDATE OF url ON links
  WHEN old.url IS NOT new.url BEGIN DELETE FROM visual_text WHERE rowid=old.id; END;
 CREATE TRIGGER IF NOT EXISTS visual_changed AFTER UPDATE OF thumb,note ON links
-WHEN old.thumb IS NOT new.thumb OR new.note='private' BEGIN DELETE FROM visual WHERE id=old.id; END;
+WHEN (old.thumb IS NOT new.thumb AND new.thumb NOT GLOB 'pic:*') OR new.note='private' BEGIN DELETE FROM visual WHERE id=old.id; END;
 CREATE TRIGGER IF NOT EXISTS visual_deleted AFTER DELETE ON links BEGIN DELETE FROM visual WHERE id=old.id; END;";
 
 fn describe(image: &image::RgbImage) -> (Vec<u8>, Vec<u8>) {
@@ -79,10 +79,14 @@ fn batch(c: &mut Connection, after: i64) -> R<V> {
         })
         .map_err(err)?
         .map(|row| {
-            row.map(|(id, revision, data)| (id, revision, decode(&data).unwrap_or_default()))
+            let (id, revision, data) = row.map_err(err)?;
+            Ok((
+                id,
+                revision,
+                decode(&pictures::original(c, data)?).unwrap_or_default(),
+            ))
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(err)?;
+        .collect::<R<Vec<_>>>()?;
     drop(rows);
     let tx = c.transaction().map_err(err)?;
     for (id, revision, (layout, palette)) in &entries {
