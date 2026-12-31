@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 from zipfile import ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("icon.png", "manifest.json", "review.html", "review.js", "save.js", "tabs.js")
+FILES = ("icon.png", "manifest.json", "region.js", "review.html", "review.js", "save.js", "tabs.js")
 PERMISSIONS = ["activeTab", "scripting", "contextMenus", "storage", "nativeMessaging"]
 
 
@@ -39,7 +39,7 @@ def build(root):
             or not 1 <= max(map(int, version.split("."))) <= 65535):
         raise ValueError("Invalid Chromium extension version")
     if (manifest["manifest_version"] != 3 or manifest["name"] != "Save to Stash"
-            or manifest["background"] != {"service_worker": "save.js"}
+            or manifest["background"] != {"service_worker": "save.js", "type": "module"}
             or manifest["icons"] != {"128": "icon.png"}):
         raise ValueError("Unexpected Chromium manifest or entry points")
     if (sorted(manifest["permissions"]) != sorted(PERMISSIONS)

@@ -81,6 +81,7 @@ pub fn export_extension() -> R<()> {
             "manifest.json",
             include_bytes!("../../extension/manifest.json"),
         ),
+        ("region.js", include_bytes!("../../extension/region.js")),
         ("save.js", include_bytes!("../../extension/save.js")),
         ("review.html", include_bytes!("../../extension/review.html")),
         ("review.js", include_bytes!("../../extension/review.js")),

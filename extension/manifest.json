@@ -15,7 +15,8 @@
     "default_title": "Save page and visible screenshot to Stash. Right-click for options."
   },
   "background": {
-    "service_worker": "save.js"
+    "service_worker": "save.js",
+    "type": "module"
   },
   "commands": {
     "_execute_action": {

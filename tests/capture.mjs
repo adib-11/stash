@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 
-const event = () => ({ addListener(fn) { this.fire = fn; } });
+const event = () => ({ addListener(fn) { this.fire = fn; }, removeListener(fn) { assert.equal(this.fire, fn); delete this.fire; } });
 const tab = {id:1,windowId:2,url:"https://example.org/",title:"Read"};
 let active=tab, screenshots=true, images=0, scripts=0, badge;
 const sent=[];
 const chrome = {
   action:{onClicked:event(),setTitle(){},setBadgeText({text}){badge=text;}},
-  contextMenus:{onClicked:event()},
+  contextMenus:{onClicked:event(),update(){}},
   storage:{local:{get:()=>({screenshots}),set:v=>{screenshots=v.screenshots;}}},
   runtime:{onInstalled:event(),sendNativeMessage(_,item){sent.push(item);return {};}},
   scripting:{executeScript(){scripts++;return [{result:"text"}];}},
@@ -97,4 +97,118 @@ chrome.tabs.query = () => { throw new Error("window closed"); };
 await assert.rejects(captureTabs(source, "window"), /closed/);
 assert.equal(releases, 4);
 assert.equal(sent.length, 6);
+// Synthetic MV3 worker and canvas. Never touch a browser profile or native host.
+const region = () => menu("region");
+const rect = { left: 10.2, top: 15, width: 30, height: 20, view: [100, 80, 2, 0, 0] };
+let choose = () => rect;
+let viewport = true;
+let frames = 0;
+let captured = () => {};
+chrome.tabs.onActivated = event();
+chrome.tabs.onUpdated = event();
+chrome.tabs.query = () => [active];
+chrome.tabs.captureVisibleTab = (windowId, options) => {
+  assert.equal(windowId, tab.windowId);
+  assert.equal(options.format, "png");
+  frames++;
+  captured();
+  return "data:image/png;base64,AAAA";
+};
+chrome.scripting.executeScript = ({target, args}) => {
+  if (!args) return [{result:choose(), documentId:"original"}];
+  assert.deepEqual(target, {tabId:1, documentIds:["original"]});
+  return [{result:viewport}];
+};
+screenshots = false;
+await region();
+screenshots = true;
+for (const value of [null, {...rect,width:0}, {...rect,left:-1}, {...rect,width:200},
+                     {...rect,left:0,top:0,width:100,height:80}]) {
+  choose = () => value;
+  await region();
+}
+choose = () => { screenshots = false; return rect; };
+await region();
+screenshots = true;
+choose = () => { chrome.tabs.onActivated.fire({windowId:2}); return rect; };
+await region();
+choose = () => { active = {...tab,pendingUrl:"https://changed.org"}; return rect; };
+await region();
+active = tab;
+choose = () => rect;
+viewport = false;
+await region();
+viewport = true;
+assert.equal(frames, 0);
+captured = () => { active = {...tab,id:3}; };
+await region();
+active = tab;
+captured = () => {};
+let closed = 0, draw;
+const bitmap = {width:2010,height:160,close(){closed++;}};
+globalThis.createImageBitmap = async () => bitmap;
+globalThis.OffscreenCanvas = class {
+  constructor(w,h) { assert.deepEqual([w,h],[59,40]); }
+  getContext() { return {drawImage(...args){ draw=args; }}; }
+  convertToBlob() { return new Blob(["crop"], {type:"image/jpeg"}); }
+};
+globalThis.FileReader = class {
+  async readAsDataURL(blob) {
+    const bytes = await blob.text();
+    this.result = "data:image/jpeg;base64," + btoa(bytes);
+    this.onload();
+  }
+};
+await region();
+assert.equal(closed, 1);
+assert.equal(sent.length, 6);
+bitmap.width = 200;
+await region();
+assert.equal(closed, 2);
+assert.deepEqual(draw, [bitmap,21,30,59,40,0,0,59,40]);
+assert.equal(sent.length, 7);
+assert.deepEqual(sent[6], {url:tab.url,title:tab.title,capture:"data:image/jpeg;base64,Y3JvcA=="});
+assert.equal(chrome.tabs.onActivated.fire, undefined);
+assert.equal(chrome.tabs.onUpdated.fire, undefined);
+// Exercise the injected picker with synthetic DOM events, including untrusted
+// page events that must not be able to authorize a screenshot.
+const { selectRegion } = await import("../extension/region.js");
+let dialog, removed = 0;
+class Element {
+  style = {};
+  listeners = {};
+  addEventListener(key, fn) { this.listeners[key] = fn; }
+  append() {}
+  setAttribute() {}
+  attachShadow() { return new Element(); }
+  setPointerCapture() {}
+  showModal() {}
+  close() {}
+  remove() { removed++; }
+}
+Object.assign(globalThis, {
+  window:new Element(), innerWidth:100, innerHeight:80, devicePixelRatio:2,
+  scrollX:0, scrollY:0, requestAnimationFrame:fn=>fn(),
+  document:Object.assign(new Element(), {
+    documentElement:new Element(),
+    createElement(tag) { return tag === "dialog" ? (dialog = new Element()) : new Element(); },
+  }),
+});
+const drag = (isTrusted, x, y) => {
+  const start = {isTrusted,isPrimary:true,button:0,pointerId:1,clientX:40,clientY:35};
+  dialog.listeners.pointerdown(start);
+  dialog.listeners.pointerup({...start,type:"pointerup",clientX:x,clientY:y});
+};
+let choice = selectRegion();
+drag(false,10,15);
+assert.equal(removed,0);
+dialog.listeners.cancel();
+assert.equal(await choice,null);
+choice = selectRegion();
+drag(true,40,35);
+assert.equal(await choice,null);
+choice = selectRegion();
+drag(true,10,15);
+assert.deepEqual(await choice,{...rect,left:10});
+assert.equal(removed,3);
 console.log("Capture checks passed");
