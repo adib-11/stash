@@ -119,6 +119,32 @@ fn stamp(file: &Path) -> Option<(u64, SystemTime)> {
 }
 
 pub fn run(name: &str, prompt: &str, schema: Option<&str>, background: bool) -> R<String> {
+    run_with_timeout(name, prompt, schema, background, Duration::from_secs(30))
+}
+
+// First launch can include operating-system verification of the bundled binary.
+// Keep interactive queries and indexing on their shorter timeout.
+pub fn probe_embedding() -> R<()> {
+    let output = run_with_timeout("bge", "Stash", None, false, Duration::from_secs(90))?;
+    check_probe(&output)
+}
+
+fn check_probe(output: &str) -> R<()> {
+    let rows = serde_json::from_str::<Vec<Vec<f32>>>(output)
+        .map_err(|_| "The embedding engine did not return a valid response.")?;
+    if rows.len() != 1 || rows[0].len() != 384 || !rows[0].iter().all(|x| x.is_finite()) {
+        return Err("The embedding engine did not return a 384-dimensional vector.".into());
+    }
+    Ok(())
+}
+
+fn run_with_timeout(
+    name: &str,
+    prompt: &str,
+    schema: Option<&str>,
+    background: bool,
+    embedding_timeout: Duration,
+) -> R<String> {
     let dir = root();
     let file = dir.join(format!("{name}.gguf"));
     let original = stamp(&file).ok_or("Model unavailable")?;
@@ -162,7 +188,7 @@ pub fn run(name: &str, prompt: &str, schema: Option<&str>, background: bool) -> 
             || background && limit(&dir, platform::on_battery()) < threads
     };
     if embedding {
-        return embedding_output(&mut cmd, cancelled);
+        return embedding_output(&mut cmd, cancelled, embedding_timeout);
     }
     let out = output(&mut cmd, Duration::from_secs(120), cancelled)?;
     if !out.status.success() {
@@ -172,9 +198,13 @@ pub fn run(name: &str, prompt: &str, schema: Option<&str>, background: bool) -> 
 }
 
 // Retry one crash or malformed response. Never restart after cancellation.
-fn embedding_output(cmd: &mut Command, cancelled: impl Fn() -> bool) -> R<String> {
+fn embedding_output(
+    cmd: &mut Command,
+    cancelled: impl Fn() -> bool,
+    timeout: Duration,
+) -> R<String> {
     for _ in 0..2 {
-        let o = output(cmd, Duration::from_secs(30), &cancelled)?;
+        let o = output(cmd, timeout, &cancelled)?;
         let text = String::from_utf8_lossy(&o.stdout);
         if o.status.success() && serde_json::from_str::<Vec<Vec<f32>>>(&text).is_ok() {
             return Ok(text.into_owned());
@@ -198,6 +228,15 @@ fn embedding_output(cmd: &mut Command, cancelled: impl Fn() -> bool) -> R<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_requires_one_complete_embedding() {
+        for output in ["", "[]", "[[]]", "[[1.0]]", "broken"] {
+            assert!(check_probe(output).is_err());
+        }
+        assert!(check_probe(&json!([vec![0.5; 384]]).to_string()).is_ok());
+        assert!(check_probe(&json!([vec![0.5; 384], vec![0.5; 384]]).to_string()).is_err());
+    }
 
     #[test]
     fn limits_persist_and_resume() {
@@ -256,6 +295,7 @@ mod tests {
                     .current_dir(dir.path())
                     .args(["-c", script]),
                 || false,
+                Duration::from_secs(2),
             )
             .unwrap()
         };
