@@ -11,6 +11,12 @@ npm run tauri dev
 
 The app uses the same library directory in development and production. Use a separate OS account for destructive tests. AI is optional in development: put llama.cpp's `llama-embedding` and `llama-completion` on PATH or set `STASH_LLAMA_DIR`, then use the in-app setup. To bundle the engine as releases do, install CMake, run `.github/engine.sh` and pass `--config src-tauri/tauri.engine.conf.json` (`tauri.engine.macos.conf.json` on macOS) to `npm run tauri build --`.
 
+### Parallel worktrees
+
+`bash scripts/worktree.sh ../stash-topic swe/topic` starts a branch from the latest `main` in a new worktree. It copies the installed packages and compiled debug crates from the checkout you run it in, so the first build compiles only the app. Run it from a checkout that has already built.
+
+All worktrees share one Cargo download lock. A slow download in one worktree blocks Cargo in all the others. Run `cargo metadata` with `--no-deps` or `--filter-platform <target>`, because without them it downloads the crates of every platform.
+
 ## Before a pull request
 
 ```sh
