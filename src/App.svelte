@@ -10,6 +10,7 @@
     Search,
     Plus,
     Menu,
+    ArrowDown,
     ArrowUpRight,
     Inbox,
     Clock,
@@ -195,6 +196,8 @@
     serial = 0;
   const narrowed = $derived(!!query.trim() || kind !== "All");
   let groupsView = $derived(tab === "Collections" && !filter && !query.trim());
+  const resultStatus = $derived(busy || loading ? "" : groupsView ? `${groups.length} collections`
+    : total ? `${items.length} of ${total} resources loaded` : "No resources found");
   type AI = {
     researchModel?: boolean;
     ready: boolean;
@@ -222,8 +225,8 @@
       aiStatusError = "";
       if (ai.running) aiTimer = setTimeout(checkAI, 1000);
       else if (was && ai.ready)
-        announce("On-device AI is ready. Summaries will appear as links are processed.");
-      else if (was && ai.error) announce(`AI setup stopped. ${ai.error}`);
+        say("On-device AI is ready. Summaries will appear as links are processed.");
+      else if (was && ai.error) say(`AI setup stopped. ${ai.error}`);
     } catch (e) {
       if (request === aiRequest) aiStatusError = String(e);
     }
@@ -327,12 +330,7 @@
   function say(m: string) {
     message = m;
     clearTimeout(timer);
-    timer = setTimeout(() => (message = ""), 4600);
-  }
-  // Background results wait for an Undo offer instead of replacing it.
-  function announce(m: string) {
-    if (undoable) setTimeout(() => announce(m), 1000);
-    else say(m);
+    if (m) timer = setTimeout(() => (message = ""), 4600);
   }
   let transferProgress = $state<[number, number] | null>(null);
   let refreshTimer: ReturnType<typeof setTimeout>;
@@ -416,7 +414,7 @@
         const waiting = append ? [] : items.filter(x => x.state === "working");
         items = nextItems;
         if (waiting.length && waiting.every(x => next.has(x.id)) && !items.some(x => x.state === "working"))
-          announce("Finished processing links in this view");
+          say("Finished processing links in this view");
       }
       loaded = (append ? loaded : 0) + (result.loaded ?? result.ids.length);
       cursor = result.cursor;
@@ -588,6 +586,7 @@
       clearTimeout(placeTimer);
       updateClosed = true;
       clearTimeout(updateTimer);
+      clearTimeout(timer);
     };
   });
   const review = [
@@ -838,16 +837,17 @@
       }
       if (cmd === "transfer" && !args.export && res) go("Library");
       if (cmd === "add") {
-        go("Library");
         const report = `${res.saved} saved · ${res.duplicates} duplicates`;
+        if (res.saved && (tab !== "Library" || narrowed)) go("Library");
         if (res.rejected.length) {
           current.url = res.rejected.join("\n");
           error = report + ". Fix the remaining invalid links below.";
-          await refresh();
+          if (res.saved) await refresh();
           return;
         }
         say(report);
       }
+      if (cmd === "edit") say("Changes saved");
       if (cmd === "retry") say(res ? `Queued ${res} for retry` : "No eligible links to retry");
       if (cmd === "retry_all") say("Trying again…");
       if (cmd === "transfer" || cmd === "connect") say(res);
@@ -863,22 +863,22 @@
       working = false;
     }
   }
-  let saving = $state<Record<number, boolean>>({});
-  const liked = (x: Item) => saving[x.id] ?? !!x.favorite;
+  let saving = $state<Record<number, true>>({});
   async function favorite(x: Item) {
-    if (saving[x.id] !== undefined) return;
+    if (saving[x.id]) return;
     const value = !x.favorite;
-    saving[x.id] = value;
+    saving[x.id] = true;
     try {
       await invoke("edit", { id: x.id, input: { favorite: value } });
       items = items.map(row => row.id === x.id ? {...row, favorite: value} : row);
-      if (!busy) await refresh();
-      else scheduleRefresh();
     } catch (e) {
       say(`Could not update favorite. ${e}`);
+      return;
     } finally {
       delete saving[x.id];
     }
+    if (!busy) await refresh();
+    else scheduleRefresh();
   }
   let quoteFilter = $state("");
   let copied = $state(false);
@@ -911,7 +911,12 @@
   let selecting = $state(false), chosen = $state.raw(new Set<number>());
   let anchor: number | undefined;
   let bulkText = $state(""), canUndo = $state(false);
-  const undoable = $derived(canUndo && (message.endsWith("moved to Trash") || message.endsWith("updated") || message.startsWith("Notes merged")));
+  let undoNotice = $state(""), undoRevision = $state(0);
+  async function dismissUndoNotice() {
+    undoNotice = "";
+    await tick();
+    keepFocus();
+  }
   function searchRequest() {
     const search = tabs.find(t => t.label === tab)?.search?.() ?? "";
     return {query:[search,query.trim()].filter(Boolean).join(" "),preferred,semantic,kind,
@@ -972,9 +977,12 @@
       clearSelection();
       const target = opener;
       if (dialog.open) close();
-      say(action === "undo" ? "Change undone" : action === "restore" ? "Resource restored" :
+      const notice = action === "undo" ? "Change undone" : action === "restore" ? "Resource restored" :
         action === "merge" ? "Notes merged · both links kept" : action === "merge_trash" ? "Notes merged · duplicate moved to Trash" :
-        action === "trash" ? `${count} moved to Trash` : `${count} updated`);
+        action === "trash" ? `${count} moved to Trash` : `${count} updated`;
+      undoNotice = canUndo ? notice : "";
+      ++undoRevision;
+      say(canUndo ? "" : notice);
       await refresh();
       await tick();
       // A refresh can remove the restored card after the close event has fired.
@@ -1081,16 +1089,20 @@
   }
   function cardKey(e:KeyboardEvent, x:Item) {
     if (selecting || working || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
-    if (e.key==="ContextMenu" || (e.shiftKey && e.key==="F10")) show("Link actions", x);
-    else if (e.key==="F2") rename(x.id,x.title);
-    else if (e.key.toLowerCase()==="m") {bulkText="";show("Choose collection",x);}
-    else if (e.key==="Delete") show("Move to Trash?",x);
-    else return;
+    const menu = e.key==="ContextMenu" || (e.shiftKey && e.key==="F10");
+    const move = e.key.toLowerCase()==="m";
+    if (!menu && !move && e.key!=="F2" && e.key!=="Delete") return;
     e.preventDefault();
+    if (e.repeat) return;
+    if (menu) show("Link actions", x);
+    else if (e.key==="F2") rename(x.id,x.title);
+    else if (move) {bulkText="";show("Choose collection",x);}
+    else show("Move to Trash?",x);
   }
   // Use pointer events so native webview file-drop handling cannot consume the drag.
   let gesture: {startX:number;startY:number;pointer:number;id:number} | null = null;
-  let dragging = $state(false), dropTarget = $state("");
+  let draggedId = $state<number | null>(null), dropTarget = $state("");
+  const dragging = $derived(draggedId !== null);
   let skipClick = false;
   function startDrag(e:PointerEvent, id:number) {
     skipClick = false;
@@ -1104,7 +1116,8 @@
     if (!gesture || e.pointerId!==gesture.pointer) return;
     if (!(e.buttons & 1)) return stopDrag();
     if (!dragging && Math.hypot(e.clientX-gesture.startX,e.clientY-gesture.startY)<7) return;
-    dragging = skipClick = true;
+    draggedId = gesture.id;
+    skipClick = true;
     dropTarget = destination(e);
   }
   function stopDrag(e?:PointerEvent) {
@@ -1112,7 +1125,7 @@
     const folder = e && dragging && destination(e);
     if (folder && gesture && !dialog.open) organize("collection",folder,[gesture.id]);
     gesture = null;
-    dragging = false;
+    draggedId = null;
     dropTarget = "";
     setTimeout(()=>skipClick=false,0);
   }
@@ -1198,8 +1211,7 @@
   last = e.target as HTMLElement;
   place = last.closest("[aria-posinset]")?.getAttribute("aria-posinset");
 }} />
-<span class="sr-only" role="status">{busy || loading ? "" : groupsView ? `${groups.length} collections`
-  : total ? `${items.length} of ${total} resources loaded` : "No resources found"}</span>
+<span class="sr-only" role="status">{resultStatus}</span>
 <header>
   <button class="brand" onclick={() => go("Library")}><i></i>Stash</button>
   <div class="history">
@@ -1584,7 +1596,7 @@
           pinned={pinned ?? (docked ? inspected?.id : null) ?? null}
           text={(x) => [x.title || x.url, x.evidence || blurb(x), !!x.pictureRevision]} more={async () => { if (!pending && cursor) await refresh(true); }}>
           {#snippet children(x)}
-            <button class="card" aria-pressed={selecting ? selectedCard(x.id) : undefined}
+            <button class={["card", {dragged:draggedId === x.id}]} aria-pressed={selecting ? selectedCard(x.id) : undefined}
               aria-label={`${selecting ? "Select" : "Inspect"} ${x.title || x.url}, ${x.domain}`}
               aria-current={docked && !selecting && inspected?.id === x.id ? "true" : undefined}
               onfocus={() => follow(x)}
@@ -1635,14 +1647,14 @@
                   onclick={() => dismissed = record("discoveryHidden",{...dismissed,[x.id]:Date.now()})}><X /></button>
               {/if}
               <button
-                class="round"
-                aria-pressed={liked(x)}
-                aria-disabled={saving[x.id] !== undefined}
+                class="round favorite"
+                aria-pressed={!!x.favorite}
+                aria-disabled={!!saving[x.id]}
                 aria-label={`Favorite ${x.title || x.url}`}
-                title={liked(x) ? "Remove favorite" : "Favorite"}
+                title={x.favorite ? "Remove favorite" : "Favorite"}
                 onclick={() => favorite(x)}
               >
-                <Heart fill={liked(x) ? "#ff641c" : "none"} />
+                <Heart fill={x.favorite ? "#ff641c" : "none"} />
               </button><button
                 class="round"
                 aria-label={`${offline && x.readerKey ? "Open saved copy" : "Open original"} ${x.title || x.url}`}
@@ -1698,7 +1710,10 @@
   <aside class="destinations" aria-label="Drop into collection">
     <strong>Move to collection</strong>
     {#each groups as [name]}
-      <div data-drop={name} class={{over:dropTarget===name}}>{name}</div>
+      <div data-drop={name} class={{over:dropTarget===name}}>
+        <span>{name}</span>
+        {#if dropTarget === name}<ArrowDown />{/if}
+      </div>
     {/each}
   </aside>
 {/if}
@@ -1918,7 +1933,7 @@
     <button tabindex="0" class="primary" disabled={working} onclick={() => organize("trash","",current.id ? [current.id] : undefined)}>Move to Trash</button>
   {:else if mode === "Trash"}
     <Trash bind:busy={working} restore={id=>organize("restore","",[id])}
-      changed={deleted=>{if(deleted){canUndo=false; message="";}}}/>
+      changed={deleted=>{if(deleted){canUndo=false; undoNotice="";}}}/>
   {:else if mode === "Visual search"}
     <!-- Recompute snippets too. Clearing OCR doesn't change link revisions. -->
     <Visual changed={()=>{if (query.trim()) navigation++}} source={current.id} inspect={(item:Item)=>show("Resource",item)} />
@@ -2110,10 +2125,18 @@
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
   <!-- An open dialog makes the page status below inert. -->
-  <div role="status">{message}</div>
+  <div role="status" aria-atomic="true">{message}</div>
 </dialog>
-<div role="status">{#if message}<aside>{message}
-  {#if undoable}
-    <button disabled={working} onclick={() => organize("undo")}>Undo</button>
+<div class="action-feedback">
+  <div class="action-notice" role="status" aria-atomic="true">{message}</div>
+  <div role="status" class="sr-only" aria-atomic="true">
+    {#key undoRevision}{undoNotice ? undoNotice + ". Undo available." : ""}{/key}
+  </div>
+  {#if undoNotice}
+    <div class="undo-notice">
+      <span>{undoNotice}</span>
+      <button disabled={working} onclick={() => organize("undo")}>Undo</button>
+      <button class="round" aria-label="Dismiss notification" disabled={working} onclick={dismissUndoNotice}><X /></button>
+    </div>
   {/if}
-</aside>{/if}</div>
+</div>

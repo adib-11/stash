@@ -37,13 +37,14 @@ const rows = Array.from({length:96}, (_,i) => ({
 }));
 const gone = new Set();
 window.projects = [['Home',2], ['Work',3], ['Work / Reading',1]]; window.smart = []; window.asked = [];
-window.on = {}; window.fail = {}; window.held = {};
+window.on = {}; window.fail = {}; window.held = {}; window.edits = 0;
 window.power = {paused:false, battery:false};
 window.ai = {ready:true, running:false, done:0, total:2e9, error:''};
 window.preview = state => { rows[0] = {...rows[0], state}; on.changed(); };
 window.__TAURI_INTERNALS__ = {
   transformCallback: callback => callback,
   async invoke(cmd, args={}) {
+    if (cmd === 'edit') window.edits++;
     await new Promise(done => setTimeout(done, 20));
     if (cmd === 'plugin:event|listen') on[args.event] = args.handler;
     if (fail[cmd]) throw fail[cmd];
@@ -56,9 +57,10 @@ window.__TAURI_INTERNALS__ = {
     if (cmd === 'page') {
       const {query, favorites, cursor} = window.request = args.request, start = cursor?.[1] ?? 0;
       const all = rows.filter(x => !gone.has(x.id) && (!favorites || x.favorite) && x.title.includes(query));
-      const page = all.slice(start, start+48);
+      const end = start + (cursor ? 48 : Math.max(48, Math.ceil((args.request.loaded ?? 0) / 48) * 48));
+      const page = all.slice(start, end);
       return {ids:page.map(x => x.id), changed:page, total:all.length, size:96, groups:[['Design',96]], retry:0,
-        cursor:start+48 < all.length ? ['', start+48] : null, selected:null, suggest:null, combined:false};
+        cursor:end < all.length ? ['', end] : null, selected:null, suggest:null, combined:false};
     }
     if (cmd === 'collections') return {projects, smart};
     if (cmd === 'smart_count') { asked.push(args.rules); return 7; }
@@ -146,7 +148,11 @@ def exercise(browser, engine, url):
     links.fill("bad")
     use(button("Save link"), "Save link", "0 saved · 0 duplicates. Fix the remaining invalid links below.")
     links.fill("https://example.org/new")
-    use(button("Save link"), "Search library", "1 saved · 0 duplicates", "48 of 96 resources loaded")
+    page.evaluate("fail.add = 'Disk full'")
+    use(button("Save link"), "Save link", "Disk full")
+    assert links.input_value() == "https://example.org/new"
+    page.evaluate("delete fail.add")
+    use(button("Save link"), "Open original Item 1", "1 saved · 0 duplicates")
 
     # Search and paging.
     page.keyboard.press("Control+k")
@@ -166,6 +172,19 @@ def exercise(browser, engine, url):
     use(button("Save changes"), "Inspect Item 1, .*", key="Escape")
     use(button("Favorite Item 4"), "Favorite Item 4", "Could not update favorite. Disk full")
     page.evaluate("delete fail.edit")
+    favorite = button("Favorite Item 4")
+    favorite.focus()
+    page.evaluate("held.edit = true; edits = 0")
+    page.keyboard.press("Enter")
+    page.wait_for_function("typeof held.edit === 'function'")
+    assert favorite.get_attribute("aria-pressed") == "false"
+    assert favorite.get_attribute("aria-disabled") == "true"
+    page.keyboard.press("Enter")
+    assert page.evaluate("edits") == 1
+    page.evaluate("const finishEdit = held.edit; delete held.edit; finishEdit()")
+    page.wait_for_selector('[aria-label="Favorite Item 4"][aria-pressed="true"]')
+    use(favorite, "Favorite Item 4")
+    assert page.locator(".windowed article").first.get_attribute("aria-setsize") == "96"
     use(button("Favorites"), "Favorites", "3 of 3 resources loaded")
     use(button("Favorite Item 2"), "Inspect Item 3, .*", "2 of 2 resources loaded")
     use(button("Collections"), "Collections", "1 collections")
@@ -230,25 +249,26 @@ def exercise(browser, engine, url):
     use(card(5), "Select Item 5, .*", "1 selected")
     use(button("Organize"), "INPUT")
     page.keyboard.insert_text("work")
-    use(button("Add tags"), "Search library", "1 updated Undo")
+    use(button("Add tags"), "Search library", "1 updated. Undo available.")
     use(button("Select"), "Done")
     use(card(5), "Select Item 5, .*", "1 selected")
     use(button("Organize"), "INPUT")
     use(button("Move to Trash"), "Close")
-    use(button("Move to Trash"), "Search library", "1 moved to Trash Undo", "48 of 95 resources loaded")
+    use(button("Move to Trash"), "Search library", "1 moved to Trash. Undo available.", "48 of 95 resources loaded")
     page.evaluate("preview('working')")
     page.wait_for_timeout(SETTLED)
     page.evaluate("preview('')")
     page.wait_for_timeout(SETTLED)
     assert button("Undo").count() == 1, "Background completion replaced Undo"
-    page.evaluate("said.length = 0")
-    use(button("Undo"), "Library", "Change undone", "48 of 96 resources loaded")
-    page.wait_for_function("said.length")
     assert page.evaluate("said.splice(0)") == ["Finished processing links in this view"]
+    use(button("Undo"), "Library", "Change undone", "48 of 96 resources loaded")
     use(card(6), "Close")
     use(button("Move to Trash"), "Close")
-    use(button("Move to Trash"), "Search library", "1 moved to Trash Undo", "48 of 95 resources loaded")
+    use(button("Move to Trash"), "Search library", "1 moved to Trash. Undo available.", "48 of 95 resources loaded")
+    use(button("Dismiss notification"), "Library")
+    assert button("Undo").count() == 0
     use(button("Library settings"), "Close")
+    assert button("Undo last organization change").is_visible()
     use(page.locator("dialog").get_by_text("Trash", exact=True), "Close")
     use(page.locator(".restore"), "Library settings", "Resource restored", "48 of 96 resources loaded")
     page.close()
@@ -283,6 +303,16 @@ def exercise(browser, engine, url):
     page.mouse.down()
     page.mouse.move(box["x"]+40, box["y"]+30)
     drop = page.locator("[data-drop]").bounding_box()
+    page.mouse.move(drop["x"]+10, drop["y"]+10)
+    assert page.locator("[data-drop].over").is_visible()
+    assert card(2).evaluate("e => e.classList.contains('dragged')")
+    page.keyboard.press("Escape")
+    page.mouse.up()
+    assert not card(2).evaluate("e => e.classList.contains('dragged')")
+    assert page.evaluate("latest.value === 'Recipes'")
+    page.mouse.move(box["x"]+20, box["y"]+30)
+    page.mouse.down()
+    page.mouse.move(box["x"]+40, box["y"]+30)
     page.mouse.move(drop["x"]+10, drop["y"]+10)
     page.mouse.up()
     page.wait_for_function("latest.value === 'Design' && latest.ids[0] === 2")
