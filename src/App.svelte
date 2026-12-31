@@ -192,6 +192,7 @@
   const narrowed = $derived(!!query.trim() || kind !== "All");
   let groupsView = $derived(tab === "Collections" && !filter && !query.trim());
   type AI = {
+    researchModel?: boolean;
     ready: boolean;
     running: boolean;
     done: number;
@@ -1531,7 +1532,7 @@
   {:else if mode === "Boards"}
     <Boards ids={[...chosen]} />
   {:else if mode === "Ask selected sources"}
-    <Research ids={[...chosen]} ready={!!ai?.ready} inspect={(id)=>{
+    <Research customReady={!!ai?.researchModel} ids={[...chosen]} ready={!!ai?.ready} inspect={(id)=>{
       const source=items.find(x=>x.id===id);
       if(source) show("Resource",source);
       else error="That source is no longer in this view.";

@@ -79,6 +79,35 @@ window.__TAURI_INTERNALS__ = {
 """
 
 
+def research(page):
+    page.set_default_timeout(5000)
+    page.add_init_script(MOCK.replace("ready:true,running:false", "ready:true,running:false,researchModel:true") + """
+    const before = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (cmd,args) => {
+      if(cmd !== 'research') return before(cmd,args);
+      window.question = args;
+      return {sources:[{...rows[0], excerpt:'Cost 10.50.', field:'Notes'}],
+              draft:{answer:'It cost 10.50.',sources:[1]}};
+    };
+    """)
+    page.goto(f"http://127.0.0.1:{server.server_port}")
+    button = lambda name: page.get_by_role("button", name=name, exact=True)
+    button("Select").click()
+    button("Select Item 1, example.org").click()
+    button("Ask selected").click()
+    page.get_by_label("Question", exact=True).fill("Cost?")
+    mode = page.get_by_label("Answer mode")
+    assert mode.input_value() == "none"
+    mode.select_option("research")
+    button("Find evidence").click()
+    button("[1]").click()
+    assert page.evaluate("window.question.custom && window.question.ids.join() === '1'")
+    assert page.evaluate("document.activeElement.id") == "source-1"
+    mode.select_option("none")
+    assert not page.get_by_text("Generated answer").count()
+    page.close()
+
+
 def exercise(page):
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -568,6 +597,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, dir
     Thread(target=server.serve_forever, daemon=True).start()
     with sync_playwright() as playback:
         browser = playback.webkit.launch() if "webkit" in sys.argv else playback.chromium.launch(channel="chrome", headless=True)
+        research(browser.new_page())
         exercise(browser.new_page())
         for theme in ["light", "dark"]:
             layouts(browser, theme)

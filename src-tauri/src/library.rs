@@ -1507,7 +1507,20 @@ fn passage(d: &V, reader: &str, words: &[String]) -> Option<(String, String)> {
     let mut best = None;
     let mut score = 0;
     for (label, text) in fields {
-        for part in text.split_inclusive(['.', '!', '?', '\n', '。', '।']) {
+        // A period inside a price or a version belongs to the evidence.
+        let mut start = 0;
+        let ends = text
+            .match_indices(['.', '!', '?', '\n', '。', '।'])
+            .filter_map(|(i, mark)| {
+                let end = i + mark.len();
+                let decimal = mark == "."
+                    && text[..i].ends_with(char::is_numeric)
+                    && text[end..].starts_with(char::is_numeric);
+                (!decimal).then_some(end)
+            });
+        for end in ends.chain(std::iter::once(text.len())) {
+            let part = &text[start..end];
+            start = end;
             let low = part.to_lowercase();
             let hits: Vec<_> = words
                 .iter()
@@ -1607,12 +1620,12 @@ fn passages(c: &Connection, ids: &[i64], question: &str) -> R<Vec<V>> {
     Ok(evidence)
 }
 
-fn cited_model(prompt: &str) -> String {
+fn cited_model(model: &str, prompt: &str) -> String {
     let schema = json!({"type":"object","properties":{
         "answer":{"type":"string"},
         "sources":{"type":"array","items":{"type":"integer","minimum":1,"maximum":8},"maxItems":8}
     },"required":["answer","sources"],"additionalProperties":false});
-    super::run_model("qwen", prompt, Some(&schema.to_string()))
+    super::run_model(model, prompt, Some(&schema.to_string()))
 }
 
 fn draft_answer(question: &str, rows: &[V], ask: impl FnOnce(&str) -> String) -> Option<V> {
@@ -1645,15 +1658,45 @@ fn draft_answer(question: &str, rows: &[V], ask: impl FnOnce(&str) -> String) ->
     {
         return None;
     }
+    // Do not let a generated number borrow credibility from an unrelated citation.
+    // This is a necessary check only. The reader still verifies the claim.
+    let mut seen = std::collections::HashSet::new();
+    let mut supported = std::collections::HashSet::new();
+    for n in refs {
+        let index = n.as_u64()? as usize - 1;
+        if !seen.insert(index) {
+            return None;
+        }
+        supported.extend(figures(rows[index]["excerpt"].as_str()?));
+    }
+    if figures(answer).any(|n| !supported.contains(n)) {
+        return None;
+    }
     Some(json!({"answer":answer,"sources":refs}))
 }
 
+fn figures(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_numeric() && !matches!(c, '.' | ','))
+        .map(|s| s.trim_matches(['.', ',']))
+        .filter(|s| !s.is_empty())
+}
+
 #[tauri::command]
-pub async fn research(ids: Vec<i64>, question: String, generate: bool) -> R<V> {
+pub async fn research(
+    ids: Vec<i64>,
+    question: String,
+    generate: bool,
+    custom: Option<bool>,
+) -> R<V> {
     tauri::async_runtime::spawn_blocking(move || {
         let sources = with_reader(|c| passages(c, &ids, &question))?;
-        let draft = if generate && ai::ready("qwen") {
-            draft_answer(&question, &sources, cited_model)
+        let model = if custom.unwrap_or(false) {
+            "research"
+        } else {
+            "qwen"
+        };
+        let draft = if generate && ai::ready(model) {
+            draft_answer(&question, &sources, |p| cited_model(model, p))
         } else {
             None
         };
@@ -2310,7 +2353,7 @@ mod tests {
             json!({"excerpt":"The updated launch budget is 60 dollars.","date":1720000000}),
         ];
         let draft = super::draft_answer("How did the launch budget change?", &rows, |p| {
-            let result = super::cited_model(p);
+            let result = super::cited_model("qwen", p);
             println!("{result:?}");
             result
         })
@@ -2324,11 +2367,39 @@ mod tests {
         let conflict = super::draft_answer(
             "Which launch dates are reported? Explain any disagreement.",
             &conflicting,
-            super::cited_model,
+            |p| super::cited_model("qwen", p),
         );
         println!("Conflict: {conflict:?}");
         if let Some(answer) = conflict {
             assert_eq!(answer["sources"].as_array().unwrap().len(), 2);
+        }
+    }
+    #[test]
+    fn research_checks_figures_against_only_the_cited_passages() {
+        assert_eq!(
+            super::passage(&json!({}), "Cost 10.50. Other text.", &["cost".into()])
+                .unwrap()
+                .1,
+            "Cost 10.50."
+        );
+        let rows = vec![
+            json!({"excerpt":"Cost 10.50."}),
+            json!({"excerpt":"Cost 20."}),
+        ];
+        for (answer, sources, valid) in [
+            ("Cost 10.50.", json!([1]), true),
+            ("Cost 20.", json!([1]), false),
+            ("Cost 10.", json!([1]), false),
+            ("Cost 20.", json!([2, 2]), false),
+            ("Cost 10.50 then 20.", json!([1, 2]), true),
+        ] {
+            assert_eq!(
+                super::draft_answer("Cost?", &rows, |_| {
+                    json!({"answer":answer,"sources":sources}).to_string()
+                })
+                .is_some(),
+                valid
+            );
         }
     }
     #[test]
