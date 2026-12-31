@@ -106,8 +106,17 @@ synthetic model file and saved preferences are compared byte for byte.
 trusted baseline. Use `--previous-package /path/to/v0.6.0/package` to run
 without downloading the pinned package again.
 
-Chrome's reconnect dialog and Windows installer upgrades need an isolated
-OS account. On Windows, use the previous installer to create a test library
+Run **Windows upgrade smoke** manually from the repository’s Actions tab and
+enter the run ID of a successful **Desktop** build from `main` newer than
+the v0.6.0 release commit. A candidate may still have the same version
+number. The test requires the installed executable to change.
+A fresh hosted Windows runner downloads that build’s installer,
+checks the pinned v0.6.0 installer, installs the candidate in place, then
+reinstalls v0.6.0 and restores the saved fixture. It verifies the bookmark,
+preview, offline text, preferences and model file after each change.
+
+For interactive Windows or Chrome verification, use an isolated OS account.
+On Windows, use the previous installer to create a test library
 with a bookmark, preview and an offline copy. Set a preference in **Network
 access**, then quit Stash and keep a copy of the whole data directory.
 Install the candidate over the previous version and check that the same
