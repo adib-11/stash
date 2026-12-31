@@ -17,6 +17,13 @@ fn main() {
             .status()
             .expect("Install Xcode command line tools");
         assert!(status.success());
+        // Tauri watches this binary, so a fresh timestamp would make Cargo rebuild the app every time.
+        let source = std::fs::metadata("Preview.swift").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(format!("stash-preview-{target}"))
+            .and_then(|helper| helper.set_modified(source.modified()?))
+            .unwrap();
     }
     tauri_build::build()
 }
