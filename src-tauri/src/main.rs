@@ -2521,6 +2521,79 @@ mod tests {
         let c = init(c).unwrap();
         assert_eq!(field::<i64>(&c, 1, "stage"), 4);
     }
+    /// The schema that v0.3.1 leaves on disk, including its retry columns.
+    #[test]
+    fn v031_library_upgrades_and_restores_without_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch("CREATE TABLE links(id INTEGER PRIMARY KEY AUTOINCREMENT,url TEXT UNIQUE,data TEXT,thumb TEXT DEFAULT '',vec TEXT DEFAULT '',stage INTEGER DEFAULT 0,tries INTEGER DEFAULT 0,due INTEGER DEFAULT 0,note TEXT DEFAULT '');
+            CREATE VIRTUAL TABLE idx USING fts5(body,tokenize='unicode61 remove_diacritics 2');
+            CREATE TRIGGER ins AFTER INSERT ON links BEGIN INSERT INTO idx(rowid,body) VALUES(new.id,new.data); END;
+            CREATE TRIGGER upd AFTER UPDATE OF data ON links BEGIN UPDATE idx SET body=new.data WHERE rowid=new.id;END;
+            CREATE TRIGGER del AFTER DELETE ON links BEGIN DELETE FROM idx WHERE rowid=old.id; END;").unwrap();
+        let image = preview(include_bytes!("../icons/32x32.png"));
+        let item = json!({"url":"https://example.org/a","domain":"example.org","kind":"Website","title":"Title","description":"D","summary":"S","category":"Design","notes":"Line one\nনোট","tags":"docs, ui","collection":"Reading/Tech","favorite":true,"date":1700000000,"previewAttempt":1});
+        c.execute(
+            "INSERT INTO links(url,data,thumb,vec,stage) VALUES('https://example.org/a',?,?,?,4)",
+            params![item.to_string(), image, json!(vec![0.25; 384]).to_string()],
+        )
+        .unwrap();
+        c.execute("INSERT INTO links(url,data,tries,due,note) VALUES('https://example.com/',?,2,99,'offline')", [json!({"url":"https://example.com/","notes":"kept"}).to_string()]).unwrap();
+        let rows = |c: &Connection| {
+            c.prepare("SELECT url,data,thumb,stage,tries,due,note FROM links ORDER BY id")
+                .unwrap()
+                .query_map([], |r| {
+                    (0..7)
+                        .map(|i| r.get::<_, rusqlite::types::Value>(i))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        let before = rows(&c);
+        drop(c);
+        for _ in 0..2 {
+            let c = init(Connection::open(&path).unwrap()).unwrap();
+            assert_eq!(schema_version(&c).unwrap(), 5);
+            assert_eq!(rows(&c), before);
+            for query in ["নোট", "tag:docs", "collection:Tech"] {
+                assert_eq!(
+                    library::cli_search(&c, query, 9).unwrap()["total"],
+                    1,
+                    "{query}"
+                );
+            }
+        }
+        let c = init(Connection::open(&path).unwrap()).unwrap();
+        let file = dir.path().join("old.stash.age");
+        let secret = age::secrecy::SecretString::from("correct horse battery".to_owned());
+        backup::export(&c, &file, Some(secret.clone()), &|_, _| Ok(())).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        let wrong = age::secrecy::SecretString::from("incorrect horse battery".to_owned());
+        assert!(backup::archive(&bytes[..], Some(&wrong)).is_err());
+        assert_eq!(rows(&c), before);
+        let mut dest = init(Connection::open_in_memory().unwrap()).unwrap();
+        let source = backup::archive(&bytes[..], Some(&secret)).unwrap();
+        backup::decode(&mut dest, source, &|_, _| Ok(())).unwrap();
+        let restored = read(&dest, 1).unwrap();
+        for key in [
+            "title",
+            "description",
+            "summary",
+            "category",
+            "notes",
+            "tags",
+            "collection",
+            "favorite",
+            "date",
+        ] {
+            assert_eq!(restored[key], item[key], "{key}");
+        }
+        assert_ne!(field::<String>(&dest, 1, "thumb"), "");
+        assert_eq!(read(&dest, 2).unwrap()["notes"], "kept");
+    }
     /// Retrying an embedded link left it at stage 2, which nothing selected again.
     #[test]
     fn stuck_links_resume() {
