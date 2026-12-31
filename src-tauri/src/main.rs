@@ -13,6 +13,7 @@ mod platform;
 use platform::{origins, root};
 mod network;
 mod previews;
+mod visual;
 use base64::{engine::general_purpose::STANDARD as B, Engine};
 use rusqlite::{params, Connection};
 use scraper::{Html, Selector};
@@ -1592,6 +1593,8 @@ fn main() {
             library::suggestions,
             library::filing_rule,
             library::page,
+            visual::visual_index,
+            visual::visual_search,
             library::retry_all,
             library::library_health,
             add,

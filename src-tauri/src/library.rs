@@ -526,8 +526,12 @@ struct Matches {
 }
 impl Matches {
     fn new(req: &Request) -> Self {
+        Self::from_cards(req, "FROM cards")
+    }
+
+    fn from_cards(req: &Request, source: &str) -> Self {
         let mut args = Vec::new();
-        let mut from = String::from("FROM cards");
+        let mut from = String::from(source);
         let mut filters = vec!["1"];
         let Terms {
             text,
@@ -669,7 +673,18 @@ struct Hit {
     key: f64,
 }
 
-fn card(c: &Connection, id: i64, ai: bool) -> R<Option<V>> {
+pub(super) fn visual_filter(query: &str) -> (String, Vec<Value>) {
+    let matches = Matches::from_cards(
+        &Request {
+            query: query.into(),
+            ..Default::default()
+        },
+        "FROM cards JOIN visual v ON v.id=cards.id",
+    );
+    (matches.from, matches.args)
+}
+
+pub(super) fn card(c: &Connection, id: i64, ai: bool) -> R<Option<V>> {
     use rusqlite::OptionalExtension;
     let mut stmt = c
         .prepare_cached(
