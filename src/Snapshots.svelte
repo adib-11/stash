@@ -42,7 +42,7 @@
     <label>Restore points to keep
       <input type="number" required min="2" max="30" bind:value={keep} />
     </label>
-    <label><input type="checkbox" bind:checked={incremental} /> Use incremental backups</label>
+    <label class="incremental-option"><input type="checkbox" bind:checked={incremental} /> Use incremental backups</label>
     <small>Incremental backups share a full copy. After verification, Stash removes older files that no retained restore point needs. To move these backups, keep the whole library directory together, or export a standalone backup.</small>
     <p>These files are unencrypted and stored on this device. Keep an independent copy elsewhere in case this disk fails.</p>
     <small>{plan.folder}</small>
@@ -68,4 +68,6 @@
   select { display:block; margin-top:8px; }
   form { padding:12px 0; border-block:1px solid var(--edge); }
   small { overflow-wrap:anywhere; }
+  .incremental-option { display:flex; align-items:center; gap:8px; }
+  .incremental-option input { width:auto; margin:0; }
 </style>
