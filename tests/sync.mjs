@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { append, checkpoint, merge, read, recover } from './sync/model.mjs';
+import { append, checkpoint, merge, move, read, receive, recover } from './sync/model.mjs';
 
 const url = 'https://example.test/story';
 const base = append([], 'desktop', url, 'share', 'Story');
@@ -56,4 +56,54 @@ test('reject truncated, unsupported or conflicting recovery without changing loc
   assert.throws(() => merge(base, [{ ...base[0], version: 2 }]));
   assert.throws(() => recover(checkpoint(edit([], 'desktop', 'share', 'Collision')), base));
   assert.equal(checkpoint(base), disk);
+});
+
+const scope = { library: 'one', collection: 'work', epoch: 1, writers: ['desktop', 'phone'] };
+const packet = { library: 'one', collection: 'work', epoch: 1, writer: 'phone',
+  events: edit(base, 'phone', 'title', 'On device').slice(1) };
+
+test('incremental delivery is scoped to a library, collection and authenticated writer', () => {
+  const log = receive(scope, base, packet);
+  assert.deepEqual(receive(scope, log, packet), log);
+  assert.equal(read(log, url).title, 'On device');
+  for (const change of [{ library: 'two' }, { collection: 'other' }, { epoch: 2 },
+    { writer: 'desktop' }, { events: [...packet.events, ...base] }]) {
+    assert.throws(() => receive(scope, base, { ...packet, ...change }));
+  }
+  assert.equal(read(base, url).title, 'Story');
+});
+
+test('rotation retains accepted history and rejects stale or revoked writers after restart', () => {
+  const accepted = recover(checkpoint(receive(scope, base, packet)));
+  const rotated = { ...scope, epoch: 2, writers: ['desktop'] };
+  assert.throws(() => receive(rotated, accepted, packet));
+  assert.throws(() => receive(rotated, accepted, { ...packet, epoch: 2 }));
+  assert.throws(() => receive(rotated, accepted, { ...packet, writer: 'desktop', events: base }));
+  const fresh = edit(accepted, 'desktop', 'note', 'Current').slice(-1);
+  assert.deepEqual(read(receive(rotated, accepted,
+    { ...packet, writer: 'desktop', epoch: 2, events: fresh }), url),
+    { title: 'On device', note: 'Current' });
+});
+
+test('moving across selection boundaries reveals only the destination snapshot or source delete', () => {
+  const item = { url, title: 'Public', note: 'Current' };
+  const selected = new Map([['work', base], ['reading', []]]);
+  const out = move(selected, 'desktop', 'work', 'private', item);
+  assert.equal(out.has('private'), false);
+  assert.deepEqual(out.get('work').slice(1).map(e => [e.kind, e.value]), [['delete', '']]);
+  assert.equal(read(merge(out.get('work'), packet.events), url).deleted, true);
+  const into = move(out, 'desktop', 'private', 'reading', item);
+  const across = move(selected, 'desktop', 'work', 'reading', item);
+  assert.deepEqual(into, across);
+  assert.deepEqual(read(across.get('reading'), url), { title: 'Public', note: 'Current' });
+  assert.doesNotMatch(checkpoint(across.get('reading')), /Story|private|work/);
+  assert.deepEqual(move(selected, 'desktop', 'local', 'private', item), selected);
+});
+
+test('destination collisions and tombstones leave both original journals intact', () => {
+  for (const target of [base, edit(base, 'phone', 'delete')]) {
+    const logs = new Map([['work', base], ['reading', target]]);
+    assert.throws(() => move(logs, 'desktop', 'work', 'reading', { url, title: 'New' }));
+    assert.deepEqual(logs, new Map([['work', base], ['reading', target]]));
+  }
 });

@@ -6,7 +6,7 @@ from the repository root with `node --test tests/sync.mjs`.
 
 ## Identity and revisions
 
-- Scope each journal to one immutable library ID. Within it, a link ID is
+- Scope each journal to one immutable library ID and collection ID. Within it, a link ID is
   the exact cleaned URL, not a SQLite row number. Pin desktop URL cleaning
   rules across clients before rollout; the model accepts already-cleaned
   strings. URL changes are delete + share. Collection and device IDs are
@@ -47,11 +47,60 @@ rollback copy. A stale checkpoint alone cannot recover later deletions:
 reconcile with current peers before publishing. This is not a Stash backup
 format. The model simulates recovery in memory, not disk durability.
 
+## Collection boundaries
+
+A revision is unique within its journal. Persist immutable project IDs before
+enrollment. Desktop project paths change on rename and cannot serve as IDs.
+Selection is exact, never inherited by descendants or a smart view. Keep
+private collections and unassigned items local. Reserve a separate image ID
+namespace with a random UUID generated once at capture, independent of file
+name, bytes or a later URL. Keep the ID across retries and moves.
+
+On a move, commit all applicable changes in one local transaction. Emit a
+delete in a selected source and a fresh share of current fields in a selected
+destination. Never name the opposite collection or export edit history.
+If the destination already has a link or tombstone, pause for an explicit
+merge or restore decision before changing either side. Remote journals can
+arrive separately. Concurrent moves to different destinations may yield two
+memberships. Preserve both for reconciliation by a device allowed to see
+both. A partial view cannot resolve that conflict safely.
+
+## Proposed transport and recovery for review
+
+- Select a dedicated folder managed by the user’s file provider. Require
+  support for offline writes and eventual delivery of immutable objects.
+  Grant only that directory. Keep a private local outbox and stage downloads
+  outside the live library. Publish opaque random filenames, authenticate and
+  encrypt metadata and payload together. The provider can observe sizes,
+  timing and counts. Never place a live SQLite file in the folder.
+- The owner pairs a new device via a single-use, expiring QR invitation and
+  confirms a matching verification string on both screens. Show device name
+  and exact collections before approval. Give each approved writer only the
+  corresponding collection keys. Store device secrets in OS secure storage.
+- Send only new revisions, tracking individual receipts to tolerate gaps.
+  Authenticate the writer, scope, epoch and payload before calling the
+  modeled receive operation. Peers cannot relay another writer’s revisions
+  under their own identity. New members start from an owner-approved
+  checkpoint. The offline model assumes trusted membership and does no
+  cryptography.
+- After loss or removal, freeze publication until remaining devices have
+  the latest owner-approved membership and fresh keys for affected scopes.
+  Start each new epoch from the last accepted checkpoint. Reject stale
+  packets and quarantine offline work for review. Already downloaded data
+  stays readable. A folder alone cannot prove freshness against rollback
+  or notify disconnected writers. Resolve this before promising immediate
+  revocation, especially for devices publishing after offline edits.
+- Keep a separate offline recovery code for an encrypted owner recovery
+  bundle. Restore into staging, verify membership against a current trusted
+  device, rotate keys and enroll a fresh writer before publishing. If no
+  current device remains, recover into a new isolated library and review
+  missing changes before re-enrollment. Without the code or an authorized
+  device there is no remote reset.
+
 ## Approval boundary
 
-Before any transport, agree on user-selected storage, end-to-end encryption
-and recovery, enrollment and revocation, and collection permissions (including
-moves across scopes). Only explicitly selected collections should sync.
-Revocation must block future access, not promise erasure of downloaded copies.
-The model assumes trusted inputs from one scope and covers links, title and
-note only. No services, keys, device controls or mobile clients are implemented.
+Agree on provider, key recovery, pairing, permissions and revocation before
+connecting real devices. Validate provider behavior, key management and
+rollback protection separately. Tests here exercise synthetic plaintext
+events only. They cannot establish confidentiality or enforce revocation
+on a disconnected device.
