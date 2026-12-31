@@ -55,7 +55,7 @@ BEGIN
     );
     SELECT RAISE(ABORT, 'writer unavailable')
         WHERE NOT EXISTS (SELECT 1 FROM writer WHERE revoked = 0);
-    UPDATE writer SET clock = clock + 1;
+    UPDATE writer SET clock = clock + 1 WHERE singleton = 1;
     INSERT INTO captures(token, counter, collection, note, kind, url, original)
         SELECT NEW.token, clock, NEW.collection, NEW.note, NEW.kind, NEW.url, NEW.original
         FROM writer;
@@ -70,7 +70,7 @@ SELECT library, device, token, counter, collection, kind, note, url, original,
          WHEN revoked THEN 'revoked'
          WHEN allowed.collection IS NULL THEN 'excluded'
          ELSE failure END AS reason
-FROM captures CROSS JOIN writer LEFT JOIN allowed USING (collection);
+FROM captures JOIN writer ON writer.singleton = 1 LEFT JOIN allowed USING (collection);
 
 -- Only pass authenticated, committed library receipts here. A storage upload
 -- or transport acknowledgement is never a receipt.
