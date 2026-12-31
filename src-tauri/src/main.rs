@@ -2164,6 +2164,7 @@ fn main() {
             platform::preferences::save_protected_preference,
             updates::check_app_update,
             updates::install_app_update,
+            updates::restart_after_update,
             updates::open_app_release,
             developer::developer_info,
             launcher::launcher_key,

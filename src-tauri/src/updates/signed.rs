@@ -20,8 +20,31 @@ use url::Url;
 pub(super) const KEY: Option<&str> = option_env!("STASH_UPDATER_PUBLIC_KEY");
 const BASE: &str = "https://github.com/adib-11/stash/releases/";
 const MANIFEST: &str = "https://github.com/adib-11/stash/releases/latest/download/latest.json";
-const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
-static INSTALLED: Mutex<bool> = Mutex::const_new(false);
+pub(super) const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InstallState {
+    Ready,
+    Installed,
+    RestartRequested,
+}
+static INSTALLED: Mutex<InstallState> = Mutex::const_new(InstallState::Ready);
+
+fn request_restart(state: &Mutex<InstallState>, restart: impl FnOnce()) -> R<()> {
+    let mut current = state
+        .try_lock()
+        .map_err(|_| "An update is still running.")?;
+    if *current != InstallState::Installed {
+        return Err("No completed update is waiting for restart.".into());
+    }
+    *current = InstallState::RestartRequested;
+    drop(current);
+    restart();
+    Ok(())
+}
+
+pub(super) fn restart(app: AppHandle) -> R<()> {
+    request_restart(&INSTALLED, || app.request_restart())
+}
 
 fn target(app: &AppHandle) -> Option<(&'static str, &'static str)> {
     match (std::env::consts::ARCH, bundle_type()) {
@@ -63,8 +86,9 @@ fn inside_app_bundle() -> bool {
             .is_some_and(|bundle| bundle.extension().is_some_and(|ext| ext == "app"))
 }
 
-pub(super) fn available(app: &AppHandle) -> bool {
-    KEY.is_some_and(|key| !key.trim().is_empty()) && target(app).is_some()
+pub(super) fn payload(app: &AppHandle) -> Option<&'static str> {
+    KEY.filter(|key| !key.trim().is_empty())?;
+    target(app).map(|(_, filename)| filename)
 }
 
 fn client() -> R<Client> {
@@ -144,7 +168,7 @@ pub async fn install(app: AppHandle, version: String, progress: Channel<Progress
     let mut installed = INSTALLED
         .try_lock()
         .map_err(|_| "An update is already running.".to_string())?;
-    if *installed {
+    if *installed != InstallState::Ready {
         return Err("Restart Stash to finish installing the update.".into());
     }
 
@@ -228,7 +252,7 @@ pub async fn install(app: AppHandle, version: String, progress: Channel<Progress
     })
     .await
     .map_err(err)??;
-    *installed = true;
+    *installed = InstallState::Installed;
     Ok(())
 }
 
@@ -239,6 +263,22 @@ mod tests {
         io::{Read, Write},
         net::TcpListener,
     };
+
+    #[test]
+    fn restart_requires_a_completed_install_and_can_only_run_once() {
+        let state = Mutex::new(InstallState::Ready);
+        let mut count = 0;
+        let mut restart = || count += 1;
+        assert!(request_restart(&state, &mut restart).is_err());
+        {
+            let mut installing = state.try_lock().unwrap();
+            assert!(request_restart(&state, &mut restart).is_err());
+            *installing = InstallState::Installed;
+        }
+        request_restart(&state, &mut restart).unwrap();
+        assert!(request_restart(&state, &mut restart).is_err());
+        assert_eq!(count, 1);
+    }
 
     async fn synthetic_download(response: &'static [u8], limit: u64) -> R<Vec<u8>> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
