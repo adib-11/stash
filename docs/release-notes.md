@@ -12,19 +12,17 @@ Download the file for your computer, install it, and open Stash.
 
 **AI summaries:** click **Set up** in the app. It downloads 1.14 GB once, and an interrupted download continues where it stopped. No Python, terminal or account needed.
 
-## New in 0.5.0
+## New in 0.6.0
 
-- **Search across your library.** Keyword results appear first. Turn on search by meaning to include related links. Searches now include indexed screenshot text and saved articles. Try `~guide` to include tutorials or `color:blue` to filter indexed previews. Recent searches and ranking by usage are optional.
-- **Find a page by layout.** Choose **Index previews** again to add layout and lettering hints to older previews. Try “blue sidebar” or “bold grid”. These are estimates. The optional appearance model runs only on Mac.
-- **Organize projects.** Nest and reorder collections, preview duplicate bookmarks before import and save groups of filters as smart collections. Stash blocks moves into paths that would expose links through existing CLI or MCP permissions.
-- **Choose your view.** Resize the sidebar, change density, switch between Grid, List and Masonry, or press Space on a card to preview it. Return to your previous browsing position across sessions.
-- **Edit in bulk.** Select across pages of filtered results, drag links into collections or use keyboard commands. Trash keeps items until you delete them or enable automatic deletion. Permanent deletion cannot be undone.
-- **Preview documents.** Stash can show the first page of PDFs up to 6 MB. Windows and Linux require Poppler’s `pdftoppm` on PATH. Cards also recognize SVG, EPS and GIMP files.
+- **Keep copies for offline reading.** Choose a capture preset for simple links, visual previews, articles, full-page screenshots, or research. Save article images, archive local PDFs, and keep older versions or pin the ones you want to retain. Windows and Linux use local Poppler (`pdftoppm`) for PDF page previews.
+- **Keep highlights with their sources.** Save a browser selection with nearby text after review, or highlight a passage in an offline copy. Search quotes and annotations and jump to a saved passage when its copy is available.
+- **Ask questions across saved sources.** Select up to eight resources for local research. Follow citations to excerpts and source cards, and optionally use a larger local model.
+- **Schedule local snapshots.** Choose when to save snapshots, how many to keep, and whether to store changes incrementally. Review duplicates and conflicts before restoring. Linux uses Zenity for native review dialogs.
+- **Control background AI.** Pause indexing and summaries, or reduce or pause them on battery. Keyword search and saving stay available without a model.
+- **Use smaller previews in the library.** Stash stores shared images once and loads the size that fits each card. Older previews migrate in the background.
 
 ## Before updating
 
-Export a backup first. The first launch rebuilds the local search index once. Large libraries may take longer to open. If you previously indexed screenshots, their text can appear in regular search results. You can remove the index in Visual search.
+Export a backup first. To copy the live library after updating, keep `library.pictures` beside `library.sqlite`. A standard `.stash` or `.stash.age` export includes the previews.
 
-On 0.4.0 or later, choose **Export encrypted backup** for a passphrase-protected manual archive. Store the passphrase separately. It cannot be recovered. Your live database, screenshot text, scheduled snapshots and CLI exports remain unencrypted. Trash is excluded from exports.
-
-Screenshot text indexing uses Vision on macOS and requires a local Tesseract installation on Windows or Linux. The regular library search works without it.
+Use **Export encrypted backup** when you need a passphrase-protected archive. Store the passphrase separately. The live database, saved copies, scheduled snapshots and CLI exports are unencrypted. Trash is excluded from exports.
