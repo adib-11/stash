@@ -61,6 +61,7 @@ fn migrate(c: &mut Connection) -> R<()> {
         && library::vectors_current(c, ai::embedding_model())?
         && c.table_exists(None, "vectors").map_err(err)?
         && c.table_exists(None, "icons").map_err(err)?
+        && library::index_current(c)?
     {
         return Ok(());
     }
@@ -108,7 +109,7 @@ fn migrate(c: &mut Connection) -> R<()> {
     if !tx.table_exists(None, "vectors").map_err(err)? {
         tx.execute_batch(library::COPY_VECTORS).map_err(err)?;
     }
-    if schema_version(&tx)? < 5 {
+    if schema_version(&tx)? < 5 || !library::index_current(&tx)? {
         library::index_fields(&tx)?;
     }
     tx.commit().map_err(err)
@@ -735,8 +736,13 @@ fn batch_embeddings(c: &mut Connection, run: impl Fn(&str) -> String) -> R<()> {
     tx.commit().map_err(err)
 }
 
+/// Vowel signs and similar marks of South Asian scripts, Thai and Lao. They belong to a word.
+fn mark(ch: char) -> bool {
+    matches!(ch, '\u{900}'..='\u{963}' | '\u{966}'..='\u{dff}' | '\u{e00}'..='\u{eff}')
+        || matches!(ch, '\u{300}'..='\u{36f}')
+}
 fn keyword(q: &str) -> String {
-    q.split(|ch: char| !ch.is_alphanumeric())
+    q.split(|ch: char| !ch.is_alphanumeric() && !mark(ch))
         .filter(|x| !x.is_empty())
         .map(|x| format!("\"{x}\"*"))
         .collect::<Vec<_>>()

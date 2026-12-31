@@ -169,6 +169,42 @@ fn color_name([r, g, b]: [u8; 3]) -> &'static str {
     }
 }
 
+fn normalize_color(word: &str) -> &str {
+    match word {
+        "grey" => "gray",
+        "cyan" | "turquoise" => "teal",
+        "navy" => "blue",
+        "violet" => "purple",
+        other => other,
+    }
+}
+
+fn layout_gap(grid: &[u8], target: &[u8]) -> f32 {
+    (distance(grid, target) as f32 / 48.0).sqrt() / 255.0
+}
+
+/// Reuse the preview index without creating it or starting a scan of pictures.
+pub(super) fn register_filters(c: &Connection) -> R<()> {
+    use rusqlite::functions::FunctionFlags;
+    let flags = FunctionFlags::SQLITE_UTF8
+        | FunctionFlags::SQLITE_DETERMINISTIC
+        | FunctionFlags::SQLITE_DIRECTONLY;
+    c.create_scalar_function("stash_color", 2, flags, |ctx| {
+        let palette = ctx.get_raw(0).as_blob().unwrap_or_default();
+        let name = normalize_color(ctx.get_raw(1).as_str().unwrap_or_default());
+        Ok(palette
+            .chunks_exact(3)
+            .any(|p| color_name([p[0], p[1], p[2]]) == name))
+    })
+    .map_err(err)?;
+    c.create_scalar_function("stash_alike", 2, flags, |ctx| {
+        let sample = ctx.get_raw(0).as_blob().unwrap_or_default();
+        let target = ctx.get_raw(1).as_blob().unwrap_or_default();
+        Ok(sample.len() == 48 && target.len() == 48 && layout_gap(sample, target) <= 0.2)
+    })
+    .map_err(err)
+}
+
 struct Word {
     text: String,
     color: String,
@@ -198,14 +234,7 @@ fn words(c: &Connection, description: &str) -> R<Vec<Word>> {
         .map(|word| {
             Ok(Word {
                 text: word.into(),
-                color: match word {
-                    "grey" => "gray",
-                    "cyan" | "turquoise" => "teal",
-                    "navy" => "blue",
-                    "violet" => "purple",
-                    other => other,
-                }
-                .into(),
+                color: normalize_color(word).into(),
                 screenshot: ids(
                     "SELECT rowid FROM visual_text WHERE visual_text MATCH ?",
                     word,
@@ -306,7 +335,7 @@ fn search(c: &Connection, find: &Search) -> R<V> {
     if words.is_empty() && !find.description.trim().is_empty() {
         return Err("Describe a color, an object or words on the page.".into());
     }
-    let (mut from, mut args) = library::visual_filter(&find.query);
+    let (mut from, mut args) = library::visual_filter(&find.query)?;
     let term = keyword(&short(&find.screenshot, 256));
     if !find.screenshot.trim().is_empty() {
         if term.is_empty() {
@@ -354,7 +383,7 @@ fn search(c: &Connection, find: &Search) -> R<V> {
         }
         let mut score = -share;
         if let Some((target, embedding)) = &look {
-            let layout = (distance(grid, target) as f32 / 48.0).sqrt() / 255.0;
+            let layout = layout_gap(grid, target);
             reasons.push(alike("Layout and colors", layout));
             let gap = vector
                 .zip(embedding.as_deref())
