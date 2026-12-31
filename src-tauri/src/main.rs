@@ -575,12 +575,39 @@ fn run_model(name: &str, prompt: &str, schema: Option<&str>) -> String {
     if let Some(json) = schema {
         cmd.args(["--json-schema", json]);
     }
-    cmd.args(["-p", prompt])
-        .output()
-        .ok()
-        .filter(|o| !embedding || o.status.success())
+    cmd.args(["-p", prompt]);
+    if embedding {
+        return embedding_output(&mut cmd);
+    }
+    cmd.output()
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
         .unwrap_or_default()
+}
+// An empty result is saved as "no embedding", which hides the link from search
+// by meaning. Try a failed run once more and report why it failed.
+fn embedding_output(cmd: &mut std::process::Command) -> String {
+    for _ in 0..2 {
+        match cmd.output() {
+            Ok(o) => {
+                let text = String::from_utf8_lossy(&o.stdout);
+                if o.status.success() && serde_json::from_str::<Vec<Vec<f32>>>(&text).is_ok() {
+                    return text.into_owned();
+                }
+                let log = String::from_utf8_lossy(&o.stderr);
+                let tail: Vec<_> = log.lines().rev().take(8).collect();
+                eprintln!(
+                    "Embedding failed: {}, {} output bytes",
+                    o.status,
+                    o.stdout.len()
+                );
+                for line in tail.into_iter().rev() {
+                    eprintln!("  {line}");
+                }
+            }
+            Err(e) => eprintln!("Embedding could not start: {e}"),
+        }
+    }
+    String::new()
 }
 fn embed(t: &str) -> Vec<f32> {
     serde_json::from_str::<Vec<Vec<f32>>>(&model("bge", &short(t, 380)))
@@ -1797,6 +1824,32 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn failed_embedding_runs_are_retried_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |script: &str| {
+            embedding_output(
+                std::process::Command::new("/bin/sh")
+                    .current_dir(dir.path())
+                    .args(["-c", script]),
+            )
+        };
+        let once =
+            |bad: &str| format!("if mkdir seen 2>/dev/null; then {bad}; else echo '[[0.5]]'; fi");
+        for bad in ["exit 9", "echo '[[0.5'"] {
+            assert_eq!(run(&once(bad)).trim(), "[[0.5]]");
+            fs::remove_dir(dir.path().join("seen")).unwrap();
+        }
+        assert_eq!(run("echo x >> runs; exit 9"), "");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("runs"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+    }
     #[test]
     fn annotated_selections_are_searchable_and_survive_concurrent_capture() {
         let mut c = library(&[json!({"url":"example.org","notes":"Original"})]);
@@ -2467,6 +2520,79 @@ mod tests {
         assert_eq!(next(&c, true, true, 0), Some((2, 3)));
         let c = init(c).unwrap();
         assert_eq!(field::<i64>(&c, 1, "stage"), 4);
+    }
+    /// The schema that v0.3.1 leaves on disk, including its retry columns.
+    #[test]
+    fn v031_library_upgrades_and_restores_without_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch("CREATE TABLE links(id INTEGER PRIMARY KEY AUTOINCREMENT,url TEXT UNIQUE,data TEXT,thumb TEXT DEFAULT '',vec TEXT DEFAULT '',stage INTEGER DEFAULT 0,tries INTEGER DEFAULT 0,due INTEGER DEFAULT 0,note TEXT DEFAULT '');
+            CREATE VIRTUAL TABLE idx USING fts5(body,tokenize='unicode61 remove_diacritics 2');
+            CREATE TRIGGER ins AFTER INSERT ON links BEGIN INSERT INTO idx(rowid,body) VALUES(new.id,new.data); END;
+            CREATE TRIGGER upd AFTER UPDATE OF data ON links BEGIN UPDATE idx SET body=new.data WHERE rowid=new.id;END;
+            CREATE TRIGGER del AFTER DELETE ON links BEGIN DELETE FROM idx WHERE rowid=old.id; END;").unwrap();
+        let image = preview(include_bytes!("../icons/32x32.png"));
+        let item = json!({"url":"https://example.org/a","domain":"example.org","kind":"Website","title":"Title","description":"D","summary":"S","category":"Design","notes":"Line one\nনোট","tags":"docs, ui","collection":"Reading/Tech","favorite":true,"date":1700000000,"previewAttempt":1});
+        c.execute(
+            "INSERT INTO links(url,data,thumb,vec,stage) VALUES('https://example.org/a',?,?,?,4)",
+            params![item.to_string(), image, json!(vec![0.25; 384]).to_string()],
+        )
+        .unwrap();
+        c.execute("INSERT INTO links(url,data,tries,due,note) VALUES('https://example.com/',?,2,99,'offline')", [json!({"url":"https://example.com/","notes":"kept"}).to_string()]).unwrap();
+        let rows = |c: &Connection| {
+            c.prepare("SELECT url,data,thumb,stage,tries,due,note FROM links ORDER BY id")
+                .unwrap()
+                .query_map([], |r| {
+                    (0..7)
+                        .map(|i| r.get::<_, rusqlite::types::Value>(i))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        let before = rows(&c);
+        drop(c);
+        for _ in 0..2 {
+            let c = init(Connection::open(&path).unwrap()).unwrap();
+            assert_eq!(schema_version(&c).unwrap(), 5);
+            assert_eq!(rows(&c), before);
+            for query in ["নোট", "tag:docs", "collection:Tech"] {
+                assert_eq!(
+                    library::cli_search(&c, query, 9).unwrap()["total"],
+                    1,
+                    "{query}"
+                );
+            }
+        }
+        let c = init(Connection::open(&path).unwrap()).unwrap();
+        let file = dir.path().join("old.stash.age");
+        let secret = age::secrecy::SecretString::from("correct horse battery".to_owned());
+        backup::export(&c, &file, Some(secret.clone()), &|_, _| Ok(())).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        let wrong = age::secrecy::SecretString::from("incorrect horse battery".to_owned());
+        assert!(backup::archive(&bytes[..], Some(&wrong)).is_err());
+        assert_eq!(rows(&c), before);
+        let mut dest = init(Connection::open_in_memory().unwrap()).unwrap();
+        let source = backup::archive(&bytes[..], Some(&secret)).unwrap();
+        backup::decode(&mut dest, source, &|_, _| Ok(())).unwrap();
+        let restored = read(&dest, 1).unwrap();
+        for key in [
+            "title",
+            "description",
+            "summary",
+            "category",
+            "notes",
+            "tags",
+            "collection",
+            "favorite",
+            "date",
+        ] {
+            assert_eq!(restored[key], item[key], "{key}");
+        }
+        assert_ne!(field::<String>(&dest, 1, "thumb"), "");
+        assert_eq!(read(&dest, 2).unwrap()["notes"], "kept");
     }
     /// Retrying an embedded link left it at stage 2, which nothing selected again.
     #[test]
