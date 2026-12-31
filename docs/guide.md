@@ -171,7 +171,11 @@ If the destination is unavailable, reconnect the drive before starting Stash. De
 3. To lock the library, quit Stash and its integrations, then eject or unmount the volume. To reopen, unlock and mount it through macOS before starting Stash. Desktop, the CLI, MCP and browser capture require the original volume at the selected location. A volume mounted at the old path with a different identity does not open in its place. Avoid forcing the volume to unmount while a Stash session has it open.
 4. On another Mac, unlock the volume and run the same protected selection command. If you lose the volume password and any recovery access, restore an independent encrypted backup using its separate backup passphrase.
 
-Keep the database, previews, indexes and snapshots together on the protected volume. Stash uses memory for SQLite scratch and the protected volume for temporary PDF and preview files it creates. macOS, browser or WebView storage outside the volume, earlier library copies and manually exported files retain their own protection settings. While mounted, the library is accessible to apps running as you, including integrations you have enabled.
+Keep the database, previews, indexes and snapshots together on the protected volume. Stash uses memory for SQLite scratch and keeps its temporary PDF and screenshot files on the volume. The macOS preview helper uses a nonpersistent WebKit session. While mounted, the library is accessible to apps running as you, including integrations you have enabled.
+
+The protected desktop window uses a nonpersistent WebView. Board names and tile notes, saved searches, optional recent searches and visit tracking, and desktop settings live in the protected library database. They travel with a full library copy but are not included in bookmark backups or snapshots. Automatic desktop update checks start off in a new protected library.
+
+Opening a protected library does not import or erase the previous WebView profile. Earlier boards, searches and preferences stay in that profile and are visible again when opening an unprotected library. Earlier library copies, manually exported files, and browser history also inherit the protection of their own storage locations.
 
 ### Network access
 

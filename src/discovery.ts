@@ -11,9 +11,9 @@ export const choices = {
 export type Choice = keyof typeof choices;
 export const dayMs = 86400000;
 
-export function loadTimes(key: string): Record<string, number> {
+export function loadTimes(store: Pick<Storage,"getItem">, key: string): Record<string, number> {
   try {
-    return Object.fromEntries(Object.entries(JSON.parse(localStorage.getItem(key) || "{}"))
+    return Object.fromEntries(Object.entries(JSON.parse(store.getItem(key) || "{}"))
       .filter(([id,time]) => /^\d+$/.test(id) && typeof time === "number" && Number.isFinite(time))) as Record<string, number>;
   } catch {
     return {};

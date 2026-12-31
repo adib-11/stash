@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { preferences } from "./preferences";
   import { invoke } from "@tauri-apps/api/core";
   type Ideas = {
     topic: string;
@@ -21,15 +22,15 @@
     error = "";
     try {
       ideas = await invoke<Ideas>("suggestions",{id});
-      dismissed = localStorage.getItem("dismissIdeas." + id) === "yes";
+      dismissed = preferences.getItem("dismissIdeas." + id) === "yes";
     } catch(e) { error = String(e); }
     finally { pending = false; }
   }
 
   function toggle() {
     dismissed = !dismissed;
-    if (dismissed) localStorage.setItem("dismissIdeas." + id,"yes");
-    else localStorage.removeItem("dismissIdeas." + id);
+    if (dismissed) preferences.setItem("dismissIdeas." + id,"yes");
+    else preferences.removeItem("dismissIdeas." + id);
   }
 
   async function rule(value:string) {
