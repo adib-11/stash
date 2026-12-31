@@ -3991,6 +3991,7 @@ dependencies = [
  "rfd",
  "rusqlite",
  "scraper",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
