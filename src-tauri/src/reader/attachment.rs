@@ -174,18 +174,21 @@ mod tests {
     #[test]
     fn upgrade_text_only_schema_without_recounting_or_losing_text() {
         let mut c = init(Connection::open_in_memory().unwrap()).unwrap();
+        let current = schema_version(&c).unwrap();
         capture(&mut c, json!({"url":"example.org","reader":"signed note"})).unwrap();
         let before = change(&mut c, 1, "view", 0, None).unwrap();
         c.execute_batch(
             "DROP TRIGGER reader_file_delete;
             DROP TRIGGER reader_media_delete;
             DROP TABLE reader_files;
-            DROP TABLE reader_media;",
+            DROP TABLE reader_media;
+            PRAGMA user_version=5;",
         )
         .unwrap();
         assert_eq!(schema_version(&c).unwrap(), 5);
         migrate(&mut c).unwrap();
         migrate(&mut c).unwrap();
+        assert_eq!(schema_version(&c).unwrap(), current);
         assert_eq!(change(&mut c, 1, "view", 0, None).unwrap(), before);
         attach(&mut c, 1, b"%PDF-1.5 %%EOF".to_vec()).unwrap();
         assert_eq!(library::reader_hits(&c, "reader:signed"), 1);
