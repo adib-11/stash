@@ -25,3 +25,7 @@ check_route native tests/discovery.mjs src-tauri/src/library.rs
 check_route package tests/launch.py tests/capture.mjs
 check_route package tests/capture.mjs extension/save.js
 check_route package tests/nested/unknown.mjs
+check_route native src-tauri/src/backup.rs src-tauri/src/reader.rs src-tauri/src/visual.rs src-tauri/src/organize.rs
+check_route web tests/boards.mjs src/Boards.svelte
+check_route package src-tauri/src/visual.rs src-tauri/src/platform.rs
+check_route package .github/package.sh
