@@ -342,9 +342,14 @@ fn preview(
 pub fn review(
     c: &mut Connection,
     mut file: File,
+    passphrase: Option<age::secrecy::SecretString>,
     progress: &impl Fn(usize, usize) -> R<()>,
 ) -> R<String> {
-    let stats = preview(c, &mut file, progress)?;
+    let stats = preview(
+        c,
+        backup::archive(&mut file, passphrase.as_ref())?,
+        progress,
+    )?;
     let message=format!("{} new links, {} duplicate URLs ({} with different fields), {} invalid URLs.\n\nAdd missing links only? Existing links and their notes stay unchanged.",stats.new,stats.duplicates,stats.conflicts,stats.invalid);
     if rfd::MessageDialog::new()
         .set_title("Review backup")
@@ -356,7 +361,7 @@ pub fn review(
         return Ok(String::new());
     }
     file.rewind().map_err(err)?;
-    backup::decode(c, file, progress)
+    backup::decode(c, backup::archive(file, passphrase.as_ref())?, progress)
 }
 
 #[cfg(test)]

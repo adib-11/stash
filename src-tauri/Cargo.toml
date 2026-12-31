@@ -10,6 +10,7 @@ tauri-build= { version = "2", features = [] }
 [dependencies]
 dirs="7"
 tempfile="3"
+age = "0.13"
 tauri= { version = "2", features = [] }
 tauri-plugin-global-shortcut="2.4.1"
 serde= {version="1",features= ["derive"] }

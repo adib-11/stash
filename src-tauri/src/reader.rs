@@ -193,7 +193,7 @@ mod tests {
         assert!(change(&mut c, 1, "remove", 1).is_err());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("reader.stash");
-        backup::export(&c, &path, &|_, _| Ok(())).unwrap();
+        backup::export(&c, &path, None, &|_, _| Ok(())).unwrap();
         let mut dest = init(Connection::open_in_memory().unwrap()).unwrap();
         backup::restore(&mut dest, &path, &|_, _| Ok(())).unwrap();
         let restored = change(&mut dest, 1, "view", 0).unwrap();
