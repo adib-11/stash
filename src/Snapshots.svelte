@@ -2,13 +2,14 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
   type Plan = {
-    days:number; keep:number; next:number|null; folder:string; error:string;
-    entries:{name:string; at:number; count:number; present:boolean}[];
+    days:number; keep:number; incremental:boolean; next:number|null; folder:string; error:string;
+    entries:{name:string; at:number; count:number; present:boolean; incremental:boolean}[];
   };
   let { restore }:{restore:(name:string)=>void} = $props();
   let plan = $state.raw<Plan>();
   let days = $state(0);
   let keep = $state(7);
+  let incremental = $state(false);
   let pending = $state(false);
   let message = $state("");
   const stamp = (seconds:number) => new Date(seconds*1000).toLocaleString();
@@ -17,9 +18,10 @@
     pending = true;
     message = "";
     try {
-      plan = await invoke<Plan>("snapshot_settings",{schedule:save?[days,keep]:null});
+      plan = await invoke<Plan>("snapshot_settings",{schedule:save?[days,keep]:null,incremental:save?incremental:null});
       days = plan.days;
       keep = plan.keep;
+      incremental = plan.incremental;
       if (save) message = days ? "Schedule saved." : "Automatic backups are off. Existing copies are kept.";
     } catch(e) { message = String(e); }
     finally {pending = false;}
@@ -37,10 +39,11 @@
         <option value={7}>Weekly</option>
       </select>
     </label>
-    <label>Copies to keep
+    <label>Restore points to keep
       <input type="number" required min="2" max="30" bind:value={keep} />
     </label>
-    <small>After a new copy passes verification, Stash removes older managed copies beyond this limit. Exported backups are kept separately.</small>
+    <label><input type="checkbox" bind:checked={incremental} /> Use incremental backups</label>
+    <small>Incremental backups share a full copy. After verification, Stash removes older files that no retained restore point needs. To move these backups, keep the whole library directory together, or export a standalone backup.</small>
     <p>These files are unencrypted and stored on this device. Keep an independent copy elsewhere in case this disk fails.</p>
     <small>{plan.folder}</small>
     <button class="primary" disabled={pending}>Save schedule</button>
@@ -51,7 +54,7 @@
   <h3>Local copies</h3>
   {#each plan.entries as entry (entry.name)}
     <button class="option" disabled={pending || !entry.present} onclick={()=>restore(entry.name)}>
-      {stamp(entry.at)} · {entry.count} links · {entry.present ? "Review" : "Missing"}
+      {stamp(entry.at)} · {entry.count} links · {entry.incremental ? "Incremental" : "Full"} · {entry.present ? "Review" : "Missing"}
     </button>
   {:else}
     <small>No scheduled copies yet.</small>
