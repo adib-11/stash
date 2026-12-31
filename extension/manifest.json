@@ -1,6 +1,6 @@
 {
   "name": "Save to Stash",
-  "version": "1.1",
+  "version": "1.2",
   "manifest_version": 3,
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvXivzx+7v6iBroDHTIQeYdBxRkXKqIpXKWpvnQiGMQFna3RXC5lW+JOu5/H3XfnpKjdoudZG3tUXnGxd/i7MIBlsf7XPV/s1IYbYj9fGVJfyQ2dtz1onryX08Fxkt2bvR5KGess5CNEKpNmdHqFcc8e36bXPSFdcK6xhKOzckaxuJWHMtAp4f2QIcrRLMgbhuBFqBSevzpPMEIoHixK8dxj/51V1SdITDikMnrFO1lY6JEbKXvwccN9qzvH9HkF9lkEraKgkrpNSDG4vNfIgQRN8oh7kaCBfdNH+oQMmPvT/ULij6gPgmUsY+75qtI0c71xY57oXx7GZTB5k5SpqAQIDAQAB",
   "permissions": [

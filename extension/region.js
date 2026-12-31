@@ -109,3 +109,80 @@ export async function cropRegion(data, rect) {
     bitmap.close();
   }
 }
+
+// A page may scroll on its own, change height while loading or navigate during
+// a capture. Check the original document on both sides of every screenshot.
+export async function fullPage(tab, check) {
+  await check();
+  const [first] = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    func: () => {
+      if (document.hidden || visualViewport.scale !== 1 ||
+          !confirm("Scroll this page and save a full-page screenshot locally and in backups? This can load more content and include signed-in or personal information.")) return null;
+      return {
+        width: innerWidth, height: innerHeight, scale: devicePixelRatio,
+        total: document.scrollingElement.scrollHeight, left: scrollX, top: scrollY,
+        wider: document.scrollingElement.scrollWidth > innerWidth + 1,
+      };
+    },
+  });
+  if (!first.result || !first.documentId) return null;
+  const target = { tabId: tab.id, documentIds: [first.documentId] };
+  const { width, height, scale, total, left, top, wider } = first.result;
+  if (wider || total > 16 * height || total > 16000 || width * height * scale ** 2 > 20000000) {
+    throw new Error("Page too large. Choose a region instead.");
+  }
+  const ratio = Math.min(1, 1280 / width, 12000 / total);
+  const canvas = new OffscreenCanvas(Math.max(1, Math.floor(width * ratio)), Math.max(1, Math.floor(total * ratio)));
+  const ctx = canvas.getContext("2d");
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  async function verify(y) {
+    const [view] = await chrome.scripting.executeScript({
+      target, args: [first.result, y],
+      func: (v, y) => !document.hidden && visualViewport.scale === 1 &&
+        innerWidth === v.width && innerHeight === v.height && devicePixelRatio === v.scale &&
+        Math.abs(scrollY - y) <= 1 && scrollX === 0 && document.scrollingElement.scrollHeight === v.total,
+    });
+    if (!view?.result) throw new Error("Page changed during capture. Try a region.");
+    await check();
+  }
+  const move = (x, y) => chrome.scripting.executeScript({
+    target, args: [x, y], func: (left, top) => scrollTo({ left, top, behavior: "instant" }),
+  });
+  try {
+    for (let start = 0; start < total; start += height) {
+      const y = Math.min(start, Math.max(0, total - height));
+      await check();
+      await move(0, y);
+      // Chromium permits at most two visible-tab captures per second.
+      await delay(start ? 560 : 150);
+      await verify(y);
+      const frame = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+      await verify(y);
+      if (!frame.startsWith("data:image/png;base64,")) throw new Error("Invalid screenshot.");
+      const bitmap = await createImageBitmap(await (await fetch(frame)).blob());
+      try {
+        if (Math.abs(bitmap.width - width * scale) > 1 || Math.abs(bitmap.height - height * scale) > 1)
+          throw new Error("Viewport changed. Try again.");
+        const end = Math.min(start + height, total);
+        const from = Math.round(start * canvas.height / total);
+        const to = Math.round(end * canvas.height / total);
+        ctx.drawImage(bitmap, 0, (start - y) * bitmap.height / height, bitmap.width,
+          (end - start) * bitmap.height / height, 0, from, canvas.width, to - from);
+      } finally { bitmap.close(); }
+    }
+  } finally {
+    await move(left, top).catch(() => {}); // The original document may have closed.
+  }
+  const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.82 });
+  if (blob.type !== "image/jpeg" || !blob.size || blob.size > 6000000)
+    throw new Error("Screenshot exceeds 6 MB. Try a region.");
+  const file = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(",")[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  await check();
+  return { url: tab.url, title: tab.title, reader: "Full-page screenshot · " + tab.url, fileKind: "screenshot", file };
+}

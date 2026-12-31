@@ -1605,7 +1605,7 @@ fn passages(c: &Connection, ids: &[i64], question: &str) -> R<Vec<V>> {
         use rusqlite::OptionalExtension;
         // Read at most one bounded snapshot after checking the selection and privacy.
         let snapshot:Option<(String,i64)>=match d["readerKey"].as_str().filter(|key|!key.is_empty()){
-            Some(key)=>tx.query_row("SELECT body,captured FROM reader_versions WHERE owner=? ORDER BY id DESC LIMIT 1",[key],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(err)?,
+            Some(key)=>tx.query_row("SELECT body,captured FROM reader_versions v WHERE owner=? AND NOT EXISTS(SELECT 1 FROM reader_files WHERE version=v.id) ORDER BY id DESC LIMIT 1",[key],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(err)?,
             None=>None,
         };
         let body = snapshot.as_ref().map(|r| r.0.as_str()).unwrap_or_default();
@@ -2411,7 +2411,8 @@ mod tests {
             UPDATE links SET note='private' WHERE id=2;
             INSERT INTO reader_versions(owner,captured,body) VALUES
             ('copy1',120,'Old estimate.'),('copy1',130,'New estimate বাংলা.'),
-            ('copy2',140,'Private estimate.'),('copy3',150,'Other estimate.');",
+            ('copy2',140,'Private estimate.'),('copy3',150,'Other estimate.'),('copy1',160,'Screenshot');
+            INSERT INTO reader_files(version,kind,bytes,digest) VALUES(last_insert_rowid(),'screenshot',x'00','fixture');",
         )
         .unwrap();
         let rows = super::passages(&c, &[1, 2], "estimate").unwrap();

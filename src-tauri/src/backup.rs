@@ -108,7 +108,7 @@ pub(super) fn encode_from(
         let mut item: V =
             serde_json::from_str(&row.get::<_, String>(0).map_err(err)?).map_err(err)?;
         if let Some(owner) = item["readerKey"].as_str() {
-            let versions = super::reader::versions(&snapshot, owner)?;
+            let versions = super::reader::attachment::archive(&snapshot, owner)?;
             item["readerVersions"] = V::Array(versions);
             item.as_object_mut().unwrap().remove("readerKey");
         }

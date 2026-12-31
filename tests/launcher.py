@@ -108,6 +108,45 @@ def research(page):
     page.close()
 
 
+def offline_reader(page):
+    page.set_default_timeout(5000)
+    page.add_init_script(MOCK + """
+    rows[0].readerKey = "saved";
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === "network_mode") return true;
+      if (cmd === "reader_page") {
+        if (args.page > 2) throw Error("Page unavailable");
+        return "data:image/jpeg;base64,/9j/2Q==";
+      }
+      if (cmd === "reader_view") return {used:100, mib:128, versions:[
+        {id:1, captured:1, pinned:false, bytes:100, snapshot:"abc", images:[],
+         text:'Archived <img src="https://example.org/missing" onerror="window.injected=true">'},
+        {id:2, captured:2, pinned:true, bytes:150, snapshot:"pdf", images:[], text:"PDF", fileKind:"pdf"}]};
+      return invoke(cmd,args);
+    };
+    """)
+    page.goto(f"http://127.0.0.1:{server.server_port}")
+    page.locator('[data-resource-id="1"]').hover()
+    page.get_by_role("button", name="Open saved copy Item 1", exact=True).click()
+    article = page.locator("dialog article")
+    article.wait_for()
+    assert "<img src=" in article.text_content()
+    assert not article.locator("img").count()
+    assert not page.evaluate("window.injected || calls.length")
+    page.get_by_text("Remove version", exact=True).click()
+    page.get_by_text("This frees 100 bytes", exact=False).wait_for()
+    page.locator("dialog select").select_option(index=1)
+    page.get_by_alt_text("Archived PDF page 1").wait_for()
+    page.get_by_role("button", name="Next", exact=True).click()
+    page.get_by_alt_text("Archived PDF page 2").wait_for()
+    page.get_by_role("button", name="Next", exact=True).click()
+    page.get_by_text("Page unavailable").wait_for()
+    page.get_by_alt_text("Archived PDF page 2").wait_for()
+    assert not page.locator("dialog iframe, dialog object, dialog embed").count()
+    page.close()
+
+
 def exercise(page):
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -598,6 +637,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, dir
     with sync_playwright() as playback:
         browser = playback.webkit.launch() if "webkit" in sys.argv else playback.chromium.launch(channel="chrome", headless=True)
         research(browser.new_page())
+        offline_reader(browser.new_page())
         exercise(browser.new_page())
         for theme in ["light", "dark"]:
             layouts(browser, theme)

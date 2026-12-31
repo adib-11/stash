@@ -146,7 +146,8 @@ async function search(event) {
 }
 
 // Add notes to one finished capture. The page may have changed since.
-function showItem({ capture, reader, highlight, notes, context }) {
+function showItem({ capture, reader, readerImages = [], highlight, notes, context, fileKind, file }) {
+  if (fileKind === "screenshot") capture = "data:image/jpeg;base64," + file;
   byId("scopes").hidden = true;
   byId("hint").textContent = "Review this capture before saving.";
   byId("collection").placeholder = "Blank uses filing rules";
@@ -161,6 +162,12 @@ function showItem({ capture, reader, highlight, notes, context }) {
     byId("hint").textContent = "Review the highlighted quote and nearby text. Save includes both in Stash and backups.";
   } else preview.textContent = reader || (highlight ? notes : "");
   rows.append(preview);
+  for (const image of readerImages) {
+    const picture = document.createElement("img");
+    picture.src = "data:image/jpeg;base64," + image;
+    picture.alt = "Offline article illustration";
+    rows.append(picture);
+  }
 }
 
 if (location.hash === "#library") {

@@ -25,12 +25,24 @@ def document():
     return data
 
 
+def renderer(page=None):
+    if len(sys.argv) > 1:
+        return [sys.argv[1], "--pdf"] + ([] if page is None else [str(page)])
+    number = str(page or 1)
+    return ["pdftoppm", "-f", number, "-l", number, "-singlefile",
+            "-scale-to", "800" if page is None else "1800", "-jpeg", "-"]
+
+
 if __name__ == "__main__":
-    command = ([sys.argv[1], "--pdf"] if len(sys.argv) > 1 else
-               ["pdftoppm", "-f", "1", "-l", "1", "-singlefile", "-scale-to", "800", "-jpeg", "-"])
-    jpeg = subprocess.check_output(command, input=document(), timeout=10)
+    jpeg = subprocess.check_output(renderer(), input=document(), timeout=10)
     assert jpeg.startswith(b"\xff\xd8") and jpeg.endswith(b"\xff\xd9")
     assert jpeg.count(b"\xff\xd8") == 1
     frame = jpeg.index(b"\xff\xc0")
     assert jpeg[frame+5:frame+9] == b"\x03\x20\x01\x90"
     print("First page only, 400 × 800 JPEG")
+
+    jpeg = subprocess.check_output(renderer(2), input=document(), timeout=10)
+    frame = jpeg.index(b"\xff\xc0")
+    assert jpeg[frame+5:frame+9] == b"\x03\x84\x07\x08"
+    assert subprocess.run(renderer(3), input=document(), capture_output=True, timeout=10).returncode != 0
+    print("Second page rendered offline at 1800 × 900, missing page rejected")

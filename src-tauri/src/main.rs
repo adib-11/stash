@@ -58,6 +58,8 @@ fn migrate(c: &mut Connection) -> R<()> {
     if schema_version(c)? == 6
         && c.table_exists(None, "enrichment_rules").map_err(err)?
         && c.table_exists(None, "reader_versions").map_err(err)?
+        && c.table_exists(None, "reader_media").map_err(err)?
+        && c.table_exists(None, "reader_files").map_err(err)?
         && c.table_exists(None, "filing_rules").map_err(err)?
         && c.table_exists(None, "smart_collections").map_err(err)?
         && library::vectors_current(c, ai::embedding_model())?
@@ -2146,6 +2148,9 @@ fn main() {
             snapshots::snapshot_settings,
             connect,
             reader::reader_view,
+            reader::attachment::attach_pdf,
+            reader::attachment::reader_page,
+            reader::attachment::export_pdf,
             retry,
             ai::ai_status,
             inference::ai_power,

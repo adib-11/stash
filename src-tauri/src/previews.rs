@@ -173,11 +173,21 @@ fn render_at(host: &str, input: &str, stop: &dyn Fn() -> bool) -> Option<String>
     }
     render(input, stop)
 }
-const PDF_BYTES: usize = 6_000_000;
+pub const PDF_BYTES: usize = 6_000_000;
 // The helper receives only document bytes through an anonymous temporary file.
 fn pdf_cover(bytes: &[u8], stop: &dyn Fn() -> bool) -> Option<String> {
+    pdf_raster(bytes, 1, false, stop)
+}
+
+pub fn pdf_page(bytes: &[u8], page: u32, stop: &dyn Fn() -> bool) -> Option<String> {
+    pdf_raster(bytes, page, true, stop)
+}
+
+fn pdf_raster(bytes: &[u8], page: u32, reader: bool, stop: &dyn Fn() -> bool) -> Option<String> {
     use std::io::{Seek, Write};
-    if bytes.len() > PDF_BYTES
+    if page == 0
+        || page > 100_000
+        || bytes.len() > PDF_BYTES
         || !bytes.starts_with(b"%PDF-")
         || !bytes.windows(5).rev().take(1024).any(|s| s == b"%%EOF")
         || stop()
@@ -192,19 +202,23 @@ fn pdf_cover(bytes: &[u8], stop: &dyn Fn() -> bool) -> Option<String> {
                 .with_file_name("stash-preview"),
         );
         cmd.arg("--pdf");
+        if reader {
+            cmd.arg(page.to_string());
+        }
         cmd
     };
     #[cfg(not(target_os = "macos"))]
     let mut cmd = {
         let mut cmd = platform::command(platform::binary(&["pdftoppm"], vec![])?);
+        let page = page.to_string();
         cmd.args([
             "-f",
-            "1",
+            &page,
             "-l",
-            "1",
+            &page,
             "-singlefile",
             "-scale-to",
-            "800",
+            if reader { "1800" } else { "800" },
             "-jpeg",
             "-",
         ]);
@@ -229,7 +243,11 @@ fn pdf_cover(bytes: &[u8], stop: &dyn Fn() -> bool) -> Option<String> {
     }
     output.rewind().ok()?;
     let mut jpeg = Vec::new();
-    output.take(2_000_000).read_to_end(&mut jpeg).ok()?;
+    output.take(6_000_000).read_to_end(&mut jpeg).ok()?;
+    if reader {
+        return (jpeg.starts_with(&[255, 216]) && jpeg.ends_with(&[255, 217]))
+            .then(|| format!("data:image/jpeg;base64,{}", B.encode(jpeg)));
+    }
     Some(preview(&jpeg))
 }
 

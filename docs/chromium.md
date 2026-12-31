@@ -68,7 +68,7 @@ the extension ID. Web pages cannot open that page or the host.
    (`chrome-extension://fpoiceeolaiiocjejgmpegnepcicofkn/`) and the process
    argument check. Do not change the public key or widen the allowlist.
 4. For a manual smoke test, use an isolated OS account and clean browser profile
-   with synthetic data. Right-click **Save URL only to Stash** on
+   with synthetic data. Right-click **Save as → Lightweight** on
    `https://example.org/` and confirm the link appears. A separate browser
    profile alone does not isolate the desktop library. The bridge is local;
    fetching page metadata or previews may still need network access.
