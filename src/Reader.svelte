@@ -3,7 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import Quote from "./Quote.svelte";
   import { matchingHighlights, locate, selectedPassage, type Highlight, type Passage } from "./highlights";
-  type Version = {snapshot:string; id:number; captured:number; bytes:number; pinned:boolean; text:string};
+  type Version = {snapshot:string; id:number; captured:number; bytes:number; pinned:boolean; text:string; images:string[]};
   type Report = {highlights:Highlight[]|null; versions:Version[]; used:number; mib:number};
   let {id,title,changed}: {id:number;title:string;changed:()=>void} = $props();
   let article=$state<HTMLElement>();
@@ -68,14 +68,14 @@
 {#if report}
   <details open={!id}>
     <summary>Reader storage · {(report.used/1048576).toFixed(2)} of {report.mib} MiB</summary>
-    <p>Text only, including versions in Trash. Each page can hold eight versions, up to 256 KiB each. Lowering the limit never deletes existing copies.</p>
+    <p>Includes versions in Trash. Each page can hold eight versions, each with up to 256 KiB of text and 512 KiB of encoded images. Lowering the limit never deletes existing copies.</p>
     <form onsubmit={e=>{e.preventDefault();update("budget",budget);}}>
-      <label>Text budget in MiB<input type="number" min="1" max="4096" required bind:value={budget}/></label>
+      <label>Reader budget in MiB<input type="number" min="1" max="4096" required bind:value={budget}/></label>
       <button class="ghost" disabled={pending}>Set budget</button>
     </form>
   </details>
   {#if !id}
-    <p>In the browser extension, right-click and choose Save article text offline. Confirm before saving content from a signed-in page. Search with has:reader or reader:keyword.</p>
+    <p>In the browser extension, right-click and choose Save as → Reader for text or Complete for text and available images. Confirm before saving content from a signed-in page. Search with has:reader or reader:keyword.</p>
   {:else if selected}
     <h3>{title}</h3>
     <label>Version
@@ -90,7 +90,7 @@
       {/if}
     </div>
     {#if confirmRemoval && !selected.pinned}
-      <p>Permanently remove this copy from {stamp(selected.captured)}? This frees {selected.bytes} bytes from your text budget. The bookmark and notes stay. Highlights from this copy keep their context but become detached.</p>
+      <p>Permanently remove this copy from {stamp(selected.captured)}? This frees {selected.bytes} bytes from your reader budget. The bookmark and notes stay. Highlights from this copy keep their context but become detached.</p>
       <button class="primary" disabled={pending} onclick={()=>update("remove",current)}>Remove this copy</button>
     {/if}
     {#if report.highlights?.length}
@@ -112,6 +112,14 @@
         {:else}<p>No matching highlights.</p>{/each}
       </details>
     {/if}
+    {#if selected.images.length}
+      <details>
+        <summary>Saved images ({selected.images.length})</summary>
+        {#each selected.images as image,i}
+          <img src={"data:image/jpeg;base64,"+image} loading="lazy" alt={`Saved illustration ${i+1}`} />
+        {/each}
+      </details>
+    {/if}
     <label>Find exact text<input bind:value={find} oninput={()=>focus=undefined}/></label>
     {#if find.trim()}<small>{parts.length-1} matches</small>{/if}
     <div class="selection">
@@ -124,6 +132,7 @@
 <style>
   .selection {position:sticky;top:0;background:var(--bg);padding:8px 0;z-index:1;font-size:14px}
   article {user-select:text;white-space:pre-wrap;overflow-wrap:anywhere;font-size:17px;line-height:1.65;margin-block:18px}
+  img {display:block;max-width:100%;margin-block:8px}
   summary {cursor:pointer}
   details {margin-block:12px}
 </style>

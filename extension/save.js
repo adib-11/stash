@@ -9,9 +9,19 @@ chrome.runtime.onInstalled.addListener(async () => {
   const { screenshots, details } = await chrome.storage.local.get(defaults);
   await chrome.action.setTitle({ title: tip(screenshots) });
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({
-      id: "url", title: "Save URL only to Stash", contexts: ["action", "page"],
-    });
+    const contexts = ["action", "page"];
+    chrome.contextMenus.create({ id: "presets", title: "Save as", contexts });
+    for (const [id, title] of [
+      ["url", "Lightweight · URL only"],
+      ["visual", "Visual · visible screenshot"],
+      ["reader", "Reader · save article text offline"],
+      ["complete", "Complete · article and available images"],
+      ["research", "Research · article, images and notes…"],
+    ]) {
+      chrome.contextMenus.create({
+        id, title, contexts, parentId: "presets", enabled: id !== "visual" || screenshots,
+      });
+    }
     chrome.contextMenus.create({
       id: "region", title: "Save screenshot region…", contexts: ["action", "page"],
       enabled: screenshots,
@@ -21,9 +31,6 @@ chrome.runtime.onInstalled.addListener(async () => {
     });
     chrome.contextMenus.create({
       id: "image", title: "Save image URL to Stash", contexts: ["image"],
-    });
-    chrome.contextMenus.create({
-      id: "reader", title: "Save article text offline", contexts: ["action", "page"],
     });
     chrome.contextMenus.create({
       id: "selection", title: "Save selected text to Stash", contexts: ["selection"],
@@ -48,6 +55,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === "screenshots") {
     await chrome.storage.local.set({ screenshots: info.checked });
     await chrome.contextMenus.update("region", { enabled: info.checked });
+    await chrome.contextMenus.update("visual", { enabled: info.checked });
     await chrome.action.setTitle({ title: tip(info.checked) });
   } else if (info.menuItemId === "details") {
     await chrome.storage.local.set({ details: info.checked });
@@ -142,7 +150,7 @@ async function save(tab, mode, selection, srcUrl) {
     const { details } = await chrome.storage.local.get(defaults);
     const item = mode === "region" ? await saveRegion(tab) : await saveItem(tab, mode, selection, srcUrl);
     if (!item) return;
-    if (details) return await review(tab, item);
+    if (details || mode === "research") return await review(tab, item);
     const res = await chrome.runtime.sendNativeMessage("local.adib.stash", item);
     if (res.error) throw new Error(res.error);
     await badge("✓");
@@ -169,24 +177,19 @@ async function saveItem(tab, mode, selection, srcUrl) {
     if (selection.length > 12000) throw new Error("Select up to 12,000 characters.");
     item.notes = selection.trim();
     item.highlight = true;
-  } else if (mode === "reader") {
+  } else if (["reader", "complete", "research"].includes(mode)) {
     await requireSameTab(tab);
-    const [{result}] = await chrome.scripting.executeScript({
-      target: {tabId:tab.id},
-      func: () => {
-        const content = document.querySelector("article") || document.querySelector("main");
-        if (!content?.getClientRects().length || content.isContentEditable) return "";
-        const text = content.innerText.trim();
-        if (!text || !confirm("Save this article’s visible text locally and include it in Stash backups? It may contain signed-in or personal content.")) return "";
-        return text;
-      },
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id }, func: articleCopy, args: [mode !== "reader"],
     });
     if (!result) throw new Error("No article saved.");
-    if (new TextEncoder().encode(result).length > 262144) throw new Error("Article exceeds 256 KiB.");
+    if (result.error) throw new Error(result.error);
     item.title = tab.title;
-    item.reader = result;
-  } else if (mode === "page") {
+    item.reader = result.text;
+    if (result.images.length) item.readerImages = result.images;
+  } else if (mode === "page" || mode === "visual") {
     const { screenshots } = await chrome.storage.local.get(defaults);
+    if (!screenshots && mode === "visual") throw new Error("Enable screenshots first.");
     const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: () => (
@@ -202,9 +205,46 @@ async function saveItem(tab, mode, selection, srcUrl) {
       item.capture = await chrome.tabs.captureVisibleTab(tab.windowId, {
         format: "jpeg", quality: 66,
       });
-      if (item.capture.length > 11000000) throw new Error("Image too large. Try Save URL only.");
+      if (item.capture.length > 11000000) throw new Error("Image too large. Try Save as → Lightweight.");
     }
   }
   await requireSameTab(tab);
   return item;
+}
+
+// Runs in Chromium’s isolated world. Never request missing assets or read
+// cookies, form values or markup. An unreadable canvas skips just that image.
+function articleCopy(withImages) {
+  const content = document.querySelector("article") || document.querySelector("main");
+  if (!content?.getClientRects().length || content.isContentEditable) return null;
+  const text = content.innerText.trim();
+  if (!text) return null;
+  if (new TextEncoder().encode(text).length > 262144) return { error: "Article exceeds 256 KiB." };
+  const what = withImages ? "visible article text and up to four loaded images" : "visible article text";
+  if (!confirm("Save " + what + " locally and include it in Stash backups? It may contain signed-in or personal content.")) return null;
+  const images = [];
+  if (withImages) {
+    let remaining = 512 * 1024 - 16;
+    for (const img of Array.from(content.querySelectorAll("img")).slice(0, 32)) {
+      if (images.length === 4) break;
+      if (!img.complete || !img.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
+          img.naturalWidth < 64 || img.naturalHeight < 64) continue;
+      try {
+        const canvas = document.createElement("canvas");
+        const ratio = Math.min(1, 1024 / Math.max(img.naturalWidth, img.naturalHeight));
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * ratio));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * ratio));
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "white";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const jpeg = canvas.toDataURL("image/jpeg", 0.76).split(",")[1];
+        if (jpeg && jpeg.length <= remaining) {
+          images.push(jpeg);
+          remaining -= jpeg.length;
+        }
+      } catch { /* Browser denied pixel access. Keep the text. */ }
+    }
+  }
+  return { text, images };
 }

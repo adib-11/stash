@@ -146,7 +146,7 @@ async function search(event) {
 }
 
 // Add notes to one finished capture. The page may have changed since.
-function showItem({ capture, reader, highlight, notes }) {
+function showItem({ capture, reader, readerImages = [], highlight, notes }) {
   byId("scopes").hidden = true;
   byId("hint").textContent = "Review this capture before saving.";
   byId("collection").placeholder = "Blank uses filing rules";
@@ -156,6 +156,12 @@ function showItem({ capture, reader, highlight, notes }) {
   if (capture) Object.assign(preview, { src: capture, alt: "Captured screenshot" });
   else preview.textContent = reader || (highlight ? notes : "");
   rows.append(preview);
+  for (const image of readerImages) {
+    const picture = document.createElement("img");
+    picture.src = "data:image/jpeg;base64," + image;
+    picture.alt = "Offline article illustration";
+    rows.append(picture);
+  }
 }
 
 if (location.hash === "#library") {

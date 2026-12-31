@@ -57,6 +57,7 @@ fn migrate(c: &mut Connection) -> R<()> {
     if schema_version(c)? == 5
         && c.table_exists(None, "enrichment_rules").map_err(err)?
         && c.table_exists(None, "reader_versions").map_err(err)?
+        && c.table_exists(None, "reader_media").map_err(err)?
         && c.table_exists(None, "filing_rules").map_err(err)?
         && c.table_exists(None, "smart_collections").map_err(err)?
         && library::vectors_current(c, ai::embedding_model())?

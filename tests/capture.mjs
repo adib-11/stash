@@ -235,4 +235,34 @@ choice = selectRegion();
 drag(true,10,15);
 assert.deepEqual(await choice,{...rect,left:10});
 assert.equal(removed,3);
+// Offline presets never load a remote asset. A blocked image must not
+// discard the article, and cancelled consent must not copy any pixels.
+const before = sent.length;
+let draws = 0;
+const picture = { complete:true, checkVisibility:()=>true, naturalWidth:2048, naturalHeight:1280 };
+globalThis.document = {
+  querySelector:()=>({getClientRects:()=>[{}],innerText:"<script>offline</script>",
+    querySelectorAll:()=>[{...picture,complete:false},picture,picture]}),
+  createElement:()=>({
+    getContext:()=>({fillRect(){},drawImage(){draws++;}}),
+    toDataURL(){
+      assert.equal(this.width,1024);
+      if (draws===1) throw Error("blocked canvas");
+      return "data:image/jpeg;base64,YWJj";
+    }
+  })
+};
+chrome.scripting.executeScript=({func,args})=>[{result:func(...args)}];
+globalThis.confirm=()=>false;
+await menu("complete");
+assert.equal(draws,0);
+assert.equal(sent.length,before);
+globalThis.confirm=()=>true;
+await menu("complete");
+assert.equal(draws,2);
+assert.equal(sent.at(-1).reader,"<script>offline</script>");
+assert.deepEqual(sent.at(-1).readerImages,["YWJj"]);
+await menu("research");
+assert.equal(sent.length,before+1);
+assert.equal(Object.values(session)[0].item.reader,"<script>offline</script>");
 console.log("Capture checks passed");

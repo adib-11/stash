@@ -668,6 +668,10 @@
     mode = "";
     error = "";
   }
+  function visit(item: Partial<Item>) {
+    if (offline && item.readerKey) return show("Offline reader", item);
+    return act("visit", { url: item.url, id: item.id, state: item.state });
+  }
   async function act(cmd: string, args: Record<string, unknown> = {}) {
     if (working) return;
     working = true;
@@ -879,7 +883,7 @@
     } else if (e.key === "Enter") {
       e.preventDefault();
       const item = hits[activeHit];
-      if (e.metaKey || e.ctrlKey) act("visit", { url: item.url, id: item.id, state: item.state });
+      if (e.metaKey || e.ctrlKey) visit(item);
       else show("Resource", item);
     }
   }
@@ -1152,9 +1156,9 @@
     <div class="actions">
       <button
         class="primary"
-        onclick={() => act("visit", { url: current.url, id: current.id, state: current.state })}
+        onclick={() => visit(current)}
       >
-        Open original<ArrowUpRight />
+        {offline && current.readerKey ? "Open saved copy" : "Open original"}<ArrowUpRight />
       </button><button
         class="round"
         title={copied ? "Copied" : "Copy link"}
@@ -1467,9 +1471,9 @@
                 <Heart fill={liked(x) ? "#ff641c" : "none"} />
               </button><button
                 class="round"
-                aria-label={`Open original ${x.title || x.url}`}
-                title="Open original"
-                onclick={() => act("visit", { url: x.url, id: x.id, state: x.state })}
+                aria-label={`${offline && x.readerKey ? "Open saved copy" : "Open original"} ${x.title || x.url}`}
+                title={offline && x.readerKey ? "Open saved copy" : "Open original"}
+                onclick={() => visit(x)}
               >
                 <ArrowUpRight />
               </button>
