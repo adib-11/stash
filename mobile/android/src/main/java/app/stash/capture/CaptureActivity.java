@@ -87,7 +87,7 @@ public final class CaptureActivity extends Activity {
         EditText note = panel.findViewById(android.R.id.edit);
         if (note != null) state.putString("note", note.getText().toString());
         Spinner picker = panel.findViewById(android.R.id.list);
-        if (picker != null) state.putInt("selection", picker.getSelectedItemPosition());
+        if (picker != null) state.putString("selection", (String) picker.getSelectedItem());
         super.onSaveInstanceState(state);
     }
 
@@ -140,12 +140,8 @@ public final class CaptureActivity extends Activity {
             if ("text/plain".equals(type)) {
                 CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
                 if (text == null || text.length() > 32768) throw new IOException();
-                Matcher match = LINK.matcher(text);
-                if (!match.find()) throw new IOException();
-                URI link = URI.create(match.group());
-                if (link.getHost() == null || link.getUserInfo() != null || match.find())
-                    throw new IOException();
-                runOnUiThread(() -> form(choices, state, link.toString(), null, null));
+                String link = cleanLink(text);
+                runOnUiThread(() -> form(choices, state, link, null, null));
             } else if (type != null && type.startsWith("image/")) {
                 Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
                 if (uri == null || !"content".equals(uri.getScheme())) throw new IOException();
@@ -162,6 +158,27 @@ public final class CaptureActivity extends Activity {
                     ? "!  Couldn’t open share or inbox. Share one web link or image up to 12 MiB."
                     : "!  Couldn’t open the inbox. Reopen Stash to retry."));
         }
+    }
+
+    static String cleanLink(CharSequence text) throws IOException {
+        Matcher match = LINK.matcher(text);
+        if (!match.find()) throw new IOException();
+        URI link = URI.create(match.group());
+        if (link.getHost() == null || !link.getHost().contains(".")
+                || link.getUserInfo() != null || match.find()) throw new IOException();
+        Uri.Builder result = Uri.parse(link.toString()).buildUpon().clearQuery();
+        if (link.getRawPath().isEmpty()) result.path("/");
+        List<String> kept = new ArrayList<>();
+        if (link.getRawQuery() != null) {
+            for (String pair : link.getRawQuery().split("&")) {
+                String key = Uri.decode(pair.split("=", 2)[0]);
+                if (!key.startsWith("utm_") && !"fbclid".equals(key)
+                        && !"gclid".equals(key) && !"mc_cid".equals(key) && !pair.isEmpty())
+                    kept.add(pair);
+            }
+        }
+        if (!kept.isEmpty()) result.encodedQuery(String.join("&", kept));
+        return result.build().toString();
     }
 
     private byte[] readImage(Uri uri) throws IOException {
@@ -203,8 +220,7 @@ public final class CaptureActivity extends Activity {
         List<String> names = new ArrayList<>(choices);
         if (names.contains("")) names.set(names.indexOf(""), "Inbox");
         picker.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, names));
-        if (state != null) picker.setSelection(Math.max(0, Math.min(
-                state.getInt("selection"), choices.size() - 1)));
+        if (state != null) picker.setSelection(Math.max(0, names.indexOf(state.getString("selection"))));
         add(picker);
         EditText note = new EditText(this);
         note.setId(android.R.id.edit);

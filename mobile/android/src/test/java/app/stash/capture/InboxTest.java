@@ -17,6 +17,13 @@ import static org.junit.Assert.*;
 @Config(sdk = 35)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 public class InboxTest {
+    @Test public void cleanLinkBeforePreview() throws Exception {
+        assertEquals("https://example.test/?id=1&id=2#here", CaptureActivity.cleanLink(
+                "Read https://example.test?utm_medium=x&id=1&fbclid=y&id=2#here"));
+        assertThrows(java.io.IOException.class, () -> CaptureActivity.cleanLink("https://user@example.test"));
+        assertThrows(java.io.IOException.class, () -> CaptureActivity.cleanLink("https://a.test https://b.test"));
+    }
+
     @Test public void restartRetryAndRevocation() {
         Context context = RuntimeEnvironment.getApplication();
         String link = "https://example.test/";
