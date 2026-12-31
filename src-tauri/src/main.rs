@@ -17,6 +17,7 @@ use platform::{origins, root};
 mod developer;
 mod network;
 mod previews;
+mod snapshots;
 mod visual;
 use base64::{engine::general_purpose::STANDARD as B, Engine};
 use rusqlite::{params, Connection};
@@ -1487,7 +1488,7 @@ fn browser_bookmarks(raw: &str) -> Vec<V> {
 }
 
 #[tauri::command]
-async fn transfer(app: tauri::AppHandle, export: bool) -> R<String> {
+async fn transfer(app: tauri::AppHandle, export: bool, snapshot: Option<String>) -> R<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _transfer = backup::Transfer::begin()?;
         let progress = |n, total| backup::progress(&app, n, total);
@@ -1501,6 +1502,10 @@ async fn transfer(app: tauri::AppHandle, export: bool) -> R<String> {
             };
             return backup::export(&c, &p, &progress);
         }
+        if let Some(name) = snapshot {
+            let file = snapshots::managed(&root(), &name)?;
+            return snapshots::review(&mut c, file, &progress);
+        }
         let Some(p) = rfd::FileDialog::new()
             .add_filter("Bookmarks", &["html", "htm", "json", "stash"])
             .pick_file()
@@ -1508,7 +1513,7 @@ async fn transfer(app: tauri::AppHandle, export: bool) -> R<String> {
             return Ok(String::new());
         };
         if p.extension().and_then(|x| x.to_str()) == Some("stash") {
-            return backup::restore(&mut c, &p, &progress);
+            return snapshots::review(&mut c, fs::File::open(p).map_err(err)?, &progress);
         }
         let raw = fs::read_to_string(p).map_err(err)?;
         let backup = raw.trim_start().starts_with('[');
@@ -1650,6 +1655,7 @@ fn main() {
                 }
                 thread::sleep(Duration::from_secs(5));
             });
+            thread::spawn(snapshots::worker);
             let handle = a.handle().clone();
             thread::spawn(move || {
                 if let Err(e) = worker(handle) {
@@ -1681,6 +1687,7 @@ fn main() {
             visit,
             transfer,
             backup::cancel_transfer,
+            snapshots::snapshot_settings,
             connect,
             reader::reader_view,
             retry,
