@@ -19,7 +19,7 @@
   }
 </script>
 
-<p>Search descriptions, notes and highlights in {ids.length} selected saves. Private addresses are excluded. Everything stays on this device.</p>
+<p>Search descriptions, notes, highlights and the latest reader copies in {ids.length} selected saves. Private addresses are excluded. Everything stays on this device.</p>
 <form onsubmit={(event)=>{event.preventDefault();ask();}}>
   <label>Question
     <input maxlength="300" required bind:value={question} disabled={pending}
@@ -49,7 +49,7 @@
   {#each result.sources as row,i}
     <article>
       <button class="option" id={"source-"+(i+1)} onclick={()=>inspect(row.id)}>[{i+1}] {row.title || row.url}</button>
-      <small>{row.field} · Saved {new Date(row.date*1000).toLocaleDateString()}</small>
+      <small>{row.field} · {row.field==="Reader copy"?"Captured":"Saved"} {new Date(row.date*1000).toLocaleDateString()}</small>
       <blockquote>{row.excerpt}</blockquote>
       <small>{row.url}</small>
     </article>
