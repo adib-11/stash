@@ -1,4 +1,4 @@
-//! A single, explicit OCR pass over already indexed, non-private previews.
+//! Explicit OCR and picture passes over already indexed, non-private previews.
 use super::*;
 use rusqlite::OptionalExtension;
 use std::path::PathBuf;
@@ -27,6 +27,25 @@ pub fn recognize(png: Vec<u8>) -> R<String> {
     cmd.arg("--ocr");
     #[cfg(not(target_os = "macos"))]
     cmd.args(["stdin", "stdout"]).env("OMP_THREAD_LIMIT", "1");
+    run(cmd, png)
+}
+
+// Labels and an image embedding from the models built into macOS. Other systems
+// have none, so visual search compares layouts and colors there.
+pub fn look(png: Vec<u8>) -> R<(String, Vec<u8>)> {
+    let helper = engine().filter(|_| cfg!(target_os = "macos"));
+    let mut cmd = platform::command(helper.ok_or("Picture recognition needs macOS.")?);
+    cmd.arg("--picture");
+    let out = run(cmd, png)?;
+    let (labels, vector) = out.trim_end().split_once('\n').unwrap_or_default();
+    let vector = B.decode(vector).map_err(err)?;
+    if vector.is_empty() || vector.len() % 4 != 0 {
+        return Err("Picture recognition failed.".into());
+    }
+    Ok((labels.into(), vector))
+}
+
+fn run(mut cmd: std::process::Command, png: Vec<u8>) -> R<String> {
     let mut process = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -47,17 +66,18 @@ pub fn recognize(png: Vec<u8>) -> R<String> {
             Ok(Some(status)) if status.success() => break,
             Ok(Some(_)) => {
                 return Err(
-                    "Local OCR failed. Check the installed recognition engine and language data."
+                    "Local recognition failed. Check the installed OCR engine and language data."
                         .into(),
                 )
             }
-            Ok(None) if start.elapsed() < Duration::from_secs(15) => {
+            // macOS prepares its models on first use, which can take over 15 seconds.
+            Ok(None) if start.elapsed() < Duration::from_secs(60) => {
                 thread::sleep(Duration::from_millis(20))
             }
             _ => {
                 let _ = process.kill();
                 let _ = process.wait();
-                return Err("Local OCR timed out. Retry to resume.".into());
+                return Err("Local recognition timed out. Retry to resume.".into());
             }
         }
     }
@@ -91,15 +111,26 @@ fn allowed(raw: &str) -> bool {
 }
 
 pub fn step(c: &Connection, after: i64, read: impl FnOnce(Vec<u8>) -> R<String>) -> R<V> {
+    pass(c, "visual_text", after, |png| Ok((read(png)?, vec![])))
+}
+
+pub fn pass(
+    c: &Connection,
+    table: &str,
+    after: i64,
+    read: impl FnOnce(Vec<u8>) -> R<(String, Vec<u8>)>,
+) -> R<V> {
     // Release the read statement before starting recognition. Check the revision,
     // visibility and URL again before accepting any result.
     let row = c
         .query_row(
-            "SELECT links.id,picture_revision,links.url,thumb FROM visual
+            &format!(
+                "SELECT links.id,picture_revision,links.url,thumb FROM visual
         JOIN links USING(id) JOIN cards USING(id)
         WHERE visual.id>? AND length(layout)=48 AND note<>'private'
-        AND NOT EXISTS(SELECT 1 FROM visual_text WHERE rowid=visual.id)
-        ORDER BY visual.id LIMIT 1",
+        AND NOT EXISTS(SELECT 1 FROM {table} WHERE rowid=visual.id)
+        ORDER BY visual.id LIMIT 1"
+            ),
             [after],
             |r| {
                 Ok((
@@ -115,26 +146,42 @@ pub fn step(c: &Connection, after: i64, read: impl FnOnce(Vec<u8>) -> R<String>)
     let Some((id, revision, url, data)) = row else {
         return Ok(json!({"done":true,"count":0}));
     };
-    let text = if allowed(&url) {
+    let (text, vector) = if allowed(&url) {
         // Feed only re-encoded pixels to the executable, never arbitrary file contents.
         let image = pixels(&data).ok_or("Unable to decode the indexed preview.")?;
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        image
-            .write_to(&mut bytes, image::ImageFormat::Png)
-            .map_err(err)?;
-        short(&read(bytes.into_inner())?, 4096)
+        let (text, vector) = read(png(&image)?)?;
+        (short(&text, 4096), vector)
     } else {
-        String::new()
+        Default::default()
     };
-    let count = c
+    let tx = c.unchecked_transaction().map_err(err)?;
+    let count = tx
         .execute(
-            "INSERT INTO visual_text(rowid,body)
+            &format!(
+                "INSERT INTO {table}(rowid,body)
         SELECT visual.id,? FROM visual JOIN links USING(id) JOIN cards USING(id)
-        WHERE visual.id=? AND picture_revision=? AND links.url=? AND note<>'private'",
+        WHERE visual.id=? AND picture_revision=? AND links.url=? AND note<>'private'"
+            ),
             params![text, id, revision, url],
         )
         .map_err(err)?;
+    if count == 1 && !vector.is_empty() {
+        tx.execute(
+            "UPDATE visual_image SET embedding=? WHERE id=?",
+            params![vector, id],
+        )
+        .map_err(err)?;
+    }
+    tx.commit().map_err(err)?;
     Ok(json!({"done":false,"count":count,"after":id}))
+}
+
+pub fn png(image: &image::RgbImage) -> R<Vec<u8>> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .map_err(err)?;
+    Ok(bytes.into_inner())
 }
 
 #[cfg(test)]
@@ -222,9 +269,15 @@ mod tests {
             );
             let c = fixture();
             step(&c, 0, |_| Ok("current".into())).unwrap();
+            pass(&c, "visual_image", 0, |_| {
+                Ok(("mountain".into(), vec![0; 8]))
+            })
+            .unwrap();
             assert_eq!(counts(&c).unwrap()["recognized"], 1);
+            assert_eq!(counts(&c).unwrap()["pictures"], 1);
             c.execute_batch(sql).unwrap();
             assert_eq!(counts(&c).unwrap()["checked"], 0);
+            assert_eq!(counts(&c).unwrap()["pictures"], 0);
         }
     }
 }

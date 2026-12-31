@@ -77,11 +77,15 @@ If you move the app, click **Connect Chrome** again. Search on macOS can load th
 
 ### Search text in saved previews
 
-Open **Visual search** and choose **Index previews** for color and layout comparisons. **Index screenshot text** is a separate, optional pass. It reads existing thumbnails on-device with Apple Vision on macOS or a locally installed Tesseract with English data on Windows and Linux. No OCR engine is downloaded. Pause or close the dialog to stop after the current preview, then run again to resume or include new captures.
+Open **Visual search** and choose **Index previews** for description, color and layout searches. **Index screenshot text** is a separate, optional pass. It reads existing thumbnails on-device with Apple Vision on macOS or a locally installed Tesseract with English data on Windows and Linux. No OCR engine is downloaded. Pause or close the dialog to stop after the current preview, then run again to resume or include new captures.
 
-Enter words in **Words in screenshots** and choose **Match color** or **Match this preview**. All word prefixes must match; brackets mark matching text. Small or blurry text may be missed. OCR skips saves marked private and checks addresses locally without DNS, so it cannot detect every internal hostname.
+On macOS, **Index appearance** is another optional pass. It uses the image models built into the system to label objects and compare overall appearance. Nothing is downloaded. Windows and Linux compare layouts and colors only.
 
-Screenshot text can include sensitive information. Up to 4,096 characters per preview are stored in a separate, unencrypted local index, not added to notes or general search. Choose **Clear screenshot text** to remove that index's contents without deleting previews. Clearing the visual index also removes text. These are database deletions, not secure erasure.
+**Describe the page** accepts words such as `dark blue mountain`. Each word can match one of 12 color names, `dark` or `light`, a recognized object (English labels), screenshot text or saved text. Pages matching more words come first, and each result lists what matched. Font and layout words are not understood. To search by those, choose **Match a picture from this device** or open a bookmark and choose **Find similar previews**. The chosen picture is never stored.
+
+Enter words in **Words in screenshots** to narrow any of these searches. All word prefixes must match; brackets mark matching text. Small or blurry text may be missed. Both optional passes skip saves marked private and check addresses locally without DNS, so they cannot detect every internal hostname.
+
+Screenshot text can include sensitive information. Up to 4,096 characters per preview are stored in a separate, unencrypted local index, not added to notes or general search. Choose **Clear screenshot text** to remove that index's contents without deleting previews. **Clear all visual data** also removes text, labels and image vectors. These are database deletions, not secure erasure.
 
 ## Privacy and storage
 

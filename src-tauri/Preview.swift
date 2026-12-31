@@ -4,7 +4,24 @@ import Vision
 
 // This branch runs before AppKit or the web renderer starts. No requests,
 // temporary screenshots, or filenames are needed for text recognition.
-if CommandLine.arguments.dropFirst().elementsEqual(["--ocr"]) {
+let mode = CommandLine.arguments.dropFirst()
+if mode.elementsEqual(["--picture"]) {
+    // Both models ship with macOS. Nothing is downloaded.
+    let imageData = FileHandle.standardInput.readDataToEndOfFile()
+    guard !imageData.isEmpty, imageData.count <= 2_000_000 else { exit(1) }
+    let labels = VNClassifyImageRequest(), features = VNGenerateImageFeaturePrintRequest()
+    features.imageCropAndScaleOption = .scaleFill
+    do {
+        try VNImageRequestHandler(data: imageData, options: [:]).perform([labels, features])
+        guard let vector = features.results?.first, vector.elementType == .float else { exit(1) }
+        // Prefer few reliable labels over many guesses.
+        print((labels.results ?? []).filter { $0.hasMinimumRecall(0.01, forPrecision: 0.9) }
+            .prefix(20).map { $0.identifier.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", "))
+        print(vector.data.base64EncodedString())
+        exit(0)
+    } catch { exit(1) }
+}
+if mode.elementsEqual(["--ocr"]) {
     let imageData = FileHandle.standardInput.readDataToEndOfFile()
     guard !imageData.isEmpty, imageData.count <= 2_000_000 else { exit(1) }
     let request = VNRecognizeTextRequest()
