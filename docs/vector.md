@@ -4,7 +4,9 @@
 search. This is an isolated comparison, not a new runtime, migration or benchmark
 of the complete Stash query path.
 
-## Reproduce
+## Reproduce the archived run
+
+The completed experiment is preserved in [its original checkout](https://github.com/adib-11/stash/tree/c4ff0fa7a5909271ec06b8f9d9565af9e51e8865). Run the commands below from that checkout.
 
 On a little-endian Mac with Homebrew Python 3.11 (SQLite extension loading enabled),
 SQLite headers, command line tools and uv, from the repository root:

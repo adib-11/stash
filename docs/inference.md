@@ -8,7 +8,7 @@ Stash drains both output streams and checks active jobs at intervals up to 40 ms
 
 ## Resident process experiment
 
-Run `python3 tests/inference.py /path/to/models` on a POSIX host with `bge.gguf`, `qwen.gguf` and llama.cpp's embedding, completion and server binaries on PATH. No library data is read. The experiment uses synthetic text and a private Unix socket in a temporary directory, with network downloads, the server UI and prompt caching disabled.
+From the [original experiment checkout](https://github.com/adib-11/stash/tree/4ec1e14788fbd95c001466832e48f4f4c4b6d38c), run `python3 tests/inference.py /path/to/models` on a POSIX host with `bge.gguf`, `qwen.gguf` and llama.cpp's embedding, completion and server binaries on PATH. No library data is read. The experiment uses synthetic text and a private Unix socket in a temporary directory, with network downloads, the server UI and prompt caching disabled.
 
 One run on Apple M5, macOS 27.3, llama.cpp b12359, three CPU threads, default GPU offload for Qwen and CPU for BGE. Other builds were active. Times include process start and first inference in the first column. The file cache was not flushed.
 
