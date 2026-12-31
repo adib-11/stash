@@ -47,6 +47,7 @@
   import Developer from "./Developer.svelte";
   import Visual from "./Visual.svelte";
   import Suggestions from "./Suggestions.svelte";
+  import EncryptedBackup from "./EncryptedBackup.svelte";
   import Snapshots from "./Snapshots.svelte";
   type Item = {
     hasDeveloper?:boolean;
@@ -1398,6 +1399,9 @@
     {#if moreTrash}<button class="ghost" disabled={working} onclick={() => trashPage(true)}>Show more</button>{/if}
   {:else if mode === "Visual search"}
     <Visual source={current.id} inspect={(item:Item)=>show("Resource",item)} />
+  {:else if mode === "Export encrypted backup" || mode === "Restore encrypted backup"}
+    <EncryptedBackup exporting={mode === "Export encrypted backup"}
+      transfer={passphrase => act("transfer", { export: mode === "Export encrypted backup", passphrase })} />
   {:else if mode === "Scheduled backups"}
     <Snapshots restore={snapshot => act("transfer",{export:false,snapshot})}/>
   {:else if mode === "Settings"}
@@ -1412,8 +1416,11 @@
     <button class="option" onclick={() => show("Import bookmarks")}>
       <Download />Import bookmarks
     </button>
+    <button class="option" onclick={() => show("Export encrypted backup")}>
+      <Upload />Export encrypted backup
+    </button>
     <button class="option" onclick={() => act("transfer", { export: true })}>
-      <Upload />Export backup with previews
+      <Upload />Export backup with previews (unencrypted)
     </button>
     <button class="option" onclick={() => show("Scheduled backups")}><Upload />Scheduled backups</button>
     <button class="option" onclick={() => show("Network access")}>
@@ -1551,7 +1558,11 @@
       Try <code>duration:&lt;10m</code> or <code>duration:&gt;=1h</code> for known runtimes.
       Use <code>~guide</code> to include tutorials and walkthroughs. Other synonym groups include ~photo, ~developer, ~movie, ~colour and ~favourite.
     </p>
-  {:else if mode === "Import bookmarks"}<p>
+  {:else if mode === "Import bookmarks"}
+    <button class="option" onclick={() => show("Restore encrypted backup")}>
+      <Download />Restore encrypted backup
+    </button>
+    <p>
       Choose a browser bookmarks HTML file, a .stash backup or a legacy Stash JSON backup.
       Browser folders become collection paths such as Work / Reading. Existing URLs keep their collection. Stash visits new websites to fetch previews.
       Your browser bookmarks stay unchanged.

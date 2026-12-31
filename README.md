@@ -40,9 +40,17 @@ AI needs a processor with AVX2 on Windows, Linux and Intel Macs (most computers 
 - **⌘N / Ctrl+N** opens the save dialog. Separate links with spaces or new lines and press **⌘Return / Ctrl+Enter**. Apply notes, tags and a collection to the batch. Stash skips duplicate normalized URLs and leaves invalid entries for correction.
 - **⌘K / Ctrl+K** focuses search. Try two words from different parts of a title or note. The sparkle switches to optional semantic search.
 - **Open a card** to edit its details, retry a missing preview or visit the original. Favorite links for quick access or use Rediscover to shuffle older material.
-- **Import bookmarks** accepts browser HTML, .stash backups and older Stash JSON exports. Export a compressed .stash backup with previews before moving computers. Restore skips duplicate URLs and keeps existing previews. Stash checks the archive before committing changes. Backups are not encrypted. Keep them private.
+- **Import bookmarks** accepts browser HTML, .stash backups and older Stash JSON exports. For .stash.age files, choose **Restore encrypted backup** inside Import bookmarks. Restore skips duplicate URLs and keeps existing previews.
 
 Use the [command line and read-only integrations](docs/cli.md) to search from a launcher, export Markdown or CSV, or connect a single collection to an MCP host.
+
+### Encrypt a manual backup
+
+1. In **Settings → Export encrypted backup**, enter and confirm a long, unique passphrase (at least 12 characters). Save it separately, for example in a password manager. **Stash does not save it and cannot recover it.**
+2. Save the file with the **.stash.age** ending. The full compressed backup, including previews, notes and offline copies, is encrypted. The filename and file size remain visible. The same 16 MiB per-bookmark limit applies, including embedded data.
+3. On another device running a compatible Stash version, choose **Settings → Import bookmarks → Restore encrypted backup**. Enter the exact passphrase, including spaces, and select the file. Review the counts and confirm to add missing links only. Verify the restored library before deleting your original.
+
+Stash streams the existing .stash format through [age](https://docs.rs/age/0.13.0/age/) passphrase encryption. Only ciphertext goes to the temporary export file. Restore checks the entire archive before review, then decrypts and checks it again during import without creating a decrypted archive on disk. A wrong passphrase, damaged or truncated file, or cancelled import leaves the library unchanged. Password processing can take several seconds per pass; cancellation waits for this step. If age reports a work limit, try the original device.
 
 ### Capture the active tab
 
@@ -72,7 +80,7 @@ Screenshot text can include sensitive information. Up to 4,096 characters per pr
 
 ## Privacy and storage
 
-Stash keeps the SQLite database, cached previews and optional models on your machine. The database and exported backups are unencrypted. Protect them like your browser history.
+Stash keeps the SQLite database, cached previews and optional models on your machine. Only manual encrypted backups are protected by the backup passphrase. The live library (including restored data, SQLite journals, indexes and previews), scheduled snapshots, plain .stash backups and CLI exports remain unencrypted. Protect them like your browser history. Encryption does not protect against access to an unlocked device or erase earlier copies.
 
 | Platform | Library directory |
 | --- | --- |

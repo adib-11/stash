@@ -1521,23 +1521,42 @@ fn browser_bookmarks(raw: &str) -> Vec<V> {
 }
 
 #[tauri::command]
-async fn transfer(app: tauri::AppHandle, export: bool, snapshot: Option<String>) -> R<String> {
+async fn transfer(
+    app: tauri::AppHandle,
+    export: bool,
+    snapshot: Option<String>,
+    passphrase: Option<String>,
+) -> R<String> {
+    let secret = passphrase.map(age::secrecy::SecretString::from);
     tauri::async_runtime::spawn_blocking(move || {
         let _transfer = backup::Transfer::begin()?;
         let progress = |n, total| backup::progress(&app, n, total);
         let mut c = db()?;
         if export {
             let Some(p) = rfd::FileDialog::new()
-                .set_file_name("Stash.stash")
+                .set_file_name(if secret.is_some() {
+                    "Stash.stash.age"
+                } else {
+                    "Stash.stash"
+                })
                 .save_file()
             else {
                 return Ok(String::new());
             };
-            return backup::export(&c, &p, &progress);
+            return backup::export(&c, &p, secret, &progress);
         }
         if let Some(name) = snapshot {
             let file = snapshots::managed(&root(), &name)?;
-            return snapshots::review(&mut c, file, &progress);
+            return snapshots::review(&mut c, file, None, &progress);
+        }
+        if secret.is_some() {
+            let Some(p) = rfd::FileDialog::new()
+                .add_filter("Encrypted backup", &["age"])
+                .pick_file()
+            else {
+                return Ok(String::new());
+            };
+            return snapshots::review(&mut c, fs::File::open(p).map_err(err)?, secret, &progress);
         }
         let Some(p) = rfd::FileDialog::new()
             .add_filter("Bookmarks", &["html", "htm", "json", "stash"])
@@ -1546,7 +1565,12 @@ async fn transfer(app: tauri::AppHandle, export: bool, snapshot: Option<String>)
             return Ok(String::new());
         };
         if p.extension().and_then(|x| x.to_str()) == Some("stash") {
-            return snapshots::review(&mut c, fs::File::open(p).map_err(err)?, &progress);
+            return snapshots::review(&mut c, fs::File::open(p).map_err(err)?, None, &progress);
+        }
+        if p.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("age"))
+        {
+            return Err("Use Restore encrypted backup instead".into());
         }
         let raw = fs::read_to_string(p).map_err(err)?;
         let backup = raw.trim_start().starts_with('[');
