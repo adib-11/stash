@@ -6,7 +6,7 @@
 </script>
 
 <script lang="ts">
-  let { result, error, automatic, setAutomatic, check, open, defer, install, installing, installed, progress }: {
+  let { result, error, automatic, setAutomatic, check, open, defer, install, installing, installed, progress, restart, restarting }: {
     result: UpdateStatus;
     error: string;
     automatic: boolean;
@@ -17,6 +17,8 @@
     install: (version: string) => void;
     installing: boolean;
     installed: string;
+    restart: () => void;
+    restarting: boolean;
     progress: { received: number; total: number | null } | null;
   } = $props();
   let available = $derived(result.status === "available" ? result : null);
@@ -30,7 +32,7 @@
 <small>Stash checks its public release page on GitHub. Your library stays on this device.</small>
 <p role="status">
   {#if installed}
-    Stash {installed} was installed. Quit and reopen Stash to finish the update.
+    Stash {installed} is ready. Restart Stash to finish the update.
   {:else if installing}
     {#if !progress}
       Preparing the signed update…
@@ -54,6 +56,9 @@
     {/if}
   {/if}
 </p>
+{#if installed}
+  <button class="primary" disabled={restarting} onclick={restart}>{restarting ? "Restarting…" : "Restart Stash"}</button>
+{/if}
 {#if installing && progress}
   <progress aria-label="Update download progress" max={progress.total ?? 1}
     value={progress.total ? progress.received : undefined}></progress>
@@ -69,8 +74,9 @@
     {#if available.installable}
       <button class="primary" disabled={installing} onclick={() => install(available.version)}>Download and install</button>
     {/if}
-    <button class={available.installable ? "ghost" : "primary"} disabled={installing}
-      onclick={() => open(available.version)}>View release on GitHub</button>
+    {#if !available.installable || error}
+      <button class="ghost" disabled={installing} onclick={() => open(available.version)}>View release on GitHub</button>
+    {/if}
     <button class="ghost" disabled={installing} onclick={() => defer(available.version, false)}>Remind Me Later</button>
     <button class="ghost" disabled={installing} onclick={() => defer(available.version, true)}>Skip This Version</button>
   </div>

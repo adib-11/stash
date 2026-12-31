@@ -272,4 +272,5 @@ jobs:
         run: |
           tag=v$(jq -r .version src-tauri/tauri.conf.json)
           if gh release view "$tag" >/dev/null 2>&1; then echo "$tag is already published"; exit; fi
+          test -s out/latest.json || { echo "Missing verified updater manifest. Check the signing configuration."; exit 1; }
           gh release create "$tag" out/* --target "$GITHUB_SHA" --title "Stash $tag" --notes-file docs/release-notes.md

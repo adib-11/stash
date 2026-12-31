@@ -164,6 +164,7 @@ def updates(page):
         return {status:'available', version:releaseVersion, bytes:9000000, installable: !!window.signedUpdate,
           notes:'<img src="https://example.org/must-not-load"> Release notes'};
       }
+      if (cmd === 'restart_after_update') { window.restarted = true; return; }
       if (cmd === 'install_app_update') {
         ++installCount;
         if (args.version !== releaseVersion) throw Error('Wrong version');
@@ -229,7 +230,27 @@ def updates(page):
     install.click()
     page.wait_for_function("installCount === 2")
     page.evaluate("finishInstall(true)")
-    panel.get_by_text("Quit and reopen Stash", exact=False).wait_for()
+    button("Restart Stash").click()
+    page.wait_for_function("window.restarted")
+    page.evaluate("localStorage.clear()")
+    page.add_init_script("window.signedUpdate = true;")
+    page.reload()
+    prompt = page.get_by_role("region", name="Stash update")
+    prompt.wait_for()
+    assert not page.evaluate("document.activeElement.closest('.update-prompt') !== null")
+    assert page.evaluate("installCount === 0")
+    prompt.get_by_text("Remind me later").click()
+    prompt.wait_for(state="hidden")
+    page.reload()
+    page.wait_for_function("updateChecks === 1")
+    assert not prompt.count()
+    page.evaluate("localStorage.removeItem('updateReminderAt')")
+    page.reload()
+    prompt.get_by_text("Download and install").click()
+    page.wait_for_function("installCount === 1 && !!window.finishInstall")
+    assert not page.evaluate("window.openedRelease")
+    page.evaluate("finishInstall(true)")
+    button("Restart Stash").wait_for()
     page.add_init_script("window.offline = true;")
     page.reload()
     button("Library settings").click()

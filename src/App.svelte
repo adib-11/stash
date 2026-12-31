@@ -246,6 +246,8 @@
   let reminderAt = $state(Number(preferences.getItem("updateReminderAt")) || 0);
   let updateStatus = $state<UpdateStatus>({ status: "idle" });
   let updateOffered = $state(false);
+  let dismissedPrompt = $state("");
+  let restarting = $state(false);
   let updateTimer: ReturnType<typeof setTimeout> | undefined;
   let updateRetry = 30 * 60 * 1000;
   let updateClosed = false;
@@ -305,7 +307,18 @@
       preferences.setItem("updateReminderAt", String(reminderAt));
     }
     updateOffered = false;
-    close();
+    if (dialog.open) close();
+  }
+  async function restartUpdate() {
+    if (!installedUpdate || restarting) return;
+    restarting = true;
+    try {
+      await preferences.beforeLock?.();
+      await invoke("restart_after_update");
+    } catch (reason) {
+      updateError = String(reason);
+      restarting = false;
+    }
   }
   async function openUpdate(version: string) {
     try { await invoke("open_app_release", { version }); }
@@ -313,12 +326,15 @@
   }
   async function installUpdate(version: string) {
     if (installingUpdate || installedUpdate || offline || switching) return;
+    dismissedPrompt = version;
     installingUpdate = true;
     updateError = "";
     updateProgress = null;
     const progress = new Channel<{ received: number; total: number | null }>();
     progress.onmessage = value => { updateProgress = value; };
     try {
+      try { await preferences.beforeLock?.(); }
+      catch (reason) { updateError = String(reason); return; }
       await invoke("install_app_update", { version, progress });
       installedUpdate = version;
     } catch {
@@ -329,6 +345,7 @@
     }
   }
   function showUpdate(manual: boolean) {
+    if (updateStatus.status === "available") dismissedPrompt = updateStatus.version;
     void show("Desktop updates");
     if (manual) void checkUpdate();
   }
@@ -365,6 +382,16 @@
     if (m) timer = setTimeout(() => (message = ""), 4600);
   }
   let transferProgress = $state<[number, number] | null>(null);
+  let prompt = $derived(updateStatus.status === "available" && updateStatus.installable &&
+    automaticUpdates && updateOffered && !offline && !switching && !mode && !working &&
+    !transferProgress && !installingUpdate && !installedUpdate && dismissedPrompt !== updateStatus.version
+    ? updateStatus.version : "");
+  function acceptPrompt() {
+    const version = prompt;
+    if (!version) return;
+    showUpdate(false);
+    void installUpdate(version);
+  }
   let refreshTimer: ReturnType<typeof setTimeout>;
   let dirty = false;
   function scheduleRefresh() {
@@ -1991,7 +2018,8 @@
     <AppUpdate result={offline || switching ? { status: "offline" } : updateStatus} error={updateError}
       automatic={automaticUpdates} setAutomatic={setAutomaticUpdates}
       check={checkUpdate} open={openUpdate} defer={deferUpdate} install={installUpdate}
-      installing={installingUpdate} installed={installedUpdate} progress={updateProgress}/>
+      installing={installingUpdate} installed={installedUpdate} progress={updateProgress}
+      restart={restartUpdate} {restarting}/>
   {:else if mode === "Lock protected library" && preferences.beforeLock}
     <p>Stash will quit and ask macOS to lock the entire encrypted volume. Close other apps and integrations using it first. If the volume is busy, it may stay unlocked.</p>
     <p>To reopen your library, unlock the volume in Disk Utility and launch Stash.</p>
@@ -2195,3 +2223,37 @@
     </div>
   {/if}
 </div>
+
+{#if prompt}
+  <section class="update-prompt" aria-label="Stash update">
+    <div class="line">
+      <Download size={19} aria-hidden="true" />
+      <strong role="status">Stash {prompt} is available</strong>
+      <button class="prompt-details" onclick={() => showUpdate(false)}>Details</button>
+    </div>
+    <div class="line">
+      <button class="primary" onclick={acceptPrompt}>Download and install</button>
+      <button class="ghost" onclick={() => deferUpdate(prompt, false)}>Remind me later</button>
+    </div>
+  </section>
+{/if}
+
+<style>
+  .update-prompt {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 30;
+    max-width: calc(100vw - 40px);
+    padding: 16px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--edge);
+    border-radius: 18px;
+    box-shadow: 0 8px 36px #0002;
+  }
+  .update-prompt .line { gap: 10px; flex-wrap: wrap; }
+  .update-prompt .line + .line { margin-top: 12px; }
+  .update-prompt button { font-size: 14px; height: 38px; padding: 0 14px; }
+  .update-prompt .prompt-details { margin-left: auto; height: 28px; padding: 0 4px; text-decoration: underline; }
+</style>

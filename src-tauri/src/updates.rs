@@ -95,7 +95,27 @@ fn installer() -> Option<&'static str> {
     }
 }
 
-fn select(release: Release, current: Version, asset: Option<&str>) -> R<Update> {
+fn uploaded(assets: &[Asset], name: &str) -> Option<u64> {
+    assets
+        .iter()
+        .find(|item| item.name == name && item.state == "uploaded" && item.size > 0)
+        .map(|item| item.size)
+}
+
+fn signed_size(assets: &[Asset], payload: &str) -> Option<u64> {
+    // This only checks release completeness. The installer still verifies the
+    // exact target URL, selected version and signed bytes before installation.
+    uploaded(assets, "latest.json").filter(|size| *size <= MAX_RESPONSE)?;
+    uploaded(assets, &format!("{payload}.sig"))?;
+    uploaded(assets, payload).filter(|size| *size <= signed::MAX_PACKAGE)
+}
+
+fn select(
+    release: Release,
+    current: Version,
+    asset: Option<&str>,
+    payload: Option<&str>,
+) -> R<Update> {
     if release.draft || release.prerelease {
         return Err("GitHub did not return a stable release.".into());
     }
@@ -105,6 +125,7 @@ fn select(release: Release, current: Version, asset: Option<&str>) -> R<Update> 
             version: current.to_string(),
         });
     }
+    let signed_bytes = payload.and_then(|name| signed_size(&release.assets, name));
     Ok(Update::Available {
         version: version.to_string(),
         notes: release
@@ -113,16 +134,12 @@ fn select(release: Release, current: Version, asset: Option<&str>) -> R<Update> 
             .chars()
             .take(16_000)
             .collect(),
-        installable: false,
-        bytes: release
-            .assets
-            .into_iter()
-            .find(|item| item.state == "uploaded" && Some(item.name.as_str()) == asset)
-            .map(|item| item.size),
+        installable: signed_bytes.is_some(),
+        bytes: signed_bytes.or_else(|| asset.and_then(|name| uploaded(&release.assets, name))),
     })
 }
 
-fn check(dir: &Path) -> R<Update> {
+fn check(dir: &Path, payload: Option<&str>) -> R<Update> {
     let Some(_permit) = network::permit_at(dir) else {
         return if network::paused(dir) {
             Ok(Update::Offline)
@@ -165,18 +182,21 @@ fn check(dir: &Path) -> R<Update> {
         release?,
         Version::parse(env!("CARGO_PKG_VERSION")).map_err(err)?,
         installer(),
+        payload,
     )
 }
 
 #[tauri::command]
 pub async fn check_app_update(app: AppHandle) -> R<Update> {
-    let mut update = tauri::async_runtime::spawn_blocking(|| check(&root()))
+    let payload = signed::payload(&app);
+    tauri::async_runtime::spawn_blocking(move || check(&root(), payload))
         .await
-        .map_err(err)??;
-    if let Update::Available { installable, .. } = &mut update {
-        *installable = signed::available(&app);
-    }
-    Ok(update)
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub fn restart_after_update(app: AppHandle) -> R<()> {
+    signed::restart(app)
 }
 
 #[tauri::command]
@@ -204,7 +224,64 @@ mod tests {
     fn offline_library_does_not_check_github() {
         let dir = tempfile::tempdir().unwrap();
         network::set(dir.path(), true).unwrap();
-        assert!(matches!(check(dir.path()).unwrap(), Update::Offline));
+        assert!(matches!(check(dir.path(), None).unwrap(), Update::Offline));
+    }
+
+    #[test]
+    fn only_a_complete_signed_target_uses_the_payload_size() {
+        const DMG: &str = "Stash-Mac-Intel.dmg";
+        const PAYLOAD: &str = "Stash-Mac-Intel.app.tar.gz";
+        let release = || {
+            serde_json::from_value::<Release>(serde_json::json!({
+                "tag_name":"v0.10.0", "draft":false, "prerelease":false,
+                "assets":[
+                    {"name":DMG,"size":99,"state":"uploaded"},
+                    {"name":PAYLOAD,"size":88,"state":"uploaded"},
+                    {"name":format!("{PAYLOAD}.sig"),"size":7,"state":"uploaded"},
+                    {"name":"latest.json","size":8,"state":"uploaded"}
+                ]
+            }))
+            .unwrap()
+        };
+        let choose =
+            |release, payload| select(release, Version::new(0, 9, 0), Some(DMG), payload).unwrap();
+        let manual = |update| {
+            assert!(matches!(
+                update,
+                Update::Available {
+                    installable: false,
+                    bytes: Some(99),
+                    ..
+                }
+            ))
+        };
+        assert!(matches!(
+            choose(release(), Some(PAYLOAD)),
+            Update::Available {
+                installable: true,
+                bytes: Some(88),
+                ..
+            }
+        ));
+        manual(choose(release(), None));
+        manual(choose(
+            release(),
+            Some("Stash-Mac-Apple-Silicon.app.tar.gz"),
+        ));
+        for i in 1..=3 {
+            let mut missing = release();
+            missing.assets.remove(i);
+            manual(choose(missing, Some(PAYLOAD)));
+            let mut partial = release();
+            partial.assets[i].state = "new".into();
+            manual(choose(partial, Some(PAYLOAD)));
+            let mut empty = release();
+            empty.assets[i].size = 0;
+            manual(choose(empty, Some(PAYLOAD)));
+        }
+        let mut large = release();
+        large.assets[1].size = signed::MAX_PACKAGE + 1;
+        manual(choose(large, Some(PAYLOAD)));
     }
 
     #[test]
@@ -223,16 +300,16 @@ mod tests {
         };
         let arm = Some("Stash-Mac-Apple-Silicon.dmg");
         assert!(
-            matches!(select(release(), Version::new(0, 9, 0), arm).unwrap(),
+            matches!(select(release(), Version::new(0, 9, 0), arm, None).unwrap(),
             Update::Available { bytes: Some(9), notes, .. } if notes == "Notes")
         );
         assert!(matches!(
-            select(release(), Version::new(0, 10, 1), arm).unwrap(),
+            select(release(), Version::new(0, 10, 1), arm, None).unwrap(),
             Update::Current { .. }
         ));
         let mut preview = release();
         preview.prerelease = true;
-        assert!(select(preview, Version::new(0, 9, 0), arm).is_err());
+        assert!(select(preview, Version::new(0, 9, 0), arm, None).is_err());
         for invalid in ["v0.10.0-rc.1", "v0.10.0+build", "v0.10.0/extra", "latest"] {
             assert!(stable_version(invalid).is_err(), "{invalid}");
         }

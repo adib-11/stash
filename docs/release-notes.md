@@ -1,4 +1,4 @@
-Download the file for your computer, install it, and open Stash.
+**Install 0.7.0 once to get future updates inside Stash.** If you have 0.6.0 or earlier, back up your library and replace the app using the installer below. The extra files ending in `.sig` or `.app.tar.gz` are for Stash itself.
 
 | Computer | Download |
 | --- | --- |
@@ -12,17 +12,14 @@ Download the file for your computer, install it, and open Stash.
 
 **AI summaries:** click **Set up** in the app. It downloads 1.14 GB once, and an interrupted download continues where it stopped. No Python, terminal or account needed.
 
-## New in 0.6.0
+## New in 0.7.0
 
-- **Keep copies for offline reading.** Choose a capture preset for simple links, visual previews, articles, full-page screenshots, or research. Save article images, archive local PDFs, and keep older versions or pin the ones you want to retain. Windows and Linux use local Poppler (`pdftoppm`) for PDF page previews.
-- **Keep highlights with their sources.** Save a browser selection with nearby text after review, or highlight a passage in an offline copy. Search quotes and annotations and jump to a saved passage when its copy is available.
-- **Ask questions across saved sources.** Select up to eight resources for local research. Follow citations to excerpts and source cards, and optionally use a larger local model.
-- **Schedule local snapshots.** Choose when to save snapshots, how many to keep, and whether to store changes incrementally. Review duplicates and conflicts before restoring. Linux uses Zenity for native review dialogs.
-- **Control background AI.** Pause indexing and summaries, or reduce or pause them on battery. Keyword search and saving stay available without a model.
-- **Use smaller previews in the library.** Stash stores shared images once and loads the size that fits each card. Older previews migrate in the background.
+- **Update from Stash.** On Mac, Windows and Linux AppImage, a prompt appears when a compatible signed update is available. Choose **Download and install** or **Remind me later**. Stash verifies the download before installing. Follow the Windows installer or select **Restart Stash** when prompted. Debian package users should continue to update through their package manager.
+- **Keep private collections separate.** Use Library settings to create a passphrase-protected collection. Back up `private-collections.age` separately. Ordinary exports and scheduled snapshots omit private links.
+- **Move your library.** Select a complete copy on another drive. On Mac, use a separate password-encrypted APFS volume and choose **Lock and quit** to lock the entire volume.
+- **Save from Chromium.** Download `Stash-Chromium.zip` for the packaged extension. See the [browser guide](https://github.com/adib-11/stash/blob/v0.7.0/docs/chromium.md) for setup and reconnection.
+- **Navigate faster.** Keep your place while browsing and undo recent organization changes.
 
-## Before updating
+## Recovery
 
-Export a backup first. To copy the live library after updating, keep `library.pictures` beside `library.sqlite`. A standard `.stash` or `.stash.age` export includes the previews.
-
-Use **Export encrypted backup** when you need a passphrase-protected archive. Store the passphrase separately. The live database, saved copies, scheduled snapshots and CLI exports are unencrypted. Trash is excluded from exports.
+Keep a backup before upgrading. If installation fails, reopen Stash and retry. For manual installation and rollback, follow the [recovery guide](https://github.com/adib-11/stash/blob/v0.7.0/docs/guide.md#update-or-recover-stash).
