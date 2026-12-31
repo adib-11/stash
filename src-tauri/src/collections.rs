@@ -1,7 +1,7 @@
 //! Project order, empty projects and saved rules. Links stay the source of
 //! truth for project paths, so a library works without any row in here.
 use super::{db, err, json, library, params, with_reader, Connection, R, V};
-use rusqlite::{params_from_iter, types::Value};
+use rusqlite::{params_from_iter, types::Value, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -61,13 +61,17 @@ fn tree(c: &Connection) -> R<Vec<(String, i64)>> {
 
 /// Create (no `from`), remove an empty project (no `to`), or rename and move one.
 fn edit(c: &Connection, from: &str, to: &str) -> R<()> {
+    let removing = to.is_empty();
     let to = to
         .split(SEP)
         .map(str::trim)
         .filter(|x| !x.is_empty())
         .collect::<Vec<_>>()
         .join(SEP);
-    if to.len() > 512 || (from.is_empty() && to.is_empty()) {
+    if to.is_empty() && (!removing || from.is_empty()) {
+        return Err("Enter a project path.".into());
+    }
+    if to.len() > 512 {
         return Err("Enter a shorter project path.".into());
     }
     let rows = tree(c)?;
@@ -93,6 +97,35 @@ fn edit(c: &Connection, from: &str, to: &str) -> R<()> {
     // Joining two projects could not be reversed, so it stays an explicit bulk move.
     if find(&to).is_some() {
         return Err("A project already uses this path. Nothing changed.".into());
+    }
+    // CLI/MCP grants belong to exact names and can outlive their last link.
+    // Check destinations in the same write transaction as the move. Include
+    // filing rules that could send future links to an otherwise empty path.
+    if c.table_exists(None, "cli_read_grants").map_err(err)? {
+        let blocked: Option<String> = c
+            .query_row(
+                &format!(
+                    "WITH sources(folder) AS (
+                        SELECT folder FROM cards
+                        UNION ALL SELECT path FROM projects
+                        UNION ALL SELECT folder FROM filing_rules
+                     )
+                     SELECT folder FROM cli_read_grants
+                     WHERE folder=?2 OR folder IN (
+                         SELECT ?2||substr(folder,length(?1)+1)
+                         FROM sources WHERE ?1<>'' AND {INSIDE}
+                     ) LIMIT 1"
+                ),
+                params![from, to],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        if let Some(path) = blocked {
+            return Err(format!(
+                "“{path}” has CLI/MCP read access. Revoke access first or choose another path."
+            ));
+        }
     }
     if from.is_empty() {
         c.execute("INSERT INTO projects(path) VALUES(?)", [to])
@@ -480,7 +513,35 @@ mod tests {
         edit(&c, "Work", "").unwrap();
         edit(&c, "", "New / Empty").unwrap();
         assert!(!paths(&c).iter().any(|(p, _)| p == "Work"));
+        assert!(edit(&c, "New / Empty", "   /   ").is_err());
+        assert!(paths(&c).contains(&row("New / Empty", 0)));
         assert!(paths(&c).contains(&row("New", 0)));
+    }
+
+    #[test]
+    fn moves_cannot_expose_links_to_stale_cli_grants() {
+        let c = library(&[("one.org", "Home"), ("two.org", "Home / বাংলা / Reading")]);
+        c.execute_batch(
+            "CREATE TABLE cli_read_grants(folder TEXT PRIMARY KEY);
+             INSERT INTO cli_read_grants VALUES('Granted'),('Shared / বাংলা / Reading'),('Other / Future');
+             INSERT INTO filing_rules VALUES('example.org','Home / Future');",
+        )
+        .unwrap();
+        for to in [" Granted ", "Shared", "Other"] {
+            assert!(edit(&c, "Home", to).unwrap_err().contains("CLI/MCP"));
+            assert_eq!(read(&c, 1).unwrap()["collection"], "Home");
+            assert_eq!(read(&c, 2).unwrap()["collection"], "Home / বাংলা / Reading");
+            assert_eq!(
+                library::destination(&c, "example.org").unwrap(),
+                "Home / Future"
+            );
+        }
+        assert!(edit(&c, "", "Granted").is_err());
+        // The grant is exact, and doesn't apply to a different descendant.
+        edit(&c, "Home", "Granted / Private").unwrap();
+        c.execute("DELETE FROM cli_read_grants", []).unwrap();
+        edit(&c, "Granted / Private", "Shared").unwrap();
+        assert_eq!(read(&c, 2).unwrap()["collection"], "Shared / বাংলা / Reading");
     }
 
     #[test]

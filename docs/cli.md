@@ -28,7 +28,7 @@ stash --cli read 'Reading' 'guide'
 stash --cli revoke --write 'Reading'
 ```
 
-The local `read` API and MCP tool return up to 20 titles and URLs from that exact collection. Subfolders, topics, private-flagged links and notes are excluded. An empty query lists recent matches. Grants apply to the collection **name** including future links and reused names. Revoke before changing the collection. Each request rechecks access, including requests in an existing session. Grants are local and excluded from backups.
+The local `read` API and MCP tool return up to 20 titles and URLs from that exact collection. Subfolders, topics, private-flagged links and notes are excluded. An empty query lists recent matches. Grants apply to the collection **name** including future links and reused names. Revoke before changing the collection. The project editor blocks renames and moves into granted paths, including matching subprojects. Moving links away leaves the grant on the old name. Each request rechecks access, including requests in an existing session. Grants are local and excluded from backups.
 
 To enable [MCP over stdio](https://modelcontextprotocol.io/specification/2025-06-18/server/tools), grant the collection and configure a trusted host with an absolute executable path.
 

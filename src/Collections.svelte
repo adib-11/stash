@@ -27,7 +27,9 @@
         const cut = path.lastIndexOf(" / ");
         const parent = cut < 0 ? "" : path.slice(0, cut);
         const name = cut < 0 ? path : path.slice(cut + 3);
-        next.set(parent, [...(next.get(parent) ?? []), { path, name, count }]);
+        const siblings = next.get(parent) ?? [];
+        siblings.push({ path, name, count });
+        next.set(parent, siblings);
       }
       children = next;
       smart = found.smart;
@@ -108,7 +110,7 @@
   $effect(() => {
     void groups;
     const wanted = rules;
-    if (!wanted) return;
+    if (!wanted) { matches = ""; return; }
     if (!complete) { matches = "Complete every rule to see matches."; return; }
     let current = true;
     const wait = setTimeout(async () => {
@@ -144,7 +146,7 @@
 {/snippet}
 
 {#snippet pathForm()}
-  <form class="row" onsubmit={e => { e.preventDefault(); void saveProject(path.trim()); }}>
+  <form class="row" onsubmit={e => { e.preventDefault(); void saveProject(path); }}>
     <input aria-label="Project path" placeholder="Work / Reading" required maxlength="512" bind:value={path} {@attach focus} />
     <button class="primary" disabled={working}>Save</button>
     <button type="button" class="ghost" onclick={() => finish()}>Cancel</button>
