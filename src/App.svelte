@@ -54,6 +54,7 @@
   import Suggestions from "./Suggestions.svelte";
   import EncryptedBackup from "./EncryptedBackup.svelte";
   import Snapshots from "./Snapshots.svelte";
+  import AppUpdate, { type UpdateStatus } from "./AppUpdate.svelte";
   import Collections, { type Scope } from "./Collections.svelte";
   type Item = {
     hasDeveloper?:boolean;
@@ -214,12 +215,79 @@
     else if (was && ai.error) announce(`AI setup stopped. ${ai.error}`);
   }
   let offline = $state(false), switching = $state(false);
+  const day = 24 * 60 * 60 * 1000;
+  let automaticUpdates = $state(localStorage.getItem("automaticUpdates") !== "off");
+  let skippedUpdate = $state(localStorage.getItem("skippedUpdate") ?? "");
+  let reminderVersion = $state(localStorage.getItem("updateReminderVersion") ?? "");
+  let reminderAt = $state(Number(localStorage.getItem("updateReminderAt")) || 0);
+  let updateStatus = $state<UpdateStatus>({ status: "idle" });
+  let updateOffered = $state(false);
+  let updateTimer: ReturnType<typeof setTimeout> | undefined;
+  let updateRetry = 30 * 60 * 1000;
+  let updateClosed = false;
+  let updateError = $state("");
+  function scheduleUpdate(delay: number) {
+    clearTimeout(updateTimer);
+    if (automaticUpdates && !updateClosed)
+      updateTimer = setTimeout(checkUpdate, delay);
+  }
+  async function checkUpdate() {
+    if (updateStatus.status === "checking") return;
+    updateStatus = { status: "checking" };
+    updateError = "";
+    let delay = day;
+    try {
+      if (offline || switching) updateStatus = { status: "offline" };
+      else updateStatus = await invoke<UpdateStatus>("check_app_update");
+      if (updateStatus.status === "available")
+        updateOffered = updateStatus.version !== skippedUpdate &&
+          (updateStatus.version !== reminderVersion || Date.now() >= reminderAt);
+      else if (updateStatus.status === "current") updateOffered = false;
+      if (updateStatus.status === "offline") delay = 15 * 60 * 1000;
+      updateRetry = 30 * 60 * 1000;
+    } catch {
+      updateStatus = { status: "failed" };
+      delay = updateRetry;
+      updateRetry = Math.min(day, updateRetry * 2);
+    } finally {
+      scheduleUpdate(delay);
+    }
+  }
+  function setAutomaticUpdates(enabled: boolean) {
+    automaticUpdates = enabled;
+    localStorage.setItem("automaticUpdates", enabled ? "on" : "off");
+    scheduleUpdate(0);
+  }
+  function deferUpdate(version: string, skip: boolean) {
+    if (skip) {
+      skippedUpdate = version;
+      localStorage.setItem("skippedUpdate", version);
+    } else {
+      reminderVersion = version;
+      reminderAt = Date.now() + day;
+      localStorage.setItem("updateReminderVersion", reminderVersion);
+      localStorage.setItem("updateReminderAt", String(reminderAt));
+    }
+    updateOffered = false;
+    close();
+  }
+  async function openUpdate(version: string) {
+    try { await invoke("open_app_release", { version }); }
+    catch { updateError = "Could not open GitHub. Check network access and try again."; }
+  }
+  function showUpdate(manual: boolean) {
+    void show("Desktop updates");
+    if (manual) void checkUpdate();
+  }
   async function networkMode(value: boolean | null = null) {
     if (switching) return;
     switching = true;
     try {
       offline = await invoke<boolean>("network_mode", { offline: value });
-      if (value !== null) say(offline ? "Offline mode is on" : "Network access resumed");
+      if (value !== null) {
+        say(offline ? "Offline mode is on" : "Network access resumed");
+        if (!offline) scheduleUpdate(0);
+      }
     } catch (e) {
       if (dialog.open) error = String(e);
       else say(String(e));
@@ -436,9 +504,12 @@
   onMount(() => {
     const observer = new MutationObserver(keepFocus);
     observer.observe(document.body, {childList:true, subtree:true, attributeFilter:["disabled"]});
-    networkMode();
+    void networkMode().then(() => scheduleUpdate(0));
     checkAI();
     const stop = listen("changed", scheduleRefresh);
+    const stopUpdate = listen("check-app-update", () => {
+      if (!working && !transferProgress) showUpdate(true);
+    });
     const stopQuick = listen<string>("quick-search", ({payload}) => {
       // Ignore native events queued before a shortcut change or disable.
       if (launchKey && payload === launchKey && !dialog.open) launch();
@@ -451,12 +522,15 @@
       ++serial;
       observer.disconnect();
       stop.then((fn) => fn());
+      stopUpdate.then((fn) => fn());
       stopQuick.then((fn) => fn());
       stopProgress.then((fn) => fn());
       clearTimeout(refreshTimer);
       clearTimeout(aiTimer);
       clearTimeout(followTimer);
       clearTimeout(placeTimer);
+      updateClosed = true;
+      clearTimeout(updateTimer);
     };
   });
   const review = [
@@ -1100,6 +1174,10 @@
   >
     <Menu />
   </button>
+  {#if updateOffered}
+    <button class="round" aria-label="Desktop update available" title="Desktop update available"
+      onclick={() => showUpdate(updateStatus.status !== "available")}><Download /></button>
+  {/if}
 </header>
 {#snippet resource(current: Partial<Item>)}
     <Picture item={current as Item} />
@@ -1764,7 +1842,12 @@
       transfer={passphrase => act("transfer", { export: mode === "Export encrypted backup", passphrase })} />
   {:else if mode === "Scheduled backups"}
     <Snapshots restore={snapshot => act("transfer",{export:false,snapshot})}/>
+  {:else if mode === "Desktop updates"}
+    <AppUpdate result={offline || switching ? { status: "offline" } : updateStatus} error={updateError}
+      automatic={automaticUpdates} setAutomatic={setAutomaticUpdates}
+      check={checkUpdate} open={openUpdate} defer={deferUpdate}/>
   {:else if mode === "Settings"}
+    <button class="option" onclick={() => showUpdate(true)}><Download />Check for Updates…</button>
     <button class="option" disabled={working} onclick={() => show("Trash")}><Trash2 />Trash</button>
     {#if canUndo}<button class="option" disabled={working} onclick={() => organize("undo")}>Undo last organization change</button>{/if}
     <button class="option" onclick={() => (dark = !dark)}>

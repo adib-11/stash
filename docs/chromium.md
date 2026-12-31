@@ -6,6 +6,10 @@ installer. It is unsigned, has no automatic updater and still requires Developer
 mode. Other Chromium browsers may use different native host locations; Stash
 does not register them separately.
 
+When a release includes `Stash-Chromium.zip`, use its `SHA256SUMS.txt` entry to
+verify the download before extracting it. Use a ZIP from the same release as
+your desktop app.
+
 ## Build and verify locally
 
 From a trusted checkout, with Python 3.9+ and Node.js 22.12+:
@@ -26,7 +30,7 @@ and no compression. It rejects missing or symlinked inputs, checks manifest
 entry points and permissions, and derives the Chrome ID from the public key.
 Both commands print SHA-256. **Check** compares the entire ZIP with a fresh
 in-memory build without modifying it. To verify an existing ZIP, put it in the
-root and run **check only** against the corresponding trusted revision. A
+root as `stash-chromium.zip` and run **check only** against the corresponding trusted revision. A
 matching digest is not a signature. Tests compare the package to the Rust export
 list and simulate browser capture; they do not install or launch Stash.
 
