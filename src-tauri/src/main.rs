@@ -3,6 +3,7 @@ mod ai;
 mod backup;
 #[cfg(test)]
 mod bench;
+mod boards;
 #[cfg(any(not(target_os = "macos"), test))]
 #[cfg_attr(test, allow(dead_code))]
 mod chromium;
@@ -1599,6 +1600,8 @@ fn main() {
             organize::organize,
             organize::discarded,
             thumbnails,
+            boards::board_sources,
+            boards::save_board_png,
             visit,
             transfer,
             backup::cancel_transfer,
