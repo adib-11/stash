@@ -93,6 +93,29 @@ folder contents at the same path. Reload the extension and repeat the smoke
 test. If verification fails, keep the old folder. If capture breaks, restore
 the previous compatible files, reload and reconnect. Don't delete the library.
 
+### Upgrade regression checks
+
+The main packaging workflow runs `python3 tests/upgrade.py /path/to/stash --released-baseline`
+on both Mac architectures and x64 Linux. The test checks the pinned v0.6.0
+installer checksum before extracting or mounting it. It uses disposable
+libraries and runs the new executable from a moved copy. It checks that a
+bookmark, its preview and searchable archived text survive the upgrade, and
+that the old executable can still read the saved pre-upgrade library. A
+synthetic model file and saved preferences are compared byte for byte.
+`--previous /path/to/previous/stash` runs the same checks against another
+trusted baseline. Use `--previous-package /path/to/v0.6.0/package` to run
+without downloading the pinned package again.
+
+Chrome's reconnect dialog and Windows installer upgrades need an isolated
+OS account. On Windows, use the previous installer to create a test library
+with a bookmark, preview and an offline copy. Set a preference in **Network
+access**, then quit Stash and keep a copy of the whole data directory.
+Install the candidate over the previous version and check that the same
+library and settings open. On any platform, move the app while it is closed,
+open the moved copy, choose **Connect Chrome**, reload the extension, and
+confirm that it saves to the same library. If the candidate cannot start,
+restore the saved directory with the matching previous app version.
+
 ## Uninstall
 
 Remove **Save to Stash** in each browser's extensions settings. Delete only
