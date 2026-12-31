@@ -5,6 +5,31 @@ import Vision
 // This branch runs before AppKit or the web renderer starts. No requests,
 // temporary screenshots, or filenames are needed for text recognition.
 let mode = CommandLine.arguments.dropFirst()
+if mode.elementsEqual(["--pdf"]) {
+    let data = FileHandle.standardInput.readDataToEndOfFile()
+    guard data.count <= 6_000_000, let provider = CGDataProvider(data: data as CFData),
+          let document = CGPDFDocument(provider), !document.isEncrypted,
+          let first = document.page(at: 1) else { exit(1) }
+    let box = first.getBoxRect(.cropBox)
+    guard box.width.isFinite, box.height.isFinite, box.width > 0, box.height > 0 else { exit(1) }
+    let rotated = first.rotationAngle % 180 != 0
+    let aspect = rotated ? box.height / box.width : box.width / box.height
+    guard (0.02...50).contains(aspect) else { exit(1) }
+    let w = Int(min(800, 800 * aspect)), h = Int(min(800, 800 / aspect))
+    guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+          bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { exit(1) }
+    let rect = CGRect(x: 0, y: 0, width: w, height: h)
+    context.setFillColor(gray: 1, alpha: 1)
+    context.fill(rect)
+    context.concatenate(first.getDrawingTransform(.cropBox, rect: rect, rotate: 0, preserveAspectRatio: true))
+    context.drawPDFPage(first)
+    guard let image = context.makeImage(),
+          let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.9])
+          else { exit(1) }
+    FileHandle.standardOutput.write(jpeg)
+    exit(0)
+}
 if mode.elementsEqual(["--picture"]) {
     // Both models ship with macOS. Nothing is downloaded.
     let imageData = FileHandle.standardInput.readDataToEndOfFile()

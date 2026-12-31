@@ -173,6 +173,64 @@ fn render_at(host: &str, input: &str, stop: &dyn Fn() -> bool) -> Option<String>
     }
     render(input, stop)
 }
+// Render only already-fetched bytes in a separate process. No URL, browser or saved file.
+fn pdf_cover(bytes: &[u8], stop: &dyn Fn() -> bool) -> Option<String> {
+    use std::io::{Seek, Write};
+    if !bytes.starts_with(b"%PDF-")
+        || !bytes.windows(5).rev().take(1024).any(|s| s == b"%%EOF")
+        || stop()
+    {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut cmd = platform::command(
+            std::env::current_exe()
+                .ok()?
+                .with_file_name("stash-preview"),
+        );
+        cmd.arg("--pdf");
+        cmd
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut cmd = {
+        let mut cmd = platform::command(platform::binary(&["pdftoppm"], vec![])?);
+        cmd.args([
+            "-f",
+            "1",
+            "-l",
+            "1",
+            "-singlefile",
+            "-scale-to",
+            "800",
+            "-jpeg",
+            "-",
+        ]);
+        cmd
+    };
+    let mut input = tempfile::tempfile().ok()?;
+    input.write_all(bytes).ok()?;
+    input.rewind().ok()?;
+    let mut output = tempfile::tempfile().ok()?;
+    let mut child = cmd
+        .stdin(input)
+        .stdout(output.try_clone().ok()?)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    if !platform::wait(&mut child, Duration::from_secs(10), stop)
+        .ok()?
+        .success()
+        || stop()
+    {
+        return None;
+    }
+    output.rewind().ok()?;
+    let mut jpeg = Vec::new();
+    output.take(2_000_000).read_to_end(&mut jpeg).ok()?;
+    Some(preview(&jpeg))
+}
+
 fn capture(u: &Url, stop: &dyn Fn() -> bool) -> Result<Shot, Fail> {
     // Without a browser there is nothing to wait for. Retry works once one is installed.
     #[cfg(not(target_os = "macos"))]
@@ -216,6 +274,12 @@ fn capture(u: &Url, stop: &dyn Fn() -> bool) -> Result<Shot, Fail> {
     }
     let mut site = u.clone();
     let failure = match fetch_page(u.clone(), 65536, Some(true)) {
+        Ok((bytes, _)) if bytes.starts_with(b"%PDF-") => {
+            return Ok(Shot {
+                pic: pdf_cover(&bytes, stop).unwrap_or_default(),
+                ..Shot::default()
+            });
+        }
         Ok((bytes, _))
             if !String::from_utf8_lossy(&bytes)
                 .to_lowercase()
@@ -329,6 +393,11 @@ mod tests {
         save(&c, json!({"url":"a.com","title":title})).unwrap();
         c.execute("UPDATE links SET stage=2,vec='[1]'", []).unwrap();
         (c, clean("a.com").unwrap())
+    }
+    #[test]
+    fn pdf_cover_respects_cancellation_and_skips_truncated_data() {
+        assert!(pdf_cover(b"%PDF-1.4", &|| panic!("unexpected check after validation")).is_none());
+        assert!(pdf_cover(b"%PDF-1.4\n%%EOF", &|| true).is_none());
     }
     #[test]
     fn render_queue_skips_restricted_sites() {
