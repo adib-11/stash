@@ -71,18 +71,24 @@ Bold rows are the defaults. More decoders cost memory without a useful gain. Mor
 python3 tests/visual.py results.json
 ```
 
-This draws 100 synthetic pages in Chrome (five typefaces, four layouts, five colors), indexes them with the real recognition helpers and runs 160 searches. Another 25 pages in known styles but with new words serve as example pictures. It takes about a minute after the build and uses a temporary folder. The appearance model needs macOS. Without it or an OCR engine, those passes are skipped.
+This draws 100 synthetic pages in Chrome (five typefaces, four layouts, five colors), indexes them with the real recognition helpers and runs 169 searches per configuration. Another 25 pages in known styles but with new words serve as example pictures. It takes about a minute after the build and uses a temporary folder. The appearance model needs macOS. Without it or an OCR engine, those passes are skipped.
 
 One run on an Apple M5 with macOS 27.3. The top rows are the share of the first five results in the same style, where chance is 0.20 (0.25 for layout). The other rows are the share of searches with the right page in first place.
 
 | Search | Everything | No screenshot text | No appearance model | Neither | 20% of captures missing |
 | --- | --- | --- | --- | --- | --- |
-| Picture, same typeface | 0.42 | 0.42 | 0.20 | 0.20 | 0.42 |
-| Picture, same layout | 0.68 | 0.68 | 1.00 | 1.00 | 0.62 |
-| Picture, same color | 1.00 | 1.00 | 1.00 | 1.00 | 0.76 |
+| Picture, same typeface | 0.41 | 0.41 | 0.20 | 0.20 | 0.44 |
+| Picture, same layout | 0.78 | 0.78 | 1.00 | 1.00 | 0.71 |
+| Picture, same color | 0.98 | 0.98 | 1.00 | 1.00 | 0.74 |
+| Described layout | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Described type | 0.68 | 0.68 | 0.68 | 0.68 | 0.68 |
 | Color, named or picked | 1.00 | 1.00 | 1.00 | 1.00 | 0.80 |
-| Picture, exact style | 0.68 | 0.68 | 0.84 | 0.84 | 0.48 |
+| Picture, exact style | 0.76 | 0.76 | 0.80 | 0.80 | 0.52 |
 | Screenshot text | 0.96 | 0.00 | 0.96 | 0.00 | 0.76 |
 | Color and one screenshot word | 0.96 | 0.16 | 0.96 | 0.16 | 0.76 |
 
-The model finds typefaces that the coarse layout grid cannot, but dilutes layout matches on these templated pages. Layout and appearance count equally; that weight was not tuned on real captures. Object labels are not measured, because the pages contain no photographs.
+The last three rows measure first place. The missing-capture case drops every fifth page, removing all white backgrounds. Indexing the 100 previews took 230 ms, plus 14.7 s for OCR and 9.1 s for appearance.
+
+Compared with the earlier grid-only layout score combined with the macOS model, adding shape hints raised layout precision from 0.68 to 0.78 and exact-style first place from 0.68 to 0.76. Typeface precision dipped from 0.42 to 0.41. With the model off, exact-style first place fell from 0.84 to 0.80 (one of 25 queries).
+
+These are estimates on four templates with large headings. Real photos, small text, object labels and other page designs remain unmeasured. A type description asks for a broad category such as serif or monospace. It does not identify the typeface.

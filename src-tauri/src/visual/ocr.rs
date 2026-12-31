@@ -127,7 +127,7 @@ pub fn pass(
             &format!(
                 "SELECT links.id,picture_revision,links.url,thumb FROM visual
         JOIN links USING(id) JOIN cards USING(id)
-        WHERE visual.id>? AND length(layout)=48 AND note<>'private'
+        WHERE visual.id>? AND length(layout) IN (48,49) AND note<>'private'
         AND NOT EXISTS(SELECT 1 FROM {table} WHERE rowid=visual.id)
         ORDER BY visual.id LIMIT 1"
             ),
