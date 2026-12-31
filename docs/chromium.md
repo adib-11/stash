@@ -1,0 +1,96 @@
+# Chromium extension and native host
+
+**Target: Google Chrome on macOS, Linux and Windows.** The optional ZIP contains
+the same six extension files as **Connect Chrome**, not the desktop app or an
+installer. It is unsigned, has no automatic updater and still requires Developer
+mode. Other Chromium browsers may use different native host locations; Stash
+does not register them separately.
+
+## Build and verify locally
+
+From a trusted checkout, with Python 3.9+ and Node.js 22.12+:
+
+```sh
+npm run test:chromium
+npm run package:chromium
+npm run check:chromium
+```
+
+The npm commands use `python3`. On Windows without that alias, run
+`py -3 -m unittest discover -s tests -p test_chromium.py`, `node tests/capture.mjs`,
+`py -3 scripts/chromium.py` and `py -3 scripts/chromium.py --check` in order.
+
+Packaging replaces `stash-chromium.zip` in the repository root. It uses only
+the listed files in `scripts/chromium.py`, fixed order, permissions and timestamps,
+and no compression. It rejects missing or symlinked inputs, checks manifest
+entry points and permissions, and derives the Chrome ID from the public key.
+Both commands print SHA-256. **Check** compares the entire ZIP with a fresh
+in-memory build without modifying it. To verify an existing ZIP, put it in the
+root and run **check only** against the corresponding trusted revision. A
+matching digest is not a signature. Tests compare the package to the Rust export
+list and simulate browser capture; they do not install or launch Stash.
+
+## Connect and test
+
+1. Put Stash in its permanent location. Open **Settings → Browser extension →
+   Connect Chrome**. This registers the current user's native host and writes
+   the bundled **Stash Extension** folder. This step is required even with a ZIP.
+2. Use that folder **or** extract a verified ZIP to a clean, permanent folder
+   with `manifest.json` at its root. Don't load both copies. In
+   `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and
+   select the folder, not the archive.
+3. Verify the displayed ID is `fpoiceeolaiiocjejgmpegnepcicofkn`. Stash reads
+   `extension-id` for both the host's allowed origin
+   (`chrome-extension://fpoiceeolaiiocjejgmpegnepcicofkn/`) and the process
+   argument check. Do not change the public key or widen the allowlist.
+4. For a manual smoke test, use an isolated OS account and clean browser profile
+   with synthetic data. Right-click **Save URL only to Stash** on
+   `https://example.org/` and confirm the link appears. A separate browser
+   profile alone does not isolate the desktop library. The bridge is local;
+   fetching page metadata or previews may still need network access.
+
+## Reconnect, upgrade and recover
+
+If the badge shows **!**, hover for the error. For a missing host or a moved
+app, launch the intended installed copy, click **Connect Chrome** again and
+reload the extension in Chrome. Check that the host JSON below points to the
+current executable (the AppImage itself on Linux), and that the extension ID
+matches. On macOS, Search uses a per-install ID: enable the extension in Search
+and reconnect so Stash can check its manifest key and register that origin.
+
+Before upgrading, back up the library and keep the previous verified extension
+files. After a desktop upgrade, reconnect to refresh the bundled folder. For a
+separate ZIP installation, verify the matching ZIP first, then replace the
+folder contents at the same path. Reload the extension and repeat the smoke
+test. If verification fails, keep the old folder. If capture breaks, restore
+the previous compatible files, reload and reconnect. Don't delete the library.
+
+## Uninstall
+
+Remove **Save to Stash** in each browser's extensions settings. Delete only
+the dedicated unpacked folder. If no other profile or Search installation uses
+the bridge, remove the current user's Stash registration:
+
+- macOS: `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/local.adib.stash.json`
+- Linux: `$XDG_CONFIG_HOME/google-chrome/NativeMessagingHosts/local.adib.stash.json`
+  (default configuration directory: `~/.config`).
+- Windows: verify the default value of
+  `HKCU\Software\Google\Chrome\NativeMessagingHosts\local.adib.stash` points to
+  `%LOCALAPPDATA%\local.adib.stash\NativeMessagingHosts\local.adib.stash.json`.
+  Remove only that Stash registry subkey and JSON file.
+
+Leave the parent directories and desktop library intact. Removing the
+extension does not erase saved links or screenshots.
+
+## Adapter gaps
+
+- **Firefox:** not packaged. A port needs a Gecko ID, Firefox host registration
+  and `allowed_extensions` instead of Chrome origins. The desktop entry point
+  currently expects a Chrome origin as its first argument. Adapt and test
+  caller validation, background execution, tab groups, permissions and capture
+  before distribution. See [Mozilla native messaging](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_messaging).
+- **Safari:** not packaged. A Safari Web Extension needs an app extension
+  target and a native message handler bridging to Stash, rather than Chrome's
+  stdio host registration. Evaluate sandbox access, permissions, tab and
+  screenshot APIs, signing and installation separately. See
+  [Apple's messaging guide](https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension).
