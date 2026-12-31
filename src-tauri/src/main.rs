@@ -2071,6 +2071,7 @@ fn main() {
                 thread::sleep(Duration::from_secs(5));
             });
             thread::spawn(snapshots::worker);
+            thread::spawn(organize::trash::worker);
             let handle = a.handle().clone();
             thread::spawn(move || {
                 if let Err(e) = worker(handle) {
@@ -2100,7 +2101,12 @@ fn main() {
             add,
             edit,
             organize::organize,
+            organize::select_matching,
+            organize::organize_matching,
             organize::discarded,
+            organize::trash::trash_state,
+            organize::trash::purge_trash,
+            organize::trash::trash_retention,
             organize::merge_preview,
             thumbnails,
             icons,

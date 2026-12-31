@@ -26,10 +26,13 @@ Run with VoiceOver on macOS, NVDA on Windows and Orca on Linux. Repeat at 200% z
 
 ## Organizing resources
 
-1. Choose Select. Press Enter on cards to toggle them. Use Shift-click for a range or Select loaded for every loaded page. Loading more keeps the selection. Escape or changing the search clears it.
+1. Choose Select. Press Enter on cards to toggle them. Use Shift-click for a range or Select loaded for every loaded page. For keyword searches and filters with more pages, Select all results includes unloaded cards. Toggle individual cards to exclude them. Loading more keeps the selection. Escape or changing the search clears it.
 2. Choose Organize to set favorites, move to a collection, add comma-separated tags or move the selection to Trash. Check the count before confirming.
 3. Undo the latest batch using the notification or Settings during the session. An intervening edit to the same field blocks undo. The next batch or a restore replaces the undo history.
-4. Open Settings → Trash to restore individual resources after a restart. Trash retains previews locally indefinitely. It is excluded from library exports. Restores never replace an existing URL.
+4. Open Settings → Trash to restore individual resources after a restart. Trash stays local and is excluded from library exports. Restores never replace an existing URL.
+5. Focus a card. Right-click or press Shift+F10 to open Link actions. F2 edits the title in place. Press Enter to save or Escape to cancel. M moves the card to an existing or new collection. With the mouse, drag a card and release over the destination in the collection list. Delete opens a confirmation before moving the card to Trash.
+6. In Settings → Trash, choose Delete for one item or Empty Trash. Check the count before confirming. Cancel should have focus first. Permanent deletion cannot be undone. Offline copies shared by other resources remain available.
+7. Automatic deletion defaults to Never. Choose 7, 30, 90 or 365 days and review how many items would be deleted immediately. Confirm only on a test library. Stash checks for expired items at startup and hourly while running. Switch back to Never to keep future items indefinitely.
 
 ## Quick search
 

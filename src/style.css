@@ -1120,3 +1120,46 @@ aside button { text-decoration: underline; }
 @media (max-height: 450px) {
   .selection { position: static; }
 }
+
+.rename {
+  position: absolute;
+  inset: auto 4px 4px;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 16px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+.rename input {
+  flex: 1;
+  min-width: 0;
+  height: 42px;
+  padding: 0 10px;
+}
+.destinations {
+  position: fixed;
+  z-index: 6;
+  top: 12px;
+  left: 12px;
+  width: min(280px, 75vw);
+  max-height: calc(100vh - 24px);
+  overflow: auto;
+  padding: 16px;
+  border-radius: 22px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  user-select: none;
+  overflow-wrap: anywhere;
+}
+.destinations div {
+  margin-top: 8px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--soft);
+}
+.destinations .over {
+  outline: 2px solid var(--focus);
+  background: var(--panel);
+}

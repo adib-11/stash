@@ -34,6 +34,7 @@
     Image as PictureIcon,
     Activity,
   } from "@lucide/svelte";
+  import Trash from "./Trash.svelte";
   import Boards from "./Boards.svelte";
   import Research from "./Research.svelte";
   import Windowed, { type View as Layout } from "./Windowed.svelte";
@@ -283,16 +284,11 @@
     clearTimeout(refreshTimer);
     const previous = new Map(items.map((item) => [item.id, item]));
     const watched = mode === "Resource" ? current.id : inspected?.id;
-    const search = tabs.find(t => t.label === tab)?.search?.() ?? "";
+
     try {
       const result = await invoke<Page>("page", {
         request: {
-          query: [search, query.trim()].filter(Boolean).join(" "),
-          preferred,
-          semantic,
-          kind,
-          favorites: tab === "Favorites",
-          ...discoveryRequest(),
+          ...searchRequest(),
           cursor: append ? cursor : null,
           // Unknown entries ask for as many cards as the restored view had, in one request.
           known: append ? [] : !items.length && restoring?.at
@@ -383,6 +379,7 @@
     }
     void navigation;
     clearSelection();
+    titleId = undefined;
     ++serial;
     clearTimeout(refreshTimer);
     pending = busy = true;
@@ -736,48 +733,69 @@
   let anchor: number | undefined;
   let bulkText = $state(""), canUndo = $state(false);
   const undoable = $derived(canUndo && (message.endsWith("moved to Trash") || message.endsWith("updated") || message.startsWith("Notes merged")));
-  type Removed = Pick<Item, "id" | "title" | "url">;
-  let removed = $state.raw<Removed[]>([]);
-  let moreTrash = $state(false);
+  function searchRequest() {
+    const search = tabs.find(t => t.label === tab)?.search?.() ?? "";
+    return {query:[search,query.trim()].filter(Boolean).join(" "),preferred,semantic,kind,
+      favorites:tab==="Favorites",...discoveryRequest(),known:[]};
+  }
+  type Match = { request:ReturnType<typeof searchRequest>; mark:string; count:number };
+  let matching = $state.raw<Match | null>(null);
+  let selectionVersion = 0;
+  const selectedCount = $derived(matching ? Math.max(0,matching.count-chosen.size) : chosen.size);
+  const selectedCard = (id:number) => matching ? !chosen.has(id) : chosen.has(id);
+  async function selectAll() {
+    const version = ++selectionVersion;
+    const request = searchRequest();
+    try {
+      const result = await invoke<{count:number;mark:string}>("select_matching",{request});
+      if (version!==selectionVersion) return;
+      if (result.count!==total) {
+        say("Results changed. Review the refreshed list and try again.");
+        await refresh();
+        return;
+      }
+      matching = {request,...result};
+      anchor = undefined;
+      chosen = new Set();
+    } catch(e) { say(String(e)); }
+  }
   function clearSelection() {
+    ++selectionVersion;
+    matching = null;
     selecting = false;
     anchor = undefined;
     chosen = new Set();
   }
   function toggle(id: number, range: boolean) {
+    ++selectionVersion;
     const next = new Set(chosen);
     const start = items.findIndex(x => x.id === anchor);
     const end = items.findIndex(x => x.id === id);
     if (range && start >= 0) {
-      for (const x of items.slice(Math.min(start,end), Math.max(start,end)+1)) next.add(x.id);
+      for (const x of items.slice(Math.min(start,end), Math.max(start,end)+1)) {
+        if (matching) next.delete(x.id); else next.add(x.id);
+      }
     } else if (!next.delete(id)) next.add(id);
     chosen = next;
     anchor = id;
   }
-  async function trashPage(append = false) {
+  async function organize(action: string, value = "", explicit?:number[]) {
+    const all = !explicit && action !== "undo" ? matching : null;
+    const ids = explicit ?? [...chosen];
+    const count = all ? selectedCount : ids.length;
     if (working) return;
     working = true;
     error = "";
     try {
-      const rows = await invoke<Removed[]>("discarded", {before: append ? removed.at(-1)?.id : null});
-      removed = append ? [...removed, ...rows] : rows;
-      moreTrash = rows.length === 50;
-    } catch (e) { error = String(e); }
-    finally { working = false; }
-  }
-  async function organize(action: string, value = "", ids = [...chosen]) {
-    if (working) return;
-    working = true;
-    error = "";
-    try {
-      await invoke("organize", {ids, action, value});
+      if (all) await invoke("organize_matching",{selection:{request:all.request,mark:all.mark,without:ids},action,value});
+      else await invoke("organize", {ids, action, value});
       canUndo = action !== "restore" && action !== "undo";
       clearSelection();
       const target = opener;
       if (dialog.open) close();
       say(action === "undo" ? "Change undone" : action === "restore" ? "Resource restored" :
         action === "merge" ? "Notes merged · both links kept" : action === "merge_trash" ? "Notes merged · duplicate moved to Trash" :
-        action === "trash" ? `${ids.length} moved to Trash` : `${ids.length} updated`);
+        action === "trash" ? `${count} moved to Trash` : `${count} updated`);
       await refresh();
       await tick();
       // A refresh can remove the restored card after the close event has fired.
@@ -856,7 +874,72 @@
       }
     }
   }
+  let titleId = $state<number>(), titleDraft = $state("");
+  let titleInput = $state<HTMLInputElement>();
+  async function rename(id:number, title:string) {
+    if (dialog.open) close();
+    titleId = id;
+    titleDraft = title;
+    await tick();
+    titleInput?.select();
+  }
+  function endRename() {
+    const id = titleId;
+    titleId = undefined;
+    document.querySelector<HTMLElement>(`[data-resource-id="${id}"] .card`)?.focus();
+  }
+  async function saveTitle(id:number) {
+    const title = titleDraft.trim();
+    if (working || !title) return;
+    working = true;
+    try {
+      await invoke("edit",{id,input:{title}});
+      endRename();
+      say("Title saved");
+      await refresh();
+    } catch(e) { say(String(e)); }
+    finally { working = false; }
+  }
+  function cardKey(e:KeyboardEvent, x:Item) {
+    if (selecting || working || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+    if (e.key==="ContextMenu" || (e.shiftKey && e.key==="F10")) show("Link actions", x);
+    else if (e.key==="F2") rename(x.id,x.title);
+    else if (e.key.toLowerCase()==="m") {bulkText="";show("Choose collection",x);}
+    else if (e.key==="Delete") show("Move to Trash?",x);
+    else return;
+    e.preventDefault();
+  }
+  // Use pointer events so native webview file-drop handling cannot consume the drag.
+  let gesture: {startX:number;startY:number;pointer:number;id:number} | null = null;
+  let dragging = $state(false), dropTarget = $state("");
+  let skipClick = false;
+  function startDrag(e:PointerEvent, id:number) {
+    skipClick = false;
+    if (e.button || e.pointerType!=="mouse" || selecting || working || !groups.length) return;
+    gesture = {startX:e.clientX,startY:e.clientY,pointer:e.pointerId,id};
+  }
+  function destination(e:PointerEvent) {
+    return document.elementFromPoint(e.clientX,e.clientY)?.closest<HTMLElement>("[data-drop]")?.dataset.drop ?? "";
+  }
+  function moveDrag(e:PointerEvent) {
+    if (!gesture || e.pointerId!==gesture.pointer) return;
+    if (!(e.buttons & 1)) return stopDrag();
+    if (!dragging && Math.hypot(e.clientX-gesture.startX,e.clientY-gesture.startY)<7) return;
+    dragging = skipClick = true;
+    dropTarget = destination(e);
+  }
+  function stopDrag(e?:PointerEvent) {
+    if (e && gesture && e.pointerId!==gesture.pointer) return;
+    const folder = e && dragging && destination(e);
+    if (folder && gesture && !dialog.open) organize("collection",folder,[gesture.id]);
+    gesture = null;
+    dragging = false;
+    dropTarget = "";
+    setTimeout(()=>skipClick=false,0);
+  }
   function keys(e: KeyboardEvent) {
+    if (e.key==="Escape" && gesture) return stopDrag();
+    if (e.key==="Escape" && titleId && !dialog.open && !working) return endRename();
     if (e.key === "Escape" && selecting && !dialog.open) clearSelection();
     if (e.isComposing || e.defaultPrevented) return;
     if (docked && !dialog.open && e.target instanceof HTMLElement) {
@@ -931,7 +1014,7 @@
     });
 </script>
 
-<svelte:window onkeydown={keys} onscroll={savePlace} bind:innerWidth={windowWidth} />
+<svelte:window onpointermove={moveDrag} onpointerup={(e)=>{if(gesture) stopDrag(e);}} onpointercancel={()=>stopDrag()} onblur={()=>stopDrag()} onkeydown={keys} onscroll={savePlace} bind:innerWidth={windowWidth} />
 <svelte:document onpointerdown={() => (last = null)} onfocusin={(e) => {
   last = e.target as HTMLElement;
   place = last.closest("[aria-posinset]")?.getAttribute("aria-posinset");
@@ -1136,7 +1219,7 @@
           >
             <Download />Import bookmarks
           </button>
-          <button class="ghost" onclick={() => show("Boards")}>Boards</button>
+          <button class="ghost" disabled={!!matching} onclick={() => show("Boards")}>Boards</button>
         </div>
       </section>
       <section class="art" aria-label="Illustration of stacked bookmarks">
@@ -1165,7 +1248,7 @@
           </button>{/if}
         <h1 bind:this={heading} tabindex="-1">{filter || tab}</h1>
         <small>{groupsView ? groups.length : total}</small>
-        <button class="ghost" onclick={() => show("Boards")}>Boards</button>
+        <button class="ghost" disabled={!!matching} onclick={() => show("Boards")}>Boards</button>
       </div>
       {#if !groupsView && items.length}
         <button class="ghost" onclick={() => selecting ? clearSelection() : selecting = true}>{selecting ? "Done" : "Select"}</button>
@@ -1233,11 +1316,14 @@
     {/if}
     {#if selecting}
       <div class="selection">
-        <strong role="status">{chosen.size} selected</strong>
-        <button class="ghost" onclick={() => chosen = new Set(items.map(x => x.id))}>Select loaded ({items.length})</button>
-        <button class="ghost" title="Select 1–8 resources" disabled={!chosen.size || chosen.size>8 || working}
+        <strong role="status">{selectedCount} selected</strong>
+        <button class="ghost" onclick={() => {++selectionVersion; matching=null; chosen=new Set(items.map(x => x.id));}}>Select loaded ({items.length})</button>
+        {#if total>items.length && !semantic}
+          <button class="ghost" disabled={pending || working} onclick={selectAll}>Select all results ({total})</button>
+        {/if}
+        <button class="ghost" title="Select 1–8 resources" disabled={!!matching || !chosen.size || chosen.size>8 || working}
           onclick={()=>show("Ask selected sources")}>Ask selected</button>
-        <button class="primary" disabled={!chosen.size || working} onclick={() => {bulkText = ""; show("Organize");}}>Organize</button>
+        <button class="primary" disabled={!selectedCount || working} onclick={() => {bulkText = ""; show("Organize");}}>Organize</button>
         <button class="round" title="Clear selection" onclick={clearSelection}><X /></button>
       </div>
     {/if}
@@ -1293,13 +1379,22 @@
           pinned={pinned ?? (docked ? inspected?.id : null) ?? null}
           text={(x) => [x.title || x.url, x.evidence || blurb(x), !!x.pictureRevision]} more={async () => { if (!pending && cursor) await refresh(true); }}>
           {#snippet children(x)}
-            <button class="card" aria-pressed={selecting ? chosen.has(x.id) : undefined}
+            <button class="card" aria-pressed={selecting ? selectedCard(x.id) : undefined}
               aria-label={`${selecting ? "Select" : "Inspect"} ${x.title || x.url}, ${x.domain}`}
               aria-current={docked && !selecting && inspected?.id === x.id ? "true" : undefined}
               onfocus={() => follow(x)}
+              onkeydown={e=>cardKey(e,x)}
+              onpointerdown={e=>startDrag(e,x.id)}
+              ondragstart={e=>e.preventDefault()}
+              oncontextmenu={e=>{
+                if (selecting || working) return;
+                e.preventDefault();
+                e.currentTarget.focus();
+                show("Link actions",x);
+              }}
               onpointerenter={(event) => { if (hoverable && !docked && !selecting) hover?.enter(event, x); }}
               onpointerleave={() => hover?.leave()}
-              onclick={(event) => selecting ? toggle(x.id, event.shiftKey) : inspect(x)}>
+              onclick={(event) => {if (event.detail && skipClick) return; if (selecting) toggle(x.id,event.shiftKey); else inspect(x);}}>
               <Picture item={x} />
               <div class="body">
                 <div class="source">
@@ -1320,8 +1415,14 @@
                 </div>
               </div>
             </button>
-            {#if selecting}
-              <span class="mark" aria-hidden="true">{#if chosen.has(x.id)}<Check />{/if}</span>
+            {#if titleId===x.id}
+              <form class="rename" onsubmit={e=>{e.preventDefault();saveTitle(x.id);}}>
+                <input aria-label="Link title" required bind:this={titleInput} bind:value={titleDraft}/>
+                <button title="Save title" class="round" disabled={working || !titleDraft.trim()}><Check /></button>
+                <button title="Cancel rename" type="button" class="round" disabled={working} onclick={endRename}><X /></button>
+              </form>
+            {:else if selecting}
+              <span class="mark" aria-hidden="true">{#if selectedCard(x.id)}<Check />{/if}</span>
             {:else}
             <div class="tools">
               {#if tab === "Rediscover"}
@@ -1382,11 +1483,19 @@
   </section>
 {/if}
 </div>
-{#if hoverable && !docked && !selecting}<HoverPreview bind:this={hover} />{/if}
-<dialog style:width={mode === "Boards" ? "min(1400px, 96vw)" : undefined} bind:this={dialog} oncancel={(event) => { if (transferProgress) event.preventDefault(); else mode = ""; }}>
+{#if dragging}
+  <aside class="destinations" aria-label="Drop into collection">
+    <strong>Move to collection</strong>
+    {#each groups as [name]}
+      <div data-drop={name} class={{over:dropTarget===name}}>{name}</div>
+    {/each}
+  </aside>
+{/if}
+{#if hoverable && !docked && !selecting && !dragging}<HoverPreview bind:this={hover} />{/if}
+<dialog style:width={mode === "Boards" ? "min(1400px, 96vw)" : undefined} bind:this={dialog} oncancel={(event) => { if (transferProgress || (mode==="Trash" && working)) event.preventDefault(); else mode = ""; }}>
   <div class="line">
     <h2>{mode}</h2>
-    <button disabled={!!transferProgress} title="Close" class="round" onclick={close}><X /></button>
+    <button disabled={!!transferProgress || (mode==="Trash" && working)} title="Close" class="round" onclick={close}><X /></button>
   </div>
   {#if transferProgress}
     <p role="status">
@@ -1547,12 +1656,18 @@
     </form>
   {:else if mode === "Resource"}
     {@render resource(current)}
+  {:else if mode === "Link actions" && current.id}
+    <p>{current.title || current.url}</p>
+    <button class="option" onclick={()=>rename(current.id!,current.title || "")}>Rename <kbd>F2</kbd></button>
+    <button class="option" onclick={()=>{bulkText="";show("Choose collection",current);}}>Move to collection <kbd>M</kbd></button>
+    <button class="option" onclick={()=>show("Edit resource",current)}>Edit details</button>
+    <button class="option" onclick={()=>show("Move to Trash?",current)}>Move to Trash <kbd>Delete</kbd></button>
   {:else if mode === "Organize"}
-    <p>{chosen.size} selected. Shift-click cards to select a range.</p>
-    <button class="option" disabled={working || offline || switching || chosen.size>1000}
+    <p>{selectedCount} selected. Shift-click cards to select a range.</p>
+    <button class="option" disabled={!!matching || working || offline || switching || chosen.size>1000}
       onclick={()=>act("retry",{ids:[...chosen]})}>Retry incomplete links in selection</button>
     <small>Up to 1,000 links. Stash may contact the selected sites. Private addresses are skipped.</small>
-    {#if chosen.size===2}
+    {#if !matching && chosen.size===2}
       <button class="option" disabled={working} onclick={() => previewMerge([...chosen])}>Review merge</button>
     {/if}
     <div class="actions">
@@ -1588,18 +1703,11 @@
     {/if}
     <button class="primary" disabled={working} onclick={commitMerge}>{discardCopy ? "Merge and move second to Trash" : "Merge into first and keep both"}</button>
   {:else if mode === "Move to Trash?"}
-    <p>Move {current.id ? current.title || current.url : chosen.size + " resources"} to Trash? Restore from Settings at any time. Trash stays on this device and is excluded from backups.</p>
-    <button tabindex="0" class="primary" disabled={working} onclick={() => organize("trash","",current.id ? [current.id] : [...chosen])}>Move to Trash</button>
+    <p>Move {current.id ? current.title || current.url : selectedCount + " resources"} to Trash? Restore from Settings before permanent deletion. Trash stays on this device and is excluded from backups.</p>
+    <button tabindex="0" class="primary" disabled={working} onclick={() => organize("trash","",current.id ? [current.id] : undefined)}>Move to Trash</button>
   {:else if mode === "Trash"}
-    <p>Removed resources stay here until restored. Backups exclude Trash.</p>
-    {#each removed as row (row.id)}
-      <button class="option restore" disabled={working} onclick={() => organize("restore","",[row.id])}>
-        <span>{row.title || row.url}<small>{row.url}</small></span>Restore
-      </button>
-    {:else}
-      <p>{working ? "Loading…" : "Trash is empty."}</p>
-    {/each}
-    {#if moreTrash}<button class="ghost" disabled={working} onclick={() => trashPage(true)}>Show more</button>{/if}
+    <Trash bind:busy={working} restore={id=>organize("restore","",[id])}
+      changed={deleted=>{if(deleted){canUndo=false; message="";}}}/>
   {:else if mode === "Visual search"}
     <Visual source={current.id} inspect={(item:Item)=>show("Resource",item)} />
   {:else if mode === "Export encrypted backup" || mode === "Restore encrypted backup"}
@@ -1608,7 +1716,7 @@
   {:else if mode === "Scheduled backups"}
     <Snapshots restore={snapshot => act("transfer",{export:false,snapshot})}/>
   {:else if mode === "Settings"}
-    <button class="option" disabled={working} onclick={() => {removed = []; moreTrash = false; show("Trash"); trashPage();}}><Trash2 />Trash</button>
+    <button class="option" disabled={working} onclick={() => show("Trash")}><Trash2 />Trash</button>
     {#if canUndo}<button class="option" disabled={working} onclick={() => organize("undo")}>Undo last organization change</button>{/if}
     <button class="option" onclick={() => (dark = !dark)}>
       {#if dark}<Sun />Light theme{:else}<Moon />Dark theme{/if}

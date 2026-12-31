@@ -731,6 +731,17 @@ pub struct Request {
     selected: Option<i64>,
 }
 
+impl Request {
+    /// The FROM clause and parameters that select every result, not only the loaded pages.
+    pub(super) fn members(&self, c: &Connection) -> R<(String, Vec<Value>)> {
+        if self.semantic {
+            return Err("Similar results are always loaded. Select them as cards.".into());
+        }
+        let matches = Matches::new(c, self);
+        Ok((matches.from, matches.args))
+    }
+}
+
 fn groups(c: &Connection) -> R<Vec<(String, i64)>> {
     let mut stmt=c.prepare_cached("SELECT name,sum(n) FROM (
         SELECT folder AS name,count(*) AS n FROM cards WHERE folder<>'' GROUP BY folder

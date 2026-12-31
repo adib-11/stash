@@ -114,6 +114,7 @@
   async function navigate(event: KeyboardEvent) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
     const source = event.target;
+    if (source instanceof HTMLInputElement) return;
     if (!(source instanceof HTMLElement) || !container.contains(source) || focusIndex < 0) return;
     const aim = () => {
       const { column } = layout;
