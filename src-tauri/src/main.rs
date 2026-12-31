@@ -575,12 +575,39 @@ fn run_model(name: &str, prompt: &str, schema: Option<&str>) -> String {
     if let Some(json) = schema {
         cmd.args(["--json-schema", json]);
     }
-    cmd.args(["-p", prompt])
-        .output()
-        .ok()
-        .filter(|o| !embedding || o.status.success())
+    cmd.args(["-p", prompt]);
+    if embedding {
+        return embedding_output(&mut cmd);
+    }
+    cmd.output()
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
         .unwrap_or_default()
+}
+// An empty result is saved as "no embedding", which hides the link from search
+// by meaning. Try a failed run once more and report why it failed.
+fn embedding_output(cmd: &mut std::process::Command) -> String {
+    for _ in 0..2 {
+        match cmd.output() {
+            Ok(o) => {
+                let text = String::from_utf8_lossy(&o.stdout);
+                if o.status.success() && serde_json::from_str::<Vec<Vec<f32>>>(&text).is_ok() {
+                    return text.into_owned();
+                }
+                let log = String::from_utf8_lossy(&o.stderr);
+                let tail: Vec<_> = log.lines().rev().take(8).collect();
+                eprintln!(
+                    "Embedding failed: {}, {} output bytes",
+                    o.status,
+                    o.stdout.len()
+                );
+                for line in tail.into_iter().rev() {
+                    eprintln!("  {line}");
+                }
+            }
+            Err(e) => eprintln!("Embedding could not start: {e}"),
+        }
+    }
+    String::new()
 }
 fn embed(t: &str) -> Vec<f32> {
     serde_json::from_str::<Vec<Vec<f32>>>(&model("bge", &short(t, 380)))
@@ -1797,6 +1824,32 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn failed_embedding_runs_are_retried_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |script: &str| {
+            embedding_output(
+                std::process::Command::new("/bin/sh")
+                    .current_dir(dir.path())
+                    .args(["-c", script]),
+            )
+        };
+        let once =
+            |bad: &str| format!("if mkdir seen 2>/dev/null; then {bad}; else echo '[[0.5]]'; fi");
+        for bad in ["exit 9", "echo '[[0.5'"] {
+            assert_eq!(run(&once(bad)).trim(), "[[0.5]]");
+            fs::remove_dir(dir.path().join("seen")).unwrap();
+        }
+        assert_eq!(run("echo x >> runs; exit 9"), "");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("runs"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+    }
     #[test]
     fn annotated_selections_are_searchable_and_survive_concurrent_capture() {
         let mut c = library(&[json!({"url":"example.org","notes":"Original"})]);
