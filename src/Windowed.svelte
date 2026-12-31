@@ -94,7 +94,8 @@
     return low;
   }
   const first = $derived(find(layout.tops, -top - 3 * layout.tallest));
-  const last = $derived(find(layout.tops, height - top + 2 * layout.tallest));
+  // Keep a keyboard entry point even when the toolbar and collections fill a zoomed window.
+  const last = $derived(Math.max(items.length ? 1 : 0, find(layout.tops, height - top + 2 * layout.tallest)));
   const held = $derived(focused ?? pinned);
   const focusIndex = $derived(held === null ? -1 : items.findIndex((x) => x.id === held));
   let destination = $state(-1);
