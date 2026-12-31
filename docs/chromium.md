@@ -1,7 +1,7 @@
 # Chromium extension and native host
 
 **Target: Google Chrome on macOS, Linux and Windows.** The optional ZIP contains
-the same six extension files as **Connect Chrome**, not the desktop app or an
+the same extension files as **Connect Chrome**, not the desktop app or an
 installer. It is unsigned, has no automatic updater and still requires Developer
 mode. Other Chromium browsers may use different native host locations; Stash
 does not register them separately.

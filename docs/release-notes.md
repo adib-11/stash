@@ -23,7 +23,7 @@ Download the file for your computer, install it, and open Stash.
 
 ## Before updating
 
-Export a backup first. Keep your old copy until you have verified the updated library. If you use the unpacked Chromium extension, reload it after updating.
+Export a backup first. Keep your old copy until you have verified the updated library. If you use the unpacked extension, open **Settings → Browser extension → Connect Chrome** in the updated app to refresh its files. Then reload the extension at `chrome://extensions`.
 
 Choose **Export encrypted backup** for a passphrase-protected manual archive. Store the passphrase separately. It cannot be recovered. Your live database, screenshot text, scheduled snapshots and CLI exports remain unencrypted. Trash is excluded from exports.
 
