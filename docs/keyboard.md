@@ -4,7 +4,7 @@ Run with VoiceOver on macOS, NVDA on Windows and Orca on Linux. Repeat at 200% z
 
 - Use Cmd/Ctrl+N to save links. Check invalid links remain editable and successful saves announce their count.
 - Use Cmd/Ctrl+K to search. Verify result counts and selected filter states. Tab to a card.
-- Use arrows in grid and compact views across the 48-item boundary. Home and End move to the first and last loaded cards. Tab reaches favorite and open actions. Check the favorite state.
+- Use arrows in Grid, List and Masonry at both densities across the 48-item boundary. Home and End move to the first and last loaded cards. Tab reaches favorite and open actions. Check the favorite state.
 - Press Enter to inspect. Tab through actions and press Escape to return to the same card, including after scrolling. Check editing and cancellation.
 - Import a backup and verify progress, completion and failures with keyboard only.
 - Test selection without dragging, confirmation, undo, restoring and focus after removal.
@@ -14,6 +14,15 @@ Run with VoiceOver on macOS, NVDA on Windows and Orca on Linux. Repeat at 200% z
 - Use Space on a card to preview, then Escape to close. Copy the link and verify it in a local text editor.
 - Load a second page and scroll into it. Switch to Favorites, then use Alt+Left and Alt+Right or Cmd+[ and Cmd+] to check position and filter history.
 - With a test library, simulate a failed edit. The heart should change immediately, then revert and announce the error.
+
+## Library views
+
+- Use the sidebar to open Inbox (unfiled links), Recent (last 30 days) and Unread. Tab to the Sidebar width separator and press Left or Right to resize it by 10 pixels. Home and End choose the minimum and maximum widths. Collapse the sidebar and check the icons still have accessible names. Narrow windows switch to icons automatically.
+- Open View options and use the arrow keys to choose the layout and density. Press Escape to return to View options. Left and Right move between cards in reading order. Up and Down move within a column. Check that Show more focuses the first new card.
+- In a window at least 1,100 pixels wide, enable Side inspector. Press Space on a card and move between cards with the arrow keys. The preview follows focus. Press Enter to move into the inspector and Escape to return to the card. In narrower windows, details open in a dialog.
+- With the inspector off, enable Preview on hover. Point at a card, then press Escape. Focus should stay put. Space on a card provides the keyboard alternative.
+- Scroll past the first page, wait a moment and reopen Stash. Check the same card appears at the same position. A text search should leave the last browsing position intact.
+- In both themes, check the progress and placeholder text while a link saves, a site's icon or fallback symbol, the date, empty views and Try again after a failed load.
 
 ## Organizing resources
 

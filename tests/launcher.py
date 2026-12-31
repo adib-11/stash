@@ -250,12 +250,298 @@ def exercise(page):
     assert not errors, errors
 
 
+# A 400-card library, so paging and windowing are both in use.
+LIBRARY = """
+window.requests = []; window.on = {}; window.fail = {}; window.held = {}; window.empty = false;
+const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const rows = Array.from({length:400}, (_,i) => ({
+  id:i+1, title:'Item '+(i+1)+(i%3 ? '' : ' with a title that needs more than one line'), url:'https://site'+i%2+'.org/'+(i+1),
+  domain:'site'+i%2+'.org', kind:'Website', date:1770000000, stage:4, pictureRevision:i%2, favorite:false, revision:1,
+  state:'', summary:'What this page says. '.repeat(i%5), collection:i%4 ? 'Design' : ''
+}));
+window.edit = (id, change) => { rows[id-1] = {...rows[id-1], ...change, revision:rows[id-1].revision+1}; on.changed(); };
+window.__TAURI_INTERNALS__ = {
+  transformCallback: callback => callback,
+  async invoke(cmd, args={}) {
+    if (cmd === 'plugin:event|listen') { on[args.event] = args.handler; return 1; }
+    if (held[cmd]) await new Promise(done => held[cmd] = done);
+    if (fail[cmd]) throw fail[cmd];
+    if (cmd === 'ai_status') return {ready:true, running:false};
+    if (cmd === 'network_mode') return false;
+    if (cmd === 'thumbnails') return args.keys.map((_,i) => [i, pixel]);
+    if (cmd === 'icons') return args.domains.filter(x => x === 'site1.org').map(x => [x, pixel]);
+    if (cmd === 'suggestions') return [];
+    if (cmd === 'add') {
+      rows.unshift({...rows[0], id:1000, title:'', url:args.input.url, domain:'new.org', pictureRevision:0, summary:'', state:'working'});
+      return {saved:1, duplicates:0, rejected:[]};
+    }
+    if (cmd !== 'page') return 1;
+    const {query, cursor, known, kind} = args.request, start = cursor?.[1] ?? 0;
+    requests.push(args.request);
+    const all = empty || query.includes('zzz') ? [] : rows.filter(x => (kind === 'All' || x.kind === kind) &&
+      (!query.includes('no:collection') || !x.collection));
+    const count = cursor ? 48 : Math.max(48, Math.ceil(known.length/48)*48), page = all.slice(start, start+count);
+    return {ids:page.map(x => x.id), changed:page, total:all.length, size:empty ? 0 : 400, groups:[['Design',300]], retry:0,
+      cursor:start+count < all.length ? ['', start+count] : null, selected:rows.find(x => x.id === args.request.selected)};
+  }
+};
+"""
+
+
+def contrast(target):
+    """WCAG contrast of the text against the page behind it."""
+    return target.evaluate("""e => {
+      const light = color => { const [r,g,b] = color.match(/[\\d.]+/g).map(x => (x/=255) <= .04045 ? x/12.92 : ((x+.055)/1.055)**2.4);
+        return .2126*r + .7152*g + .0722*b; };
+      const a = light(getComputedStyle(e).color), b = light(getComputedStyle(document.body).backgroundColor);
+      return (Math.max(a,b)+.05) / (Math.min(a,b)+.05); }""")
+
+
+def layouts(browser, theme):
+    errors = []
+    context = browser.new_context(viewport={"width": 1340, "height": 860})
+
+    def load(**stored):
+        page = context.new_page()
+        page.set_default_timeout(4000)
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.goto(f"http://127.0.0.1:{server.server_port}/assets/")
+        page.evaluate("stored => { localStorage.clear(); Object.assign(localStorage, stored); }", {"theme": theme, **stored})
+        page.add_init_script(LIBRARY)
+        page.goto(f"http://127.0.0.1:{server.server_port}")
+        page.wait_for_selector('[data-resource-id="1"]')
+        return page
+
+    def focused(page):
+        return page.evaluate("Number(document.activeElement.closest('[data-resource-id]')?.dataset.resourceId)")
+
+    def arrive(page, number):
+        page.wait_for_function("id => Number(document.activeElement.closest('[data-resource-id]')?.dataset.resourceId) === id", arg=number)
+
+    def windowed(page):
+        assert page.locator(".windowed article").count() < 90, "Too many cards are in the page"
+
+    heights = {}
+    for view in ["grid", "list", "masonry"]:
+        for density in ["comfortable", "compact"]:
+            page = load(view=view, density=density)
+            press = page.keyboard.press
+            card = lambda number: page.locator(f'[data-resource-id="{number}"] .card')
+            name = f"{view} {density} {theme}"
+            assert page.evaluate("document.documentElement.classList.contains('dark')") == (theme == "dark")
+            # Cards never overlap or cut off their text.
+            boxes = page.locator(".windowed article").evaluate_all(
+                "all => all.map(e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })")
+            for i, a in enumerate(boxes):
+                for b in boxes[i + 1:]:
+                    assert a[2] <= b[0] + 1 or b[2] <= a[0] + 1 or a[3] <= b[1] + 1 or b[3] <= a[1] + 1, (name, a, b)
+            cut = page.locator(".windowed .body").evaluate_all("all => all.filter(e => e.scrollHeight > e.clientHeight + 1).length")
+            assert not cut, f"{name}: {cut} cards cut off their text"
+            heights[view, density] = boxes[0][3] - boxes[0][1]
+
+            card(1).focus()
+            press("ArrowRight")
+            arrive(page, 2)
+            press("ArrowLeft")
+            left = card(1).bounding_box()["x"]
+            press("ArrowDown")
+            page.wait_for_function("!document.activeElement.closest('[data-resource-id=\"1\"]')")
+            below = focused(page)
+            assert below > 1 and abs(card(below).bounding_box()["x"] - left) < 1, (name, below)
+            press("ArrowUp")
+            arrive(page, 1)
+            press("End")
+            arrive(page, 48)
+            press("ArrowRight")
+            page.wait_for_function("document.activeElement.closest('[data-resource-id=\"49\"]')")
+            windowed(page)
+            box = page.evaluate("(() => { const r = document.activeElement.getBoundingClientRect(); return [r.top, r.bottom]; })()")
+            assert box[1] > 0 and box[0] < 860, (name, box)
+            for key in ["Enter", "Space"]:
+                press(key)
+                page.wait_for_selector('dialog[aria-label="Resource"]')
+                press("Escape")
+                page.wait_for_selector('[data-resource-id="49"] .card:focus')
+                page.wait_for_timeout(50)  # The close event returns focus once more.
+            press(tab)
+            assert page.evaluate("document.activeElement.ariaLabel").startswith("Favorite Item 49"), name
+            press("Shift+" + tab)
+            press("Home")
+            arrive(page, 1)
+            page.close()
+    for view in ["grid", "list"]:
+        assert heights[view, "compact"] < heights[view, "comfortable"]
+
+    # View options and the sidebar work from the keyboard and survive a restart.
+    page = load()
+    press = page.keyboard.press
+    options = page.get_by_label("View options")
+    options.focus()
+    press("Enter")
+    page.get_by_label("Grid").focus()
+    press("ArrowDown")
+    page.wait_for_selector(".windowed.list")
+    press("ArrowDown")
+    page.wait_for_selector(".windowed.masonry")
+    page.get_by_label("Comfortable").focus()
+    press("ArrowDown")
+    page.wait_for_selector(".windowed.masonry.dense")
+    page.get_by_label("Side inspector").focus()
+    press("Space")
+    press("Escape")
+    assert options.evaluate("e => e === document.activeElement && !e.parentElement.open")
+    splitter = page.get_by_role("separator", name="Sidebar width")
+    splitter.focus()
+    width = lambda: int(splitter.get_attribute("aria-valuenow"))
+    before, room = width(), page.locator("main").bounding_box()["width"]
+    press("ArrowRight")
+    assert width() == before + 10 and page.locator("main").bounding_box()["width"] == room - 10
+    press("End")
+    assert width() == int(splitter.get_attribute("aria-valuemax"))
+    press("Home")
+    assert width() == int(splitter.get_attribute("aria-valuemin"))
+    box = splitter.bounding_box()
+    page.mouse.move(box["x"] + 4, box["y"] + 60)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 64, box["y"] + 60)
+    page.mouse.up()
+    dragged = width()
+    assert 200 <= dragged <= 230, dragged
+    page.get_by_title("Collapse sidebar").focus()
+    press("Enter")
+    page.wait_for_selector('button:focus[title="Expand sidebar"][aria-expanded="false"]')
+    assert page.get_by_role("button", name="Inbox", exact=True).is_visible()
+    page.reload()
+    page.wait_for_selector(".windowed.masonry.dense")
+    page.get_by_title("Expand sidebar").click()
+    assert width() == dragged
+
+    # The inspector follows the cards. Only Enter moves focus into it.
+    panel = page.get_by_role("region", name="Inspector")
+    card = lambda number: page.locator(f'[data-resource-id="{number}"] .card')
+    card(1).focus()
+    press("Space")
+    panel.get_by_role("heading", name="Item 1 with").wait_for()
+    assert focused(page) == 1 and card(1).get_attribute("aria-current") == "true"
+    press("ArrowRight")
+    panel.get_by_role("heading", name="Item 2", exact=True).wait_for()
+    arrive(page, 2)
+    press("Enter")
+    page.wait_for_function("document.activeElement.closest('.inspector')")
+    press("Escape")
+    page.wait_for_selector('[data-resource-id="2"] .card:focus')
+    page.set_viewport_size({"width": 1000, "height": 860})
+    page.wait_for_selector(".inspector", state="detached")
+    card(2).click()
+    page.wait_for_selector('dialog[aria-label="Resource"]')
+    page.close()
+
+    # Hover shows stored data, never opens by keyboard and never takes focus.
+    page = load(hoverPreview="yes")
+    page.locator('[data-resource-id="2"] .card').focus()
+    page.wait_for_timeout(700)
+    assert page.locator(".hover").count() == 0
+    page.locator('[data-resource-id="1"] .card').hover()
+    page.wait_for_selector('.hover[aria-hidden="true"]')
+    assert focused(page) == 2
+    page.keyboard.press("Shift")
+    page.wait_for_selector(".hover", state="detached")
+    page.close()
+
+    # The place survives a restart in each layout. Only the cards needed to show it are requested.
+    for view in ["grid", "list", "masonry"]:
+        page = load(view=view)
+        for count in [96, 144]:
+            page.get_by_role("button", name="Show more").click()
+            page.wait_for_selector(f'[aria-posinset="{count - 47}"] .card:focus')
+        # The list can have only two extra rows mounted below the viewport.
+        for number in range(98, 101):
+            page.keyboard.press("ArrowRight")
+            arrive(page, number)
+        page.evaluate("document.activeElement.blur()")
+        page.locator('[data-resource-id="100"]').evaluate(
+            "e => window.scrollBy(0, e.getBoundingClientRect().top + 30)")
+        first = """() => { const all = [...document.querySelectorAll('.windowed article')].map(e => [Number(e.dataset.resourceId), Math.round(e.getBoundingClientRect().top)]);
+          return all.filter(x => x[1] <= 0).at(-1); }"""
+        page.wait_for_timeout(500)
+        place = page.evaluate(first)
+        assert place[0] >= 90, place
+        # A search is not stored and does not replace the place.
+        page.get_by_label("Search library").fill("zzz")
+        page.get_by_text("No matching resources").wait_for()
+        page.wait_for_timeout(400)
+        assert "zzz" not in page.evaluate("JSON.stringify(localStorage)")
+        page.reload()
+        page.wait_for_function("scrollY > 0")
+        page.wait_for_timeout(200)
+        restored = page.evaluate(first)
+        assert restored[0] == place[0] and abs(restored[1] - place[1]) <= 2, (view, place, restored)
+        assert page.evaluate("requests.length") <= 2 and page.evaluate("requests[0].known.length") <= 144
+        assert page.evaluate("requests.every(x => !x.query)")
+        windowed(page)
+        page.close()
+    page = load(place='{"tab":"Nowhere"}')
+    assert page.evaluate("scrollY") == 0
+    page.close()
+
+    # Saving, loading, failure and empty states.
+    page = load()
+    press = page.keyboard.press
+    icon = page.locator('[data-resource-id="2"] .favicon')
+    icon.wait_for()
+    assert page.locator('[data-resource-id="1"] .source svg').count() == 1
+    assert page.locator('[data-resource-id="1"] .meta').inner_text().endswith("2026")
+    assert page.locator('[data-resource-id="1"] .picture').evaluate("e => getComputedStyle(e).backgroundImage").startswith("linear-gradient")
+    assert page.locator('[data-resource-id="1"] .excerpt').is_visible()
+    press("Control+n")
+    page.locator("dialog textarea").first.fill("https://new.org/a")
+    page.evaluate("held.add = true")
+    page.get_by_role("button", name="Save link", exact=True).click()
+    page.get_by_role("button", name="Saving…").wait_for()
+    page.evaluate("held.add()")
+    page.locator('[data-resource-id="1000"]').get_by_text("Fetching preview…").first.wait_for()
+    page.evaluate("held.page = true")
+    page.get_by_role("button", name="Inbox", exact=True).click()
+    skeletons = page.locator(".skeletons")
+    skeletons.wait_for()
+    assert skeletons.get_attribute("aria-hidden") == "true"
+    tone = skeletons.locator("i").first.evaluate("e => getComputedStyle(e).backgroundColor")
+    assert tone != skeletons.locator("article").first.evaluate("e => getComputedStyle(e).backgroundColor")
+    page.wait_for_function("typeof held.page === 'function'")
+    page.evaluate("fail.page = 'The library is busy.'; held.page(); delete held.page")
+    alert = page.get_by_role("alert")
+    alert.get_by_text("The library is busy.").wait_for()
+    assert contrast(alert.locator("strong")) >= 4.5
+    page.evaluate("delete fail.page")
+    page.get_by_role("button", name="Try again").focus()
+    press("Enter")
+    page.wait_for_selector('[data-resource-id="1"]')
+    assert page.evaluate("requests.at(-1).query") == "no:collection"
+    for name, query in [("Unread", "is:unread"), ("Recent", "after:20")]:
+        page.get_by_role("button", name=name, exact=True).click()
+        page.wait_for_function("query => requests.at(-1).query.startsWith(query)", arg=query)
+    page.evaluate("empty = true")
+    for name, text in [("Inbox", "Nothing left to file."), ("Recent", "Nothing saved in the last 30 days."),
+                       ("Unread", "Nothing left to read."), ("Favorites", "Use the heart")]:
+        page.get_by_role("button", name=name, exact=True).click()
+        message = page.locator(".empty p").filter(has_text=text)
+        message.wait_for()
+        assert contrast(message) >= 4.5, (theme, name)
+    page.get_by_role("button", name="Library", exact=True).click()
+    page.get_by_text("Keep the good").wait_for()
+    context.close()
+    assert not errors, errors
+
+
 dist = Path(__file__).resolve().parents[1] / "dist"
 with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(dist))) as server:
+    tab = "Alt+Tab" if "webkit" in sys.argv else "Tab"
     Thread(target=server.serve_forever, daemon=True).start()
     with sync_playwright() as playback:
         browser = playback.webkit.launch() if "webkit" in sys.argv else playback.chromium.launch(channel="chrome", headless=True)
         exercise(browser.new_page())
+        for theme in ["light", "dark"]:
+            layouts(browser, theme)
         browser.close()
     server.shutdown()
-print("Quick search actions, focus, paste, conflict, disable and preview controls passed")
+print("Quick search actions, focus, paste, conflict, disable, preview controls, layouts and saved places passed")

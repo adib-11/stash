@@ -341,7 +341,10 @@ pub mod mock {
             ("302", format!("location: {next}"), vec![])
         } else {
             let cdn = query.get("cdn").map_or(host.as_str(), String::as_str);
-            let words = format!("<html><head><title>Page {host}</title><meta name=description content='Words about {host}'><meta property='og:image' content='http://{cdn}/photo?delay={}'></head><body style='background:linear-gradient(red,blue)'><h1>Page</h1><p>{}</p></body></html>", delay.unwrap_or(0), "Visible words. ".repeat(40));
+            let icon = query
+                .get("icon")
+                .map_or("", |_| "<link rel='shortcut icon' href='/photo?icon'>");
+            let words = format!("<html><head>{icon}<title>Page {host}</title><meta name=description content='Words about {host}'><meta property='og:image' content='http://{cdn}/photo?delay={}'></head><body style='background:linear-gradient(red,blue)'><h1>Page</h1><p>{}</p></body></html>", delay.unwrap_or(0), "Visible words. ".repeat(40));
             (status, "content-type: text/html".into(), words.into_bytes())
         };
         // Released first: the client may start its next request as soon as it has the body.
@@ -465,6 +468,40 @@ fn limited_retries_and_refused_redirects_leave_the_queue() {
     enrichment::release(&c).unwrap();
     let owed = (0, 0, 0, String::new());
     assert_eq!(rows(&c), [owed.clone(), owed, loaded]);
+}
+
+#[test]
+fn site_icons_load_once_through_the_page_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = init(Connection::open_in_memory().unwrap()).unwrap();
+    queue(
+        &c,
+        [
+            "http://icon.test/a?icon=1".into(),
+            "http://www.icon.test/b?icon=1".into(),
+            "http://moved.test/p?icon=1&to=elsewhere.test".into(),
+        ],
+    );
+    drain(&mut c, dir.path());
+    let names = ["icon.test", "moved.test", "elsewhere.test"].map(String::from);
+    let found = icon_batch(&c, &names).unwrap();
+    assert_eq!(
+        found.len(),
+        1,
+        "A redirect to another site must not supply an icon"
+    );
+    assert_eq!(found[0].0, "icon.test");
+    assert!(found[0].1.starts_with("data:image/png;base64,"));
+    // Two pages with one photo each, and one icon for the site.
+    let total = mock::seen("icon.test").total + mock::seen("www.icon.test").total;
+    assert_eq!(total, 5);
+    assert!(icon_batch(&c, &vec![String::new(); 101]).is_err());
+    assert_eq!(icon(b"<svg/>"), "");
+    let url = Url::parse("http://iconsource.test/x?icon=1&to=iconblocked.test").unwrap();
+    let html = Html::parse_document("<link rel=icon href='http://iconblocked.test/i.png'>");
+    assert!(icon_link(&html, &url, &url).is_empty());
+    assert!(download(url, 200_000, false, None).is_err());
+    assert_eq!(mock::seen("iconblocked.test").total, 0);
 }
 
 /// One measured process: loads STASH_LINKS links with the budgets from the environment.

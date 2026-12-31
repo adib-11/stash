@@ -58,9 +58,27 @@ button,
   gap: 10px;
 }
 header,
-main {
+.shell {
   max-width: 1720px;
   margin: auto;
+}
+.shell {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+main {
+  flex: 1;
+  min-width: 0;
+}
+.inspector {
+  position: sticky;
+  top: 18px;
+  flex: 0 0 340px;
+  max-height: calc(100vh - 36px);
+  overflow: auto;
+  padding: 20px;
+  overflow-wrap: anywhere;
 }
 header {
   margin-bottom: 32px;
@@ -409,7 +427,7 @@ article:hover {
   background: var(--panel);
 }
 .toolbar {
-  margin: 44px 0 22px;
+  margin: 0 0 22px;
   flex-wrap: wrap;
 }
 .title {
@@ -501,7 +519,7 @@ article {
   gap: 7px;
   overflow: hidden;
 }
-dialog blockquote {
+:is(dialog, .inspector) blockquote {
   margin: 12px 0;
   border-left: 3px solid #ff641c;
   padding: 8px 14px;
@@ -509,13 +527,18 @@ dialog blockquote {
   overflow-wrap: anywhere;
   background: var(--soft);
 }
-dialog select {
+:is(dialog, .inspector) select {
   font: inherit;
   padding: 8px;
   color: var(--text);
   background: var(--bg);
   border: 1px solid var(--edge);
   border-radius: 8px;
+}
+.source span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .source svg {
   width: 16px;
@@ -574,29 +597,179 @@ dialog select {
 .tools button {
   backdrop-filter: blur(16px);
 }
-.compact {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+.list {
+  container-type: inline-size;
 }
-.compact .card {
+.list .card {
   flex-direction: row;
   padding-right: 96px;
 }
-.compact .picture {
+.list .picture {
   width: 155px;
+  aspect-ratio: auto;
+  flex-shrink: 0;
   font-size: 14px;
 }
-.compact .body {
-  padding: 12px 20px;
+.list .body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: center;
+  column-gap: 18px;
+  padding: 8px 20px;
 }
-.compact .body strong,
-.compact .body p {
+.list .body > * {
+  grid-column: 1;
+}
+.list .body strong,
+.list .body p {
   -webkit-line-clamp: 1;
   margin: 3px 0;
 }
-.compact .meta {
+.list .meta {
+  grid-area: 1 / 2 / 4;
+  max-width: 230px;
+}
+.list.dense .picture {
+  width: 90px;
+}
+.dense .body {
+  padding: 12px 14px;
+}
+.dense .body strong {
+  font-size: 16px;
+  letter-spacing: -0.3px;
+  margin: 6px 0 4px;
+}
+.dense:not(.masonry) .body p {
   display: none;
+}
+.dense .tools .round {
+  width: 32px;
+  height: 32px;
+}
+.list.dense .excerpt span {
+  display: none;
+}
+.list.dense .excerpt {
+  padding: 6px;
+}
+.list.dense .body {
+  padding-block: 4px;
+}
+.list.dense .body strong {
+  margin: 0;
+}
+@container (max-width: 640px) {
+  .list .meta {
+    display: none;
+  }
+  .list .picture {
+    width: 70px;
+  }
+  .list .body {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 8px 12px;
+  }
+  .list .body strong {
+    font-size: 16px;
+  }
+}
+.masonry .picture {
+  aspect-ratio: auto;
+  height: var(--strip);
+  flex-shrink: 0;
+}
+/* The body already names the site, so the short strip keeps one line clear of the buttons. */
+.masonry .card .excerpt {
+  justify-content: flex-end;
+}
+.masonry .card .excerpt small {
+  display: none;
+}
+.masonry .card .excerpt span {
+  -webkit-line-clamp: 1;
+}
+.masonry .body strong {
+  -webkit-line-clamp: var(--head);
+}
+.masonry .body p {
+  -webkit-line-clamp: var(--rest);
+}
+.empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: clamp(24px, 9vh, 90px) 16px;
+  text-align: center;
+}
+.empty strong {
+  font-size: 20px;
+  font-weight: 520;
+}
+.empty button {
+  margin-top: 10px;
+}
+/* The same shapes as the cards. The delay avoids a flash when results arrive quickly. */
+.skeletons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
+  align-items: start;
+  gap: clamp(14px, 1.55vw, 28px);
+  animation: appear 0.2s 0.15s both;
+}
+.skeletons.dense {
+  grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));
+  gap: 12px;
+}
+.skeletons.list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.skeletons article {
+  pointer-events: none;
+}
+.skeletons.list article {
+  display: flex;
+  height: 106px;
+}
+.skeletons.list.dense article {
+  height: 62px;
+}
+.skeletons .picture {
+  background: var(--soft);
+}
+.skeletons.masonry .picture {
+  height: 170px;
+}
+.skeletons.masonry article:nth-child(3n + 2) .picture {
+  height: 100px;
+}
+.skeletons i {
+  display: block;
+  width: 40%;
+  height: 12px;
+  margin: 6px 0;
+  border-radius: 6px;
+  background: var(--soft);
+  box-shadow: none;
+  filter: none;
+}
+.skeletons i:nth-child(2) {
+  width: 85%;
+}
+.skeletons i:nth-child(3) {
+  width: 65%;
+}
+@keyframes appear {
+  from { opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .skeletons article {
+    animation: pulse 1.4s ease-in-out infinite alternate;
+  }
+  @keyframes pulse {
+    to { opacity: 0.55; }
+  }
 }
 .more {
   margin: 24px auto;
@@ -614,19 +787,17 @@ dialog::backdrop {
   background: #17141059;
   backdrop-filter: blur(7px);
 }
-dialog h2 {
+:is(dialog, .inspector) h2 {
   font-size: 24px;
   letter-spacing: -1px;
 }
-dialog .line,
-dialog p,
-dialog .picture {
+:is(dialog, .inspector) :is(.line, p, .picture) {
   margin-bottom: 18px;
 }
-dialog .picture {
+:is(dialog, .inspector) .picture {
   border-radius: 15px;
 }
-dialog small {
+:is(dialog, .inspector) small {
   display: block;
   margin: 8px 0 18px;
 }
@@ -713,11 +884,6 @@ dialog li {
   margin-bottom: 8px;
 }
 @media (max-width: 1160px) {
-  nav button {
-    padding: 0 11px;
-    font-size: 14px;
-    gap: 6px;
-  }
   header {
     gap: 8px;
   }
@@ -728,14 +894,6 @@ dialog li {
 @media (max-width: 990px) {
   header {
     flex-wrap: wrap;
-  }
-  nav {
-    order: 5;
-    width: 100%;
-    margin-top: 10px;
-  }
-  nav button {
-    flex: 1;
   }
   .search {
     width: auto;
@@ -762,8 +920,9 @@ dialog li {
   .art {
     display: none;
   }
-  .toolbar {
-    margin-top: 20px;
+  .shell {
+    flex-direction: column;
+    align-items: stretch;
   }
   .filters {
     width: 100%;
@@ -782,13 +941,6 @@ dialog li {
     padding: 0 12px;
     font-size: 13px;
   }
-  nav button {
-    font-size: 12px;
-    padding: 0 4px;
-  }
-  nav button svg {
-    display: none;
-  }
   .search {
     order: 4;
     min-width: 100%;
@@ -796,19 +948,13 @@ dialog li {
   .brand {
     margin-right: auto;
   }
-  .compact .picture {
-    width: 70px;
-  }
-  .compact .body {
-    padding: 12px;
-  }
-  .compact .body strong {
-    font-size: 16px;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
+  }
+  .hover {
+    animation: none !important;
   }
 }
 
@@ -838,7 +984,7 @@ dialog li {
   button:focus-visible {
     outline-color: Highlight;
   }
-  [aria-pressed="true"], [aria-current="page"] {
+  [aria-pressed="true"], [aria-current="page"], [aria-current="true"] {
     border: 2px solid ButtonText;
   }
   .quick-result[aria-selected="true"] {
@@ -891,6 +1037,14 @@ dialog li {
 }
 .card[aria-pressed="true"] {
   box-shadow: inset 0 0 0 4px var(--orange);
+}
+.card[aria-current="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--focus);
+  border-radius: inherit;
+  pointer-events: none;
 }
 .card[aria-pressed="true"] + .mark {
   background: var(--orange);

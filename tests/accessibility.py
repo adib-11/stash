@@ -124,7 +124,7 @@ def exercise(browser, engine, url):
         assert len(reached) < 40, reached
         page.keyboard.press(tab)
         reached.append(page.evaluate("document.activeElement.ariaLabel || document.activeElement.title || document.activeElement.textContent.trim()"))
-    order = ["Stash", "Library", "Search library", "Library settings", "Select", "Inspect Item 1, example.org",
+    order = ["Stash", "Search library", "Library settings", "Library", "Select", "Inspect Item 1, example.org",
              "Favorite Item 1", "Open original Item 1"]
     assert [name for name in reached if name in order] == order, reached
 

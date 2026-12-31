@@ -18,7 +18,7 @@ serde_json="1"
 rusqlite= {version="0.44",features= ["bundled", "functions"] }
 reqwest= {version="0.13",default-features=false,features= ["native-tls", "charset", "http2", "system-proxy", "blocking", "json"] }
 scraper="0.29"
-image= {version="0.25",default-features=false,features= ["webp", "png", "jpeg", "gif"] }
+image= {version="0.25",default-features=false,features= ["webp", "png", "jpeg", "gif", "ico"] }
 base64="0.23"
 url="2"
 rfd="0.18"
