@@ -1,5 +1,23 @@
 import Cocoa
 import WebKit
+import Vision
+
+// This branch runs before AppKit or the web renderer starts. No requests,
+// temporary screenshots, or filenames are needed for text recognition.
+if CommandLine.arguments.dropFirst().elementsEqual(["--ocr"]) {
+    let imageData = FileHandle.standardInput.readDataToEndOfFile()
+    guard !imageData.isEmpty, imageData.count <= 2_000_000 else { exit(1) }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = false
+    do {
+        try VNImageRequestHandler(data: imageData, options: [:]).perform([request])
+        for observation in request.results ?? [] {
+            if let text = observation.topCandidates(1).first { print(text.string) }
+        }
+        exit(0)
+    } catch { exit(1) }
+}
 
 // Short-lived, isolated renderer. No access to the Stash webview or browser cookies.
 let app = NSApplication.shared

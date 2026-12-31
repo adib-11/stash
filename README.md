@@ -58,6 +58,14 @@ Choose **Review page or tabs with notes…** to save just this page, its Chrome 
 
 If you move the app, click **Connect Chrome** again. Search on macOS can load the same folder from its Extensions settings. See [Chromium packaging and native host setup](docs/chromium.md) for ZIP verification, reconnect, upgrade, removal and browser support.
 
+### Search text in saved previews
+
+Open **Visual search** and choose **Index previews** for color and layout comparisons. **Index screenshot text** is a separate, optional pass. It reads existing thumbnails on-device with Apple Vision on macOS or a locally installed Tesseract with English data on Windows and Linux. No OCR engine is downloaded. Pause or close the dialog to stop after the current preview, then run again to resume or include new captures.
+
+Enter words in **Words in screenshots** and choose **Match color** or **Match this preview**. All word prefixes must match; brackets mark matching text. Small or blurry text may be missed. OCR skips saves marked private and checks addresses locally without DNS, so it cannot detect every internal hostname.
+
+Screenshot text can include sensitive information. Up to 4,096 characters per preview are stored in a separate, unencrypted local index, not added to notes or general search. Choose **Clear screenshot text** to remove that index's contents without deleting previews. Clearing the visual index also removes text. These are database deletions, not secure erasure.
+
 ## Privacy and storage
 
 Stash keeps the SQLite database, cached previews and optional models on your machine. The database and exported backups are unencrypted. Protect them like your browser history.
