@@ -128,10 +128,18 @@ pub(super) fn preview(c: &Connection, ids: &[i64]) -> R<V> {
     result["notes"] = json!(append(s(&keep, "notes"), s(&other, "notes")));
     let mut highlights = keep["highlights"].as_array().cloned().unwrap_or_default();
     for h in other["highlights"].as_array().into_iter().flatten() {
-        if let Some(existing) = highlights.iter_mut().find(|e| e["quote"] == h["quote"]) {
-            existing["annotation"] = json!(append(s(existing, "annotation"), s(h, "annotation")));
+        let mut h = h.clone();
+        // Reader versions stay with the other card, even if it goes to Trash.
+        if h["snapshot"].is_string() {
+            h["detached"] = json!(true);
+        }
+        if let Some(existing) = highlights
+            .iter_mut()
+            .find(|e| crate::highlight_key(e) == crate::highlight_key(&h))
+        {
+            existing["annotation"] = json!(append(s(existing, "annotation"), s(&h, "annotation")));
         } else {
-            highlights.push(h.clone());
+            highlights.push(h);
         }
     }
     result["highlights"] = json!(highlights);
@@ -227,6 +235,18 @@ mod tests {
         assert_ne!(target("a?b=1&b=2"), target("a?b=2&b=1"));
         assert_ne!(target("a?utm_custom=1"), target("a?utm_custom=2"));
     }
+    #[test]
+    fn merging_a_reader_quote_keeps_its_source_and_separate_annotation() {
+        let c = library();
+        c.execute_batch("UPDATE links SET data=json_set(data,'$.highlights[0].snapshot','original','$.highlights[0].source',url) WHERE id=2;").unwrap();
+        let plan = preview(&c, &[1, 2]).unwrap();
+        let highlights = &plan["result"]["highlights"];
+        assert_eq!(highlights[0]["annotation"], "first");
+        assert_eq!(highlights[1]["annotation"], "second");
+        assert_eq!(highlights[1]["source"], read(&c, 2).unwrap()["url"]);
+        assert_eq!(highlights[1]["detached"], true);
+    }
+
     #[test]
     fn explicit_preview_checked_and_trash_is_undoable() {
         let mut c = library();

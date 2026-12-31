@@ -39,6 +39,8 @@
   import Boards from "./Boards.svelte";
   import Research from "./Research.svelte";
   import Windowed from "./Windowed.svelte";
+  import Quote from "./Quote.svelte";
+  import type { Highlight } from "./highlights";
   import Reader from "./Reader.svelte";
   import PreviewQueue from "./PreviewQueue.svelte";
   import Picture from "./Picture.svelte";
@@ -52,7 +54,7 @@
     confirmTopic?: boolean;
     readerKey?: string;
     reading?: string;
-    highlights?: {quote:string; captured:number; annotation:string}[];
+    highlights?: Highlight[];
     id: number;
     url: string;
     domain: string;
@@ -545,12 +547,12 @@
     }
   }
   let copied = $state(false);
-  async function copyQuote(quote:string, captured:number) {
-    const source = current.url;
-    const attribution = [current.title || current.domain, source, "Saved " + date(captured)].join(" · ");
+  async function copyQuote({quote, captured, source = current.url}: Highlight) {
+    const card = current.url;
+    const attribution = [source === card ? current.title || current.domain : "Original source", source, "Saved " + date(captured)].join(" · ");
     try {
       await navigator.clipboard.writeText(quote.split(/\r?\n/).map(line => "> " + line).join("\n") + "\n\n" + attribution);
-      if (source===current.url) say("Quote and source copied");
+      if (card===current.url) say("Quote and source copied");
     } catch {
       error="Could not copy. Select the quote and source manually.";
     }
@@ -1228,7 +1230,7 @@
           </select>
         </label>
         {#each current.highlights ?? [] as highlight}
-          <blockquote>{highlight.quote}</blockquote>
+          <Quote {highlight} />
           <label>Annotation · {date(highlight.captured)}
             <textarea bind:value={highlight.annotation}></textarea>
           </label>
@@ -1278,9 +1280,9 @@
     {#if current.highlights?.length}
       <h3>Highlights</h3>
       {#each current.highlights as highlight}
-        <blockquote>{highlight.quote}</blockquote>
+        <Quote {highlight} />
         <small>Saved {date(highlight.captured)}</small>
-        <button class="ghost" onclick={() => copyQuote(highlight.quote, highlight.captured)}>Copy with source</button>
+        <button class="ghost" onclick={() => copyQuote(highlight)}>Copy with source</button>
         {#if highlight.annotation}<p>{highlight.annotation}</p>{/if}
       {/each}
     {/if}
@@ -1372,7 +1374,7 @@
     <p>{plan.result.favorite ? "Favorite · " : ""}{plan.keep.collection || "No collection"} · {plan.result.tags || "No tags"}</p>
     <p style="white-space: pre-wrap">{plan.result.notes || "No notes"}</p>
     {#each plan.result.highlights ?? [] as highlight}
-      <blockquote>{highlight.quote}</blockquote>
+      <Quote {highlight} />
       <p style="white-space: pre-wrap">{highlight.annotation}</p>
     {/each}
     {#if plan.same}
@@ -1435,7 +1437,7 @@
       <Command />Shortcuts and saved searches
     </button>
   {:else if mode === "Offline reader"}
-    <Reader id={current.id ?? 0} title={current.title || current.url || ""} highlights={current.highlights} />
+    <Reader id={current.id ?? 0} title={current.title || current.url || ""} changed={() => refresh()} />
   {:else if mode === "Network access"}
     <p>When online, Stash visits saved sites and image hosts for previews. Offline mode waits for active work to finish, blocks new previews, website launches and model downloads, and stays on after restart.</p>
     <p>Local search, edits and backups still work. Browser extensions have separate screenshot settings. Resume to process queued links.</p>
@@ -1549,7 +1551,7 @@
       {modKey}N saves one or more links. {modKey}K focuses search.
     </p>
     <p>
-      Filter with site:example.org, tag:design, type:video, topic:art, collection:work or note:idea. Combine these with has:code, is:tracking, has:highlights, is:unread, is:reading, is:read, is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
+      Use ocr:launch for already indexed screenshot text or reader:launch for saved articles. Filter with site:example.org, tag:design, type:video, topic:art, collection:work or note:idea. Combine these with has:code, is:tracking, has:highlights, is:unread, is:reading, is:read, is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
       field to combine keyword matches with local similarity. Keyword search still works when the model is unavailable.
     </p>
     <p>

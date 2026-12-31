@@ -221,6 +221,10 @@ impl Report {
                     return Err("Malformed saved highlight".into());
                 }
                 d["highlights"] = item["highlights"].clone();
+                if rows.iter().any(|h| h["snapshot"].is_string()) {
+                    let versions = super::reader::versions(c, s(&d, "readerKey"))?;
+                    super::reader::check_highlights(&mut d, &versions);
+                }
             }
             if item["favorite"].is_boolean() {
                 d["favorite"] = item["favorite"].clone()
