@@ -84,7 +84,7 @@ async function review(scope) {
       rows.append(label);
     }
     count();
-    markSaved(labels);
+    void markSaved(labels); // It reports its own errors. Do not hold up the review.
   } catch (error) {
     status.textContent = error.message;
   } finally {
