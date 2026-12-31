@@ -174,7 +174,18 @@ fn store(c: &mut Connection, table: &str, id: i64, raw: &str, bytes: &[u8]) -> R
     tx.commit().map_err(err)
 }
 
-fn migrate_one(c: &mut Connection, table: &str, after: i64) -> R<Option<i64>> {
+#[derive(Default)]
+struct LastPicture {
+    raw: String,
+    packed: Option<Vec<u8>>,
+}
+
+fn migrate_one(
+    c: &mut Connection,
+    table: &str,
+    after: i64,
+    last: &mut LastPicture,
+) -> R<Option<i64>> {
     let sql = format!(
         "SELECT id,thumb FROM {table} INDEXED BY pending_{table}_pictures
             WHERE id>? AND thumb GLOB '{JPEG}*' AND octet_length(thumb)<{MAX}
@@ -191,8 +202,12 @@ fn migrate_one(c: &mut Connection, table: &str, after: i64) -> R<Option<i64>> {
     let Some((id, raw)) = row else {
         return Ok(None);
     };
-    if let Some(bytes) = pack(&raw) {
-        store(c, table, id, &raw, &bytes)?
+    if raw != last.raw {
+        last.packed = pack(&raw);
+        last.raw = raw;
+    }
+    if let Some(bytes) = &last.packed {
+        store(c, table, id, &last.raw, bytes)?;
     }
     Ok(Some(id))
 }
@@ -264,10 +279,11 @@ fn pass(c: &mut Connection) -> R<()> {
     collect(c)?;
     let dir = PathBuf::from(c.path().ok_or("Missing library path")?);
     let dir = dir.parent().ok_or("Missing library directory")?;
+    let mut last_picture = LastPicture::default();
     for table in ["links", "trash"] {
         let mut last = 0;
         while previews::limit(dir) > 0 {
-            let Some(id) = migrate_one(c, table, last)? else {
+            let Some(id) = migrate_one(c, table, last, &mut last_picture)? else {
                 break;
             };
             last = id;
@@ -328,7 +344,10 @@ mod tests {
         c.execute_batch("INSERT INTO visual VALUES(1,x'01',x'02'); PRAGMA user_version=5;")
             .unwrap();
         migrate(&mut c).unwrap();
-        assert_eq!(migrate_one(&mut c, "links", 0).unwrap(), Some(1));
+        assert_eq!(
+            migrate_one(&mut c, "links", 0, &mut LastPicture::default()).unwrap(),
+            Some(1)
+        );
         let marker = thumb(&c, 1);
         assert!(marker.starts_with("pic:"));
         assert_eq!(thumb(&c, 2), raw);
