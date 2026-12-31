@@ -31,9 +31,13 @@ runs:
         echo "STASH_LLAMA_DIR=$dir" >> "$GITHUB_ENV"
     - run: python tests/smoke.py "$APP"
       shell: bash
-    - name: Launch the app
+    - name: Launch the app and verify the installed AI engine in parallel
       shell: bash
       run: |
+        # Keep model setup and its database separate from the launched app.
+        STASH_TEST_DATA="$RUNNER_TEMP/engine-test" "$TEST_BINARY" --ignored --exact ai::tests::setup_end_to_end --nocapture &
+        engine_pid=$!
+        trap 'kill "$engine_pid" 2>/dev/null || true' EXIT
         python -m venv "$RUNNER_TEMP/venv"
         py=$RUNNER_TEMP/venv/bin/python
         if [ "$RUNNER_OS" = Windows ]; then py=$RUNNER_TEMP/venv/Scripts/python.exe; fi
@@ -44,9 +48,8 @@ runs:
         else
           "$py" tests/launch.py "$APP" screen.png
         fi
-    - name: Set up AI and summarize a link with the installed engine
-      shell: bash
-      run: '"$TEST_BINARY" --ignored --exact ai::tests::setup_end_to_end --nocapture'
+        wait "$engine_pid"
+        trap - EXIT
     - uses: actions/upload-artifact@v7
       if: always()
       with:

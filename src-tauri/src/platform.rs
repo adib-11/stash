@@ -3,6 +3,10 @@ use std::{env, path::PathBuf, process::Command};
 
 const HOST: &str = "local.adib.stash";
 pub fn root() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = env::var_os("STASH_TEST_DATA") {
+        return PathBuf::from(dir).join(HOST);
+    }
     dirs::data_local_dir()
         .expect("User data directory unavailable")
         .join(HOST)

@@ -7,7 +7,7 @@ git diff --no-renames --name-only -z HEAD^1 HEAD > "$files"
 mode=web
 while IFS= read -r -d '' file; do
   case "$file" in
-    src/*|index.html|*.md) ;;
+    src/*|tests/capture.mjs|tests/discovery.mjs|index.html|*.md) ;;
     src-tauri/src/bench.rs|src-tauri/src/library.rs|src-tauri/src/main.rs|src-tauri/src/ai.rs|src-tauri/src/previews.rs|src-tauri/src/chromium.rs)
       mode=native ;;
     *) mode=package; break ;;
