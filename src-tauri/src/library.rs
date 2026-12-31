@@ -640,7 +640,7 @@ fn groups(c: &Connection) -> R<Vec<(String, i64)>> {
     rows.collect::<Result<_, _>>().map_err(err)
 }
 
-fn retry_limit(ai: bool) -> i64 {
+pub(super) fn retry_limit(ai: bool) -> i64 {
     if ai {
         1
     } else {
