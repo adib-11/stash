@@ -43,13 +43,20 @@ fn db() -> R<Connection> {
 }
 fn init(mut c: Connection) -> R<Connection> {
     library::register_search(&c)?;
+    // Another worker may be upgrading a large library.
+    c.busy_timeout(Duration::from_secs(120)).map_err(err)?;
+    migrate(&mut c)?;
     c.busy_timeout(Duration::from_secs(5)).map_err(err)?;
-    if schema_version(&c)? == 5
+    Ok(c)
+}
+fn migrate(c: &mut Connection) -> R<()> {
+    if schema_version(c)? == 5
         && c.table_exists(None, "reader_versions").map_err(err)?
         && c.table_exists(None, "filing_rules").map_err(err)?
-        && library::vectors_current(&c, ai::embedding_model())?
+        && library::vectors_current(c, ai::embedding_model())?
+        && c.table_exists(None, "vectors").map_err(err)?
     {
-        return Ok(c);
+        return Ok(());
     }
     let tx = c
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -88,11 +95,13 @@ fn init(mut c: Connection) -> R<Connection> {
     .map_err(err)?;
     tx.execute_batch(reader::SETUP).map_err(err)?;
     library::migrate_vectors(&tx, ai::embedding_model())?;
+    if !tx.table_exists(None, "vectors").map_err(err)? {
+        tx.execute_batch(library::COPY_VECTORS).map_err(err)?;
+    }
     if schema_version(&tx)? < 5 {
         library::index_fields(&tx)?;
     }
-    tx.commit().map_err(err)?;
-    Ok(c)
+    tx.commit().map_err(err)
 }
 fn schema_version(c: &Connection) -> R<i64> {
     match c

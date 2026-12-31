@@ -13,6 +13,28 @@ pub(super) fn vectors_current(c: &Connection, model: &str) -> R<bool> {
     .map_err(err)
 }
 
+// A links row stores its picture before its vector, so reading vectors there also
+// reads every picture. An index on (id,vec) spills each vector to its own page and
+// stays about ten times slower than this copy. links.vec remains the source, and
+// the triggers also run when an older version writes to the library.
+pub(super) const COPY_VECTORS: &str = "
+CREATE TABLE vectors(id INTEGER PRIMARY KEY,vec BLOB NOT NULL);
+INSERT INTO vectors SELECT id,vec FROM links WHERE typeof(vec)='blob' ORDER BY id;
+CREATE TRIGGER vector_insert AFTER INSERT ON links WHEN typeof(new.vec)='blob' BEGIN
+    INSERT INTO vectors VALUES(new.id,new.vec);
+END;
+CREATE TRIGGER vector_update AFTER UPDATE OF vec ON links WHEN new.vec IS NOT old.vec BEGIN
+    DELETE FROM vectors WHERE id=old.id;
+    INSERT INTO vectors SELECT new.id,new.vec WHERE typeof(new.vec)='blob';
+END;
+CREATE TRIGGER vector_delete AFTER DELETE ON links BEGIN
+    DELETE FROM vectors WHERE id=old.id;
+END;";
+/// Leaves the library as version 0.4.0 wrote it.
+#[cfg(test)]
+pub(super) const DROP_VECTORS: &str = "DROP TRIGGER vector_insert; DROP TRIGGER vector_update;
+    DROP TRIGGER vector_delete; DROP TABLE vectors;";
+
 pub(super) fn pack(values: &[f32]) -> rusqlite::types::Value {
     if values.is_empty() || !values.iter().all(|x| x.is_finite()) {
         return Value::Text("[]".to_owned());
@@ -848,13 +870,15 @@ impl Matches {
         Ok((total as usize, hits))
     }
 
+    fn vectors(&self) -> String {
+        format!(
+            "SELECT cards.id,revision,(SELECT vec FROM vectors WHERE vectors.id=cards.id) {}",
+            self.from
+        )
+    }
+
     fn nearest(self, c: &Connection, vector: &[f32]) -> R<(usize, Vec<Hit>)> {
-        let mut sql = c
-            .prepare(&format!(
-                "SELECT cards.id,revision,(SELECT vec FROM links WHERE links.id=cards.id) {}",
-                self.from
-            ))
-            .map_err(err)?;
+        let mut sql = c.prepare(&self.vectors()).map_err(err)?;
         let mut rows = sql.query(params_from_iter(self.args)).map_err(err)?;
         let mut hits = Vec::with_capacity(31);
         while let Some(r) = rows.next().map_err(err)? {
@@ -1560,6 +1584,45 @@ mod tests {
             read_page(&c, &Request::default(), &[1.], false).unwrap()["total"],
             0
         );
+    }
+
+    #[test]
+    fn semantic_scan_never_reads_table_rows() {
+        let c = fixture(3);
+        c.execute_batch("UPDATE links SET vec=x'0000803f'").unwrap();
+        c.execute_batch(super::DROP_VECTORS).unwrap();
+        let c = init(c).unwrap();
+        for req in [
+            Request::default(),
+            Request {
+                favorites: true,
+                kind: "Website".into(),
+                group: "Design".into(),
+                ..Default::default()
+            },
+        ] {
+            let matches = super::Matches::new(&c, &req);
+            let plan = c
+                .prepare(&format!("EXPLAIN QUERY PLAN {}", matches.vectors()))
+                .unwrap()
+                .query_map(rusqlite::params_from_iter(&matches.args), |r| {
+                    r.get::<_, String>(3)
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert!(plan.iter().any(|x| x.contains(" vectors ")), "{plan:?}");
+            assert!(!plan.iter().any(|x| x.contains(" links")), "{plan:?}");
+        }
+        let ids = || read_page(&c, &Request::default(), &[1.], false).unwrap()["ids"].clone();
+        assert_eq!(ids(), json!([3, 2, 1]));
+        c.execute_batch(
+            "UPDATE links SET vec=x'00000040' WHERE id=1; UPDATE links SET vec='' WHERE id=2;",
+        )
+        .unwrap();
+        assert_eq!(ids(), json!([1, 3]));
+        c.execute_batch("DELETE FROM links WHERE id=3; UPDATE links SET vec=x'0000803f' WHERE id=2; INSERT INTO links(data,vec) VALUES('{}',x'00004040');").unwrap();
+        assert_eq!(ids(), json!([4, 1, 2]));
     }
 
     #[test]

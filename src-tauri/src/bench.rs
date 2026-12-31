@@ -127,6 +127,12 @@ fn library_scale() {
             measure(&mut out, "semantic page (no model)", || {
                 assert_eq!(library::benchmark_page(&c, "", &query), 30)
             });
+            c.execute_batch(library::DROP_VECTORS).unwrap();
+            let start = Instant::now();
+            c = init(c).unwrap();
+            let elapsed = start.elapsed();
+            println!("copy vectors: {elapsed:?}");
+            out["copy vectors"] = json!({"once_ms":elapsed.as_secs_f64()*1e3});
             let keys: Vec<_> = (1..=12).map(|id| (id, 1)).collect();
             measure(&mut out, "12 previews", || {
                 assert_eq!(picture_batch(&c, &keys).unwrap().len(), 12)

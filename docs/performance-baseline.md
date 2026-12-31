@@ -78,7 +78,7 @@ Launch ends when the mounted interface makes its first backend call, before card
 
 ## Causes
 
-- **Semantic search.** `Matches::nearest` (`src-tauri/src/library.rs:854`) reads every vector from `links`. The table declares `thumb` before `vec` (`src-tauri/src/main.rs:62`), so SQLite walks each picture's overflow pages to reach the vector. Reading the same 10k vectors took 188 ms with pictures and 12.8 ms after removing them. At 50k and above the file is also a large share of memory or bigger than it. Keeping vectors in their own table should remove most of this.
+- **Semantic search.** `Matches::nearest` (`src-tauri/src/library.rs:854`) reads every vector from `links`. The table declares `thumb` before `vec` (`src-tauri/src/main.rs:62`), so SQLite walks each picture's overflow pages to reach the vector. Reading the same 10k vectors took 188 ms with pictures and 12.8 ms after removing them. At 50k and above the file is also a large share of memory or bigger than it. See the follow-up below.
 - **Restoring pictures.** `save` (`src-tauri/src/main.rs:379`) decodes, resizes and encodes every picture again. The same restore without pictures took 1.8 s instead of 51.5 s.
 - **Warm launch.** Not isolated. Library size made little difference, so the time is probably process and WebKit startup, not storage.
 - **Favorite.** With 48 cards the time is the wait for the next 60 Hz frame. With 100k cards loaded, the click also rebuilds the whole list before painting (`src/App.svelte:539` and the refresh at `src/App.svelte:221`). The mock's own JSON work was 16 to 20 ms of that in a separate run, so the app's share is smaller than the figure suggests.
@@ -86,3 +86,16 @@ Launch ends when the mounted interface makes its first backend call, before card
 ## Not measured
 
 Cold launch, save feedback in the interface, model inference, launch at 100, 1k and 50k, real captures, scrolling and clicks inside the app's own WebKit view, and any system other than this Mac.
+
+## Follow-up: semantic search
+
+The `vectors` table now holds a copy of every vector, kept current by triggers on `links`. Timed on the same Mac on the same day, still busy with other builds, with one-minute load averages from 5 to 19. Runs were not repeated, so treat the ratios as approximate.
+
+| | 10k | 50k | 100k |
+|---|---|---|---|
+| Before, p50 / p95 | 89 / 99 ms | 2025 / 8367 ms | 11110 / 13572 ms |
+| After, p50 / p95 | 21 / 23 ms | 87 / 109 ms | 137 / 296 ms |
+| Database growth | 21 MB | 103 MB | 205 MB |
+| One-time copy | 0.3 s | 8.9 s | 15.6 s |
+
+The scan is under 300 ms at every size, but embedding the query is still not included. A covering index on `links(id,vec)` was tried first. It took 783 ms p50 at 100k and 468 MB, because a vector is too large to stay inside an index entry. Add and favorite commands showed no difference beyond noise in six alternating runs at 1k.
