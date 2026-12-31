@@ -48,7 +48,13 @@ def owned():
         pids |= more
     if MAC:
         owners = {responsible(a.pid) for a in apps}
-        pids |= {p for p, (_, name) in table.items() if "com.apple.WebKit" in name and p not in before and responsible(p) in owners}
+        # An unrelated Playwright WebKit can share the test runner's responsible PID.
+        # Stash loads the system framework, never Playwright's Development build.
+        pids |= {
+            p for p, (_, name) in table.items()
+            if "com.apple.WebKit" in name and not name.endswith(".Development")
+            and p not in before and responsible(p) in owners
+        }
     return {p: Path(table[p][1]).name for p in pids if p in table}
 
 

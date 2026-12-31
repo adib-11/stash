@@ -72,7 +72,7 @@
   {/if}
   <p role="status">{status}</p>
   {#if error}<p role="alert">{error}</p>{/if}
-  <small>A website’s own rule replaces the setting for all other websites. Rules match the saved address. Subdomains need their own rule. Links that redirect to a limited site are not followed, but other sites can still load content from one. A running browser preview stops, while other requests already running may finish. Opening a link yourself and browser extension screenshots are not affected.</small>
+  <small>A website’s own rule replaces the setting for all other websites. Rules match the saved address. Subdomains need their own rule. Stash checks server redirects before opening a preview. Other pages can still load content from a limited site. On Windows and Linux, page scripts can also redirect a preview there. A running browser preview stops, while other requests already running may finish. Opening a link yourself and browser extension screenshots are not affected.</small>
 </section>
 <style>
   section { border: 0; border-top: 1px solid currentColor; border-radius: 0; background: none; box-shadow: none; overflow: visible; margin-top: 1.4rem; padding-top: .8rem; }

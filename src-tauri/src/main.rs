@@ -1047,6 +1047,14 @@ fn video_facts(u: &Url, v: &V) -> Vec<String> {
     facts
 }
 
+// Video pages are loaded after the embed request. Rules may have changed in between.
+fn video_page(u: &Url) -> Result<Vec<u8>, Fail> {
+    if !with_reader(|c| enrichment::allowed(c, u, false)).map_err(|_| Fail::Retry)? {
+        return Err(Fail::Rule);
+    }
+    fetch_page(u.clone(), PAGE_BYTES, Some(false)).map(|(bytes, _)| bytes)
+}
+
 fn metadata(u: &Url, video: bool) -> PageMetadata {
     if let Some(id) = previews::status(u) {
         return previews::post(&id);
@@ -1056,14 +1064,26 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
         api.query_pairs_mut()
             .append_pair("url", u.as_str())
             .append_pair("format", "json");
-        if let Some(v) = fetch(api, 50000)
+        if !with_reader(|c| enrichment::follows(c, u, &api, false)).map_err(|_| Fail::Retry)? {
+            return Err(Fail::Rule);
+        }
+        let embed = fetch_page(api, 50000, Some(false));
+        if matches!(embed, Err(Fail::Rule)) {
+            return Err(Fail::Rule);
+        }
+        if let Some(v) = embed
             .ok()
+            .map(|(bytes, _)| bytes)
             .and_then(|b| serde_json::from_slice::<V>(&b).ok())
         {
             let mut facts = video_facts(u, &v);
-            if let Ok(page) = fetch(u.clone(), 1500000) {
-                let page = Html::parse_document(&String::from_utf8_lossy(&page));
-                source::video(&mut facts, &page, u);
+            match video_page(u) {
+                Ok(page) => {
+                    let page = Html::parse_document(&String::from_utf8_lossy(&page));
+                    source::video(&mut facts, &page, u);
+                }
+                Err(Fail::Rule) => return Err(Fail::Rule),
+                Err(_) => {} // The embed still provides usable metadata.
             }
             return Ok((
                 s(&v, "title").into(),
@@ -1256,6 +1276,9 @@ fn fetch_candidate(
 
 fn load_page(url: &Url, video: bool) -> (PageMetadata, String) {
     let page = metadata(url, video);
+    if matches!(page, Err(Fail::Rule)) {
+        return (page, String::new());
+    }
     let mut pic = page
         .as_ref()
         .ok()

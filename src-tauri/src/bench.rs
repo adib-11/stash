@@ -451,6 +451,13 @@ fn limited_retries_and_refused_redirects_leave_the_queue() {
     let held = (1, 0, 0, "rule".to_owned());
     let loaded = (1, 0, 0, String::new());
     assert_eq!(rows(&c), [held.clone(), held, loaded.clone()]);
+    // An optional video page must honor both a new rule and a redirect.
+    for url in [
+        "http://refused.test/watch",
+        "http://video.test/watch?to=refused.test",
+    ] {
+        assert_eq!(video_page(&clean(url).unwrap()), Err(Fail::Rule));
+    }
     assert_eq!(mock::seen("refused.test").total, 0);
     assert!(!previews::busy().contains(&"entry.test".to_owned()));
     // Only the links that still lack a page are queued again.
