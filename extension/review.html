@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Save to Stash</title>
+<style>
+  :root { color-scheme:light dark; font:14px/1.45 system-ui; }
+  body { margin:22px; }
+  h1 { font-size:20px; margin:0 0 .4em; }
+  .actions { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  button,input,textarea { font:inherit; border:1px solid #89898977; border-radius:8px; padding:7px 10px; }
+  button:enabled { cursor:pointer; }
+  button[aria-pressed=true] { border-color:#4670dd; background:#4670dd20; }
+  fieldset { margin:0; padding:0; border:0; min-width:0; }
+  #rows { max-height:31vh; overflow:auto; margin:12px 0; border-block:1px solid #89898966; }
+  #rows label { display:flex; gap:8px; align-items:start; padding:8px 0; overflow-wrap:anywhere; }
+  small { display:block; opacity:.8; unicode-bidi:plaintext; }
+  input[type=text],textarea { box-sizing:border-box; display:block; width:100%; margin:4px 0 12px; resize:vertical; }
+  #save { background:#284fc0; color:white; font-weight:600; }
+  #save:disabled { opacity:.6; }
+  #status { margin-top:12px; }
+</style>
+<h1>Save to Stash</h1>
+<fieldset id="controls" disabled>
+  <div class="actions">
+    <button id="page">This page</button>
+    <button id="group">Tab group</button>
+    <button id="window">This window</button>
+  </div>
+  <p>Group and window need temporary tab access. Review the captured links below. Stash may fetch previews later.</p>
+  <div id="rows"></div>
+  <label>Collection<input type="text" id="collection" maxlength="120" placeholder="Project name or leave blank for filing rules"></label>
+  <label>Notes for new links<textarea rows="2" id="notes" maxlength="2000"></textarea></label>
+  <div class="actions">
+    <button id="save">Save</button>
+    <span>Existing links stay unchanged.</span>
+  </div>
+</fieldset>
+<div role="status" id="status"></div>
+<script type="module" src="review.js"></script>
+</html>

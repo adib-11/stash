@@ -11,6 +11,12 @@ chrome.runtime.onInstalled.addListener(async () => {
       id: "url", title: "Save URL only to Stash", contexts: ["action", "page"],
     });
     chrome.contextMenus.create({
+      id: "review", title: "Review page or tabs with notes…", contexts: ["action", "page"],
+    });
+    chrome.contextMenus.create({
+      id: "image", title: "Save image URL to Stash", contexts: ["image"],
+    });
+    chrome.contextMenus.create({
       id: "reader", title: "Save article text offline", contexts: ["action", "page"],
     });
     chrome.contextMenus.create({
@@ -28,7 +34,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     await chrome.storage.local.set({ screenshots: info.checked });
     await chrome.action.setTitle({ title: tip(info.checked) });
   } else if (tab && (!info.pageUrl || info.pageUrl === tab.url)) {
-    await save(tab, info.menuItemId, info.selectionText);
+    await save(tab, info.menuItemId, info.selectionText, info.srcUrl);
   }
 });
 chrome.action.onClicked.addListener((tab) => save(tab, "page"));
@@ -39,12 +45,34 @@ async function requireSameTab(tab) {
     throw new Error("Tab changed. Try again.");
 }
 
-async function save(tab, mode, selection) {
+async function review({ id, windowId, url, title, groupId, incognito }) {
+  // Avoid putting potentially sensitive URLs in extension history.
+  const token = crypto.randomUUID();
+  await chrome.storage.session.set({ [token]: { id, windowId, url, title, groupId, incognito } });
+  try {
+    await chrome.windows.create({
+      type: "popup", url: chrome.runtime.getURL("review.html#" + token),
+      width: 510, height: 680, incognito: !!incognito,
+    });
+  } catch (error) {
+    await chrome.storage.session.remove(token);
+    throw error;
+  }
+}
+
+async function save(tab, mode, selection, srcUrl) {
   const badge = (text) => chrome.action.setBadgeText({ tabId: tab.id, text });
   try {
     if (!/^https?:\/\//.test(tab.url)) throw new Error("Open a website first");
     const item = { url: tab.url };
-    if (mode === "selection") {
+    if (mode === "review") {
+      await requireSameTab(tab);
+      return await review(tab);
+    }
+    if (mode === "image") {
+      if (!/^https?:\/\//.test(srcUrl)) throw new Error("Choose an HTTP or HTTPS image.");
+      item.url = srcUrl;
+    } else if (mode === "selection") {
       if (!selection?.trim()) throw new Error("Select some text first");
       item.title = tab.title;
       if (selection.length > 12000) throw new Error("Select up to 12,000 characters.");

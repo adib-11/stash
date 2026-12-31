@@ -22,12 +22,33 @@ db = base / "local.adib.stash/library.sqlite"
 if db.exists():
     raise RuntimeError("Use a fresh CI account or an isolated home directory")
 icon = base64.b64encode((ROOT / "extension/icon.png").read_bytes()).decode()
-for url in ["https://example.org", "https://example.org/?utm_source=demo", "https://example.com"]:
-    body = json.dumps({"url": url, "capture": "data:image/png;base64," + icon}).encode()
+
+
+def send(message):
+    body = json.dumps(message).encode()
     raw = subprocess.check_output([binary, origin], input=struct.pack("=I", len(body)) + body, timeout=20)
     assert struct.unpack("=I", raw[:4])[0] == len(raw) - 4
-    assert json.loads(raw[4:]) == {"error": None}
+    return json.loads(raw[4:])
+
+
+for url in ["https://example.org", "https://example.org/?utm_source=demo", "https://example.com"]:
+    assert send({"url": url, "capture": "data:image/png;base64," + icon}) == {"error": None}
 with sqlite3.connect(db) as conn:
     assert conn.execute("SELECT count(*) FROM links WHERE length(thumb)>100").fetchone() == (2,)
     assert conn.execute("SELECT count(*) FROM links").fetchone() == (2,)
 print("Two unique links and their images persisted")
+
+
+batch = {
+    "collection": "Design",
+    "notes": "বাংলা",
+    "tabs": [{"url": "https://example.org"}, {"url": "https://example.com/design", "title": "Design"}],
+}
+assert send(batch) == {"saved": 1, "duplicates": 1}
+assert send(batch) == {"saved": 0, "duplicates": 2}
+with sqlite3.connect(db) as conn:
+    row = conn.execute("SELECT data FROM links WHERE url=?", ("https://example.com/design",)).fetchone()
+    data = json.loads(row[0])
+    assert data["collection"] == "Design" and data["notes"] == "বাংলা"
+    assert conn.execute("SELECT count(*) FROM links").fetchone() == (3,)
+print("Reviewed tabs saved together without overwriting an existing link")

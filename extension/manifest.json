@@ -10,6 +10,7 @@
     "storage",
     "nativeMessaging"
   ],
+  "optional_permissions": ["tabs"],
   "action": {
     "default_title": "Save page and visible screenshot to Stash. Right-click for options."
   },
