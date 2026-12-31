@@ -2,7 +2,7 @@ use super::{db, err, json, library::Request, now, params, read, s, Connection, R
 
 // Keep removed rows out of the active indexes, background queues and backups.
 // Restoring assigns a fresh id so a late preview cannot overwrite the restored link.
-fn prepare(c: &Connection) -> R<()> {
+pub(super) fn prepare(c: &Connection) -> R<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS trash(
         id INTEGER PRIMARY KEY,url TEXT,data TEXT,thumb TEXT,stage INTEGER,
