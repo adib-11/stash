@@ -18,7 +18,7 @@ class ChromiumTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.source = self.root / "extension"
         self.source.mkdir()
-        for name in ("icon.png", "manifest.json", "review.html", "review.js", "save.js", "tabs.js"):
+        for name in ("icon.png", "manifest.json", "region.js", "review.html", "review.js", "save.js", "tabs.js"):
             shutil.copyfile(ROOT / "extension" / name, self.source / name)
         shutil.copyfile(ROOT / "extension-id", self.root / "extension-id")
 

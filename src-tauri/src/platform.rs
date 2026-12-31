@@ -76,11 +76,12 @@ pub fn llama(embedding: bool) -> Option<Command> {
 pub fn export_extension() -> R<()> {
     let dir = root().join("Stash Extension");
     fs::create_dir_all(&dir).map_err(err)?;
-    let files: [(&str, &[u8]); 6] = [
+    let files: &[(&str, &[u8])] = &[
         (
             "manifest.json",
             include_bytes!("../../extension/manifest.json"),
         ),
+        ("region.js", include_bytes!("../../extension/region.js")),
         ("save.js", include_bytes!("../../extension/save.js")),
         ("review.html", include_bytes!("../../extension/review.html")),
         ("review.js", include_bytes!("../../extension/review.js")),
