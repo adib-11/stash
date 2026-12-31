@@ -115,6 +115,7 @@
 >
   {#each visible as i (items[i].id)}
     <article
+      data-resource-id={items[i].id}
       aria-posinset={i + 1}
       aria-setsize={total}
       style:width={layout.cell + "px"}
