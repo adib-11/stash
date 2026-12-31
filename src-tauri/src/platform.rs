@@ -1,5 +1,9 @@
 use super::*;
-use std::{env, path::PathBuf, process::Command};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 const HOST: &str = "local.adib.stash";
 fn default_root() -> R<PathBuf> {
@@ -261,7 +265,7 @@ pub fn connect() -> R<()> {
         Some(image) => image.into(),
         None => env::current_exe().map_err(err)?,
     };
-    fs::write(&file,json!({"name":HOST,"description":"Stash bookmark capture","path":exe,"type":"stdio","allowed_origins":origins()}).to_string()).map_err(err)?;
+    write_host_manifest(&file, &exe, &origins())?;
     #[cfg(windows)]
     {
         let key = format!(r"HKCU\Software\Google\Chrome\NativeMessagingHosts\{HOST}");
@@ -278,9 +282,42 @@ pub fn connect() -> R<()> {
     Ok(())
 }
 
+fn write_host_manifest(file: &Path, exe: &Path, allowed: &[String]) -> R<()> {
+    let mut draft = tempfile::NamedTempFile::new_in(file.parent().ok_or("Missing host directory")?)
+        .map_err(err)?;
+    serde_json::to_writer(
+        draft.as_file_mut(),
+        &json!({"name":HOST,"description":"Stash bookmark capture","path":exe,
+                "type":"stdio","allowed_origins":allowed}),
+    )
+    .map_err(err)?;
+    draft.persist(file).map_err(err)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reconnect_replaces_native_host_path_after_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(format!("{HOST}.json"));
+        let original = dir.path().join("Stash").join("stash");
+        let moved = dir.path().join("Moved Stash").join("stash");
+        let allowed = [format!(
+            "chrome-extension://{}/",
+            include_str!("../../extension-id").trim()
+        )];
+        for location in [original, moved] {
+            write_host_manifest(&file, &location, &allowed).unwrap();
+            let manifest: V = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            assert_eq!(manifest["name"], HOST);
+            assert_eq!(manifest["type"], "stdio");
+            assert_eq!(manifest["path"], json!(location));
+            assert_eq!(manifest["allowed_origins"], json!(allowed));
+        }
+    }
+
     #[test]
     fn only_the_computer_battery_counts() {
         let dir = tempfile::tempdir().unwrap();

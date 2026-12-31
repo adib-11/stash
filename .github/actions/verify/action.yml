@@ -31,6 +31,10 @@ runs:
         echo "STASH_LLAMA_DIR=$dir" >> "$GITHUB_ENV"
     - run: python tests/smoke.py "$APP"
       shell: bash
+    - name: Verify upgrade from v0.6.0 and recovery
+      if: runner.os != 'Windows'
+      shell: bash
+      run: python tests/upgrade.py "$APP" --released-baseline
     - name: Launch the app and verify the installed AI engine in parallel
       shell: bash
       run: |
