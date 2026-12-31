@@ -224,3 +224,51 @@ pub async fn install(app: AppHandle, version: String, progress: Channel<Progress
     *installed = true;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+
+    async fn synthetic_download(response: &'static [u8], limit: u64) -> R<Vec<u8>> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            assert!(stream.read(&mut request).unwrap() > 0);
+            stream.write_all(response).unwrap();
+        });
+        let result = download(
+            &Client::new(),
+            url,
+            limit,
+            Duration::from_secs(2),
+            |_, _| {},
+        )
+        .await;
+        server.join().unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn update_download_rejects_oversize_and_truncated_payloads() {
+        const COMPLETE: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndata";
+        const TRUNCATED: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\ndata";
+        const CHUNKED: &[u8] =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nda\r\n2\r\nta\r\n0\r\n\r\n";
+        assert_eq!(synthetic_download(COMPLETE, 4).await.unwrap(), b"data");
+        assert!(synthetic_download(COMPLETE, 3)
+            .await
+            .unwrap_err()
+            .contains("size limit"));
+        assert!(synthetic_download(CHUNKED, 3)
+            .await
+            .unwrap_err()
+            .contains("size limit"));
+        assert!(synthetic_download(TRUNCATED, 5).await.is_err());
+    }
+}
