@@ -2,7 +2,7 @@
 
 Design only. Local-only remains the default: no account, journal or network
 required. Do not wire this model into Stash. Run the synthetic offline tests
-from the repository root with `node --test tests/sync/model.test.mjs`.
+from the repository root with `node --test tests/sync.mjs`.
 
 ## Identity and revisions
 

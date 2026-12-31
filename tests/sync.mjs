@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { append, checkpoint, merge, read, recover } from './model.mjs';
+import { append, checkpoint, merge, read, recover } from './sync/model.mjs';
 
 const url = 'https://example.test/story';
 const base = append([], 'desktop', url, 'share', 'Story');
