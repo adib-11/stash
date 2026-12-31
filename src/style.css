@@ -880,3 +880,16 @@ aside button { text-decoration: underline; }
   background: var(--soft);
   box-shadow: inset 3px 0 var(--orange);
 }
+
+.source-facts {
+  margin-block: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--soft);
+  overflow-wrap: anywhere;
+}
+.source-facts ul {
+  margin: 6px 0 0;
+  padding-inline-start: 18px;
+  line-height: 1.5;
+}

@@ -206,8 +206,24 @@ fn give_up(c: &Connection, id: i64, u: &Url, f: Fail) -> R<()> {
 }
 /// Fills an empty title or description, then queues the category, embedding and summary again.
 fn fill(c: &Connection, id: i64, title: &str, description: &str) -> R<()> {
+    fill_details(c, id, title, description, None)
+}
+fn fill_details(
+    c: &Connection,
+    id: i64,
+    title: &str,
+    description: &str,
+    facts: Option<(Vec<String>, i64)>,
+) -> R<()> {
     let mut d = read(c, id)?;
     let mut changed = false;
+    if let Some((details, stamp)) = facts {
+        if !details.is_empty() || d.get("facts").is_some() {
+            d["facts"] = json!(details);
+            d["factsDate"] = json!(stamp);
+            changed = true;
+        }
+    }
     for (k, v) in [
         ("title", short(title, 240)),
         ("description", short(description, 600)),
@@ -1193,8 +1209,7 @@ fn loaded(
                 [id],
             )
             .map_err(err)?;
-            fill(&tx, id, &title, &description)?;
-            tx.execute("UPDATE links SET data=json_set(data,'$.facts',json(?),'$.factsDate',?) WHERE id=? AND (? OR json_type(data,'$.facts') IS NOT NULL)",params![json!(facts).to_string(),now,id,!facts.is_empty()]).map_err(err)?;
+            fill_details(&tx, id, &title, &description, Some((facts, now)))?;
         }
         Err(Fail::Retry) if postpone(&tx, id, now)? => {}
         Err(f) => {
