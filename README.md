@@ -50,7 +50,9 @@ AI needs a processor with AVX2 on Windows, Linux and Intel Macs (most computers 
 
 Click **Save to Stash** on any page to save its URL, title, excerpt and a screenshot of the visible area. Check that area for sensitive information first. Capturing an existing URL updates its image.
 
-Right-click the toolbar icon to turn off screenshots or save just the URL. Right-click selected text to add it to the page’s notes. Both context actions omit the screenshot. The desktop app may still fetch public metadata and previews. Run `node tests/capture.mjs` to check the extension with simulated browser APIs.
+Right-click the toolbar icon to turn off screenshots or save just the URL. Right-click selected text to save a highlight, or an image to save its web address. Use **Save article text offline** to confirm a local text snapshot. These actions omit the screenshot.
+
+Choose **Review page or tabs with notes…** to save just this page, its Chrome tab group, or the current window. Group and window actions ask for temporary permission to read tabs, then release it after taking a snapshot. Only eligible HTTP(S) links from the source window appear. Review the URLs for private data, uncheck anything sensitive, enter a collection and notes, and click **Save**. Each batch accepts up to 200 links. Stash leaves existing bookmarks unchanged and reports duplicate counts. The review saves the displayed snapshot even if other tabs navigate later. No screenshots are included. The desktop app may still fetch public metadata and previews. Run `node tests/capture.mjs` to check the extension with simulated browser APIs.
 
 If you move the app, click **Connect Chrome** again. Search on macOS can load the same folder from its Extensions settings.
 

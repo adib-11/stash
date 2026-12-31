@@ -1470,7 +1470,40 @@ async fn transfer(app: tauri::AppHandle, export: bool) -> R<String> {
     .await
     .map_err(err)?
 }
-fn native() -> R<()> {
+// Commit a reviewed snapshot in one transaction and one host launch.
+// Only URL/title pairs are accepted. Existing bookmarks remain untouched.
+fn browser_tabs(c: &mut Connection, input: &V) -> R<V> {
+    let tabs = input["tabs"].as_array().ok_or("Expected a list of tabs")?;
+    let collection = s(input, "collection").trim();
+    let notes = s(input, "notes").trim();
+    if tabs.is_empty()
+        || tabs.len() > 200
+        || collection.chars().count() > 120
+        || notes.chars().count() > 2000
+    {
+        return Err("Check the tab count, collection or notes length.".into());
+    }
+    let tx = c
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(err)?;
+    let mut saved = 0;
+    for tab in tabs {
+        let url = s(tab, "url");
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return Err("Expected a web address".into());
+        }
+        if save(
+            &tx,
+            json!({"url":url,"title":s(tab,"title"),"notes":notes,"collection":collection}),
+        )? {
+            saved += 1;
+        }
+    }
+    tx.commit().map_err(err)?;
+    Ok(json!({"saved":saved,"duplicates":tabs.len()-saved}))
+}
+
+fn native() -> R<V> {
     let mut input = std::io::stdin();
     let mut len = [0; 4];
     input.read_exact(&mut len).map_err(err)?;
@@ -1480,7 +1513,12 @@ fn native() -> R<()> {
     }
     let mut bytes = vec![0; len];
     input.read_exact(&mut bytes).map_err(err)?;
-    browser_save(&mut db()?, serde_json::from_slice(&bytes).map_err(err)?)
+    let item: V = serde_json::from_slice(&bytes).map_err(err)?;
+    if item.get("tabs").is_some() {
+        return browser_tabs(&mut db()?, &item);
+    }
+    browser_save(&mut db()?, item)?;
+    Ok(json!({"error":null}))
 }
 
 fn capture_quote(c: &mut Connection, mut item: V, quote: String) -> R<()> {
@@ -1565,7 +1603,7 @@ fn main() {
             return;
         }
 
-        let reply = json!({"error":native().err()}).to_string();
+        let reply = native().unwrap_or_else(|e| json!({"error":e})).to_string();
         let mut out = std::io::stdout();
         let _ = out.write_all(&(reply.len() as u32).to_ne_bytes());
         let _ = out.write_all(reply.as_bytes());
@@ -1649,6 +1687,43 @@ mod tests {
             assert_eq!(list(&c, term).unwrap().len(), 1);
         }
         assert!(list(&c, "annotation").unwrap().is_empty());
+    }
+    #[test]
+    fn reviewed_tabs_are_atomic_and_keep_existing_metadata() {
+        let mut c = library(&[json!({"url":"https://example.org","notes":"old"})]);
+        let mut input = json!({"collection":"নকশা","notes":"new","tabs":[
+            {"url":"https://example.org","title":"Duplicate"},
+            {"url":"https://example.com/a","title":"A","collection":"wrong","reader":"ignored"},
+            {"url":"https://example.com/a?utm_source=x"},
+            {"url":"chrome://settings"}
+        ]});
+        assert!(browser_tabs(&mut c, &input).is_err());
+        assert_eq!(list(&c, "").unwrap().len(), 1);
+        input["tabs"].as_array_mut().unwrap().pop();
+        assert_eq!(
+            browser_tabs(&mut c, &input).unwrap(),
+            json!({"saved":1,"duplicates":2})
+        );
+        assert_eq!(read(&c, 1).unwrap()["notes"], "old");
+        let id = c
+            .query_row(
+                "SELECT id FROM links WHERE url='https://example.com/a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let saved = read(&c, id).unwrap();
+        assert_eq!(saved["collection"], "নকশা");
+        assert_eq!(saved["notes"], "new");
+        assert_eq!(saved["title"], "A");
+        assert!(saved.get("reader").is_none());
+        for count in [0, 201] {
+            assert!(browser_tabs(
+                &mut c,
+                &json!({"tabs":vec![json!({"url":"https://example.org"}); count]})
+            )
+            .is_err());
+        }
     }
     #[test]
     fn selections_keep_existing_notes() {
