@@ -2981,7 +2981,7 @@ mod tests {
     fn labeled_relevance_with_meaning() {
         let mut c = labeled_library();
         for _ in 0..SAVED.len().div_ceil(8) {
-            crate::batch_embeddings(&mut c, |p| crate::model("bge", p)).unwrap();
+            crate::batch_embeddings(&mut c, |p| Ok(crate::model("bge", p))).unwrap();
         }
         let scores = relevance(&c, |query| {
             super::query_vector(&super::terms(query).text).unwrap()
