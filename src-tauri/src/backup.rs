@@ -188,11 +188,44 @@ fn line(input: &mut impl BufRead, limit: usize) -> R<Vec<u8>> {
 
 #[derive(Default)]
 pub struct Report {
+    fill_blanks: bool,
+    updated: usize,
     saved: usize,
     duplicates: usize,
     invalid: usize,
 }
 impl Report {
+    pub fn filling_blanks() -> Self {
+        Self {
+            fill_blanks: true,
+            ..Self::default()
+        }
+    }
+
+    fn fill(&mut self, c: &Connection, url: &str, item: &V) -> R<()> {
+        let id = c
+            .query_row("SELECT id FROM links WHERE url=?", [url], |r| r.get(0))
+            .map_err(err)?;
+        let mut data = read(c, id)?;
+        let mut changed = false;
+        // Never move a duplicate between projects or change access, previews or tags.
+        for key in ["title", "notes"] {
+            if s(&data, key).trim().is_empty() && !s(item, key).trim().is_empty() {
+                data[key] = item[key].clone();
+                changed = true;
+            }
+        }
+        if changed {
+            c.execute(
+                "UPDATE links SET data=? WHERE id=?",
+                params![data.to_string(), id],
+            )
+            .map_err(err)?;
+            self.updated += 1;
+        }
+        Ok(())
+    }
+
     pub fn add(&mut self, c: &Connection, item: V, backup: bool) -> R<()> {
         if backup && item["organization"].is_object() {
             self.invalid += super::collections::restore(c, &item["organization"])?;
@@ -210,6 +243,9 @@ impl Report {
             )
             .map_err(err)?;
         if exists {
+            if self.fill_blanks {
+                self.fill(c, url.as_str(), &item)?;
+            }
             self.duplicates += 1;
             return Ok(());
         }
@@ -267,10 +303,14 @@ impl Report {
         Ok(())
     }
     pub fn message(&self) -> String {
-        format!(
+        let mut message = format!(
             "{} saved · {} duplicates · {} invalid",
             self.saved, self.duplicates, self.invalid
-        )
+        );
+        if self.fill_blanks {
+            message.push_str(&format!(" · {} duplicate records updated", self.updated));
+        }
+        message
     }
 }
 
@@ -305,15 +345,24 @@ pub(super) fn visit(
     progress(total, total)
 }
 
+#[cfg(test)]
 pub(super) fn decode(
     c: &mut Connection,
     source: impl Read,
     progress: &impl Fn(usize, usize) -> R<()>,
 ) -> R<String> {
+    decode_with(c, source, progress, Report::default())
+}
+
+pub(super) fn decode_with(
+    c: &mut Connection,
+    source: impl Read,
+    progress: &impl Fn(usize, usize) -> R<()>,
+    mut report: Report,
+) -> R<String> {
     let tx = c
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(err)?;
-    let mut report = Report::default();
     visit(|item| report.add(&tx, item, true), source, progress)?;
     tx.commit().map_err(err)?;
     Ok(report.message())

@@ -392,16 +392,31 @@ impl Preview {
                 }
             }
         }
-        text + "\n\nAdd missing links only? Existing links and their notes stay unchanged."
+        if self.duplicates > 0 {
+            text.push_str("\n\nBoth options add missing links. Fill blanks also copies titles and notes into empty fields on duplicates, including repeats in this file. Existing values and collections stay unchanged.");
+        } else {
+            text.push_str("\n\nAdd missing links?");
+        }
+        text
     }
 
-    fn confirm(&self, title: &str) -> bool {
-        rfd::MessageDialog::new()
+    fn confirm(&self, title: &str) -> Option<backup::Report> {
+        use rfd::{MessageButtons, MessageDialog, MessageDialogResult as Choice};
+        let dialog = MessageDialog::new()
             .set_title(title)
-            .set_description(self.message())
-            .set_buttons(rfd::MessageButtons::YesNo)
-            .show()
-            == rfd::MessageDialogResult::Yes
+            .set_description(self.message());
+        if self.duplicates == 0 {
+            return (dialog.set_buttons(MessageButtons::YesNo).show() == Choice::Yes)
+                .then(backup::Report::default);
+        }
+        let keep = "Add missing only";
+        let fill = "Fill blanks";
+        let buttons = MessageButtons::YesNoCancelCustom(keep.into(), fill.into(), "Cancel".into());
+        match dialog.set_buttons(buttons).show() {
+            Choice::Custom(choice) if choice == keep => Some(backup::Report::default()),
+            Choice::Custom(choice) if choice == fill => Some(backup::Report::filling_blanks()),
+            _ => None,
+        }
     }
 }
 
@@ -429,7 +444,7 @@ fn preview_items(c: &Connection, items: &[V], backup: bool) -> R<Preview> {
     Ok(stats)
 }
 
-pub fn confirm_import(c: &Connection, items: &[V], backup: bool) -> R<bool> {
+pub fn confirm_import(c: &Connection, items: &[V], backup: bool) -> R<Option<backup::Report>> {
     Ok(preview_items(c, items, backup)?.confirm("Review import"))
 }
 
@@ -444,11 +459,16 @@ pub fn review(
         backup::archive(&mut file, passphrase.as_ref())?,
         progress,
     )?;
-    if !stats.confirm("Review backup") {
+    let Some(report) = stats.confirm("Review backup") else {
         return Ok(String::new());
-    }
+    };
     file.rewind().map_err(err)?;
-    backup::decode(c, backup::archive(file, passphrase.as_ref())?, progress)
+    backup::decode_with(
+        c,
+        backup::archive(file, passphrase.as_ref())?,
+        progress,
+        report,
+    )
 }
 
 #[cfg(test)]
@@ -563,6 +583,27 @@ mod tests {
         let report = backup::decode(&mut dest, bytes.as_slice(), &ok).unwrap();
         assert_eq!(report, "1 saved · 1 duplicates · 1 invalid");
         assert_eq!(crate::read(&dest, 1).unwrap()["notes"], "keep me");
+    }
+
+    #[test]
+    fn fill_only_missing_fields_and_roll_back_on_cancellation() {
+        let mut c = library();
+        let item =
+            json!({"url":"example.org","title":"বাংলা","notes":"Replace","collection":"Shared"});
+        {
+            let tx = c.transaction().unwrap();
+            let mut report = backup::Report::filling_blanks();
+            report.add(&tx, item.clone(), true).unwrap();
+            let row = crate::read(&tx, 1).unwrap();
+            assert_eq!(row["notes"], "original");
+            assert_eq!(row["title"], "বাংলা");
+            assert_ne!(row["collection"], "Shared");
+            assert!(report.message().contains("1 duplicate records updated"));
+            tx.rollback().unwrap();
+        }
+        assert_ne!(crate::read(&c, 1).unwrap()["title"], "বাংলা");
+        backup::Report::default().add(&c, item, true).unwrap();
+        assert_ne!(crate::read(&c, 1).unwrap()["title"], "বাংলা");
     }
 
     #[test]
