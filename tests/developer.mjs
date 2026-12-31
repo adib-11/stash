@@ -19,3 +19,9 @@ test('stale versions and dismissed updates are independent', () => {
   assert.equal(releaseStatus(notes,{...cached,latest:"v1"},100).alert,false);
   assert.equal(releaseStatus({...notes,days:0},{latest:"v3"},100).alert,false);
 });
+test('keywords respect identifiers, quoted punctuation and comments', () => {
+  const code = 'const returnValue = 3.14; "let //"; # fn';
+  assert.deepEqual(highlight(code).filter(t=>t.kind).map(t=>[t.kind,t.text]), [
+    ['keyword','const'], ['number','3.14'], ['string','"let //"'], ['comment','# fn']
+  ]);
+});
