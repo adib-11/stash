@@ -15,13 +15,17 @@ pub fn status(u: &Url) -> Option<String> {
         .then(|| id.to_owned())
 }
 
-pub fn post(id: &str) -> Result<(String, String, String), Fail> {
+pub fn post(id: &str) -> PageMetadata {
     let api = Url::parse(&format!(
         "https://publish.twitter.com/oembed?url=https://twitter.com/i/status/{id}"
     ))
     .map_err(|_| Fail::Final)?;
     let v: V = serde_json::from_slice(&fetch(api, 100000)?).map_err(|_| Fail::Retry)?;
-    let html = Html::parse_fragment(s(&v, "html"));
+    post_details(&v, id)
+}
+
+fn post_details(v: &V, id: &str) -> PageMetadata {
+    let html = Html::parse_fragment(s(v, "html"));
     let p = html
         .select(&Selector::parse("blockquote p").unwrap())
         .next()
@@ -36,13 +40,45 @@ pub fn post(id: &str) -> Result<(String, String, String), Fail> {
     // Articles and media-only posts contain nothing but a shortened link.
     let bare = body.starts_with("https://t.co/") && !body.contains(char::is_whitespace);
     let body = if bare { String::new() } else { body };
-    let name = short(s(&v, "author_name"), 100);
-    let handle = s(&v, "author_url")
+    let name = short(s(v, "author_name"), 100);
+    let handle = s(v, "author_url")
         .trim_end_matches('/')
         .rsplit('/')
         .next()
         .unwrap_or_default();
-    Ok((format!("{name} (@{handle})"), body, String::new()))
+    let title = match (name.is_empty(), handle.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => format!("@{}", short(handle, 60)),
+        (false, true) => name,
+        _ => format!("{name} (@{})", short(handle, 60)),
+    };
+    let mut facts = Vec::new();
+    if !title.is_empty() {
+        facts.push(format!("Post by {title}"))
+    }
+    if p.text().any(|t| t.contains("pic.twitter.com/"))
+        || html
+            .select(&Selector::parse("blockquote img,blockquote video").unwrap())
+            .next()
+            .is_some()
+    {
+        facts.push("Attached media".into());
+    }
+    if let Some(related) = html
+        .select(&Selector::parse("blockquote a[href]").unwrap())
+        .filter_map(|a| Url::parse(a.value().attr("href")?).ok())
+        .filter_map(|u| status(&u))
+        .find(|other| other != id)
+    {
+        facts.push(format!("Linked post · {related}"));
+    }
+    if let Some(parent) = v["in_reply_to_status_id_str"]
+        .as_str()
+        .filter(|p| !p.is_empty() && p.len() <= 22 && p.bytes().all(|v| v.is_ascii_digit()))
+    {
+        facts.push(format!("Reply to post · {parent}"));
+    }
+    Ok((title, body, String::new(), facts))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -374,4 +410,28 @@ fn shared_media_hosts_wait_without_blocking_other_hosts() {
         drop(first);
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
     });
+}
+
+#[test]
+fn post_context_uses_supplied_embed_only() {
+    let v = json!({"author_name":"Alex","html":"<blockquote><p>More <a>pic.twitter.com/ab</a></p><a href='https://x.com/a/status/11'>other</a></blockquote>","in_reply_to_status_id_str":"9"});
+    let (title, body, _, facts) = post_details(&v, "10").unwrap();
+    assert_eq!(title, "Alex");
+    assert_eq!(body, "More");
+    assert_eq!(
+        facts,
+        [
+            "Post by Alex",
+            "Attached media",
+            "Linked post · 11",
+            "Reply to post · 9"
+        ]
+    );
+    assert_eq!(
+        post_details(&json!({"html":"<blockquote><p>Text</p></blockquote>"}), "2")
+            .unwrap()
+            .3,
+        Vec::<String>::new()
+    );
+    assert_eq!(post_details(&json!({}), "2"), Err(Fail::Final));
 }
