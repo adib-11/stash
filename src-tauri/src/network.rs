@@ -1,5 +1,6 @@
 // A marker survives restart. Each in-flight job holds a shared file lock, so
-// switching offline waits for other Stash windows and active renderers too.
+// switching offline waits for other Stash windows too. Renders and model downloads
+// watch the marker and stop early.
 use super::{err, fs, root, R};
 use std::path::Path;
 
@@ -14,7 +15,7 @@ fn gate(dir: &Path) -> R<fs::File> {
         .map_err(err)
 }
 
-fn paused(dir: &Path) -> bool {
+pub(super) fn paused(dir: &Path) -> bool {
     dir.join("offline").try_exists().unwrap_or(true)
 }
 
@@ -39,7 +40,7 @@ pub fn blocked() -> bool {
     paused(&root())
 }
 
-fn set(dir: &Path, offline: bool) -> R<bool> {
+pub(super) fn set(dir: &Path, offline: bool) -> R<bool> {
     let lock = gate(dir)?;
     let marker = dir.join("offline");
     if offline {

@@ -577,9 +577,10 @@ fn fuse(mut semantic: Vec<Hit>, lexical: Vec<Hit>) -> Vec<Hit> {
 
 const PAGE: usize = 48;
 
-// SQLite schema migration. The caller holds an immediate transaction.
-pub(super) const MIGRATE: &str = r#"
+// Replaced whenever a library is upgraded, before the tables that read it.
+pub(super) const VIEW: &str = r#"
 -- Compact projection for navigation. Keep thumbnails and vectors out of scans.
+DROP VIEW IF EXISTS library_metadata;
 CREATE VIEW library_metadata AS
 WITH fields AS (
     SELECT id, stage, due, note, thumb<>'' AS picture,
@@ -590,7 +591,7 @@ WITH fields AS (
         coalesce(json_extract(data,'$.title'),'')<>'' AS title,
         coalesce(json_extract(data,'$.description'),'')<>'' AS description,
         coalesce(json_extract(data,'$.summary'),'')<>'' AS summary,
-        json_extract(data,'$.previewAttempt') IS NULL AS untried
+        json_extract(data,'$.previewAttempt') AS attempt
     FROM links
 )
 SELECT id, kind, favorite, folder, topic,
@@ -598,16 +599,19 @@ SELECT id, kind, favorite, folder, topic,
     -- 1 = retry even with AI, 2 = retry only while AI is disabled.
     CASE
         WHEN title AND summary AND picture THEN 0
-        WHEN stage=0 OR (untried AND (NOT picture OR (NOT summary AND (NOT title OR NOT description))))
+        WHEN stage=0 OR (attempt IS NULL AND (NOT picture OR (NOT summary AND (NOT title OR NOT description))))
             THEN due>0
-        WHEN stage=1 OR note='private' THEN 0
+        WHEN stage=1 OR note IN ('private','rule') OR (note='' AND attempt=2 AND NOT picture) THEN 0
         WHEN note IN ('blocked','offline') OR NOT title OR (stage=4 AND NOT summary)
             OR (NOT picture AND coalesce(kind,'')<>'Post')
             THEN CASE WHEN stage<4 THEN 2 ELSE 1 END
         ELSE 0
     END AS retry
 FROM fields;
+"#;
 
+// SQLite schema migration. The caller holds an immediate transaction.
+pub(super) const MIGRATE: &str = r#"
 CREATE TABLE cards(
     id INTEGER PRIMARY KEY, kind TEXT, favorite INTEGER, folder TEXT,
     topic TEXT, retry INTEGER, revision INTEGER DEFAULT 1,

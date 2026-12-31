@@ -39,6 +39,8 @@ window.__TAURI_INTERNALS__ = {
     if (cmd === 'plugin:event|listen' && args.event === 'quick-search') window.summon = args.handler;
     if (cmd === 'ai_status') return {ready:true,running:false};
     if (cmd === 'network_mode') return false;
+    if (cmd === 'enrichment_rules') return [];
+    if (cmd === 'site_limit') return 0;
     if (cmd === 'preview_queue') {
       if (args.value === 7) throw Error('Settings are read-only');
       if (args.value) queue.limit = args.value;

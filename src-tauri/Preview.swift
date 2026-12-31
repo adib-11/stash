@@ -92,9 +92,21 @@ func isPublic(_ url:URL) -> Bool {
     }
     return found
 }
+// Website rules by hostname, "*" for all others. Mirrors `follows` in enrichment.rs.
+let rulesByHost=(try? JSONDecoder().decode([String:Int].self,from:Data((ProcessInfo.processInfo.environment["STASH_RULES"] ?? "").utf8))) ?? [:]
+func site(_ url:URL) -> String {
+    var host=(url.host ?? "").lowercased()
+    if host.hasSuffix(".") {host.removeLast()}
+    return host.hasPrefix("www.") && host.dropFirst(4).contains(".") ? String(host.dropFirst(4)) : host
+}
+func isLimited(_ to:URL) -> Bool {
+    guard !post,let saved=URL(string:input),site(to) != site(saved) else {return false}
+    return (rulesByHost[site(to)] ?? rulesByHost["*"] ?? 0) > 0
+}
 class Delegate:NSObject, WKNavigationDelegate {
     func webView(_ w:WKWebView,decidePolicyFor a:WKNavigationAction,decisionHandler decide:@escaping(WKNavigationActionPolicy)->Void){
         guard a.targetFrame?.isMainFrame == true,let url=a.request.url,["https","http"].contains(url.scheme ?? "") else {decide(.cancel);return}
+        if isLimited(url) {print("limited");exit(0)}
         DispatchQueue.global().async {
             let ok=isPublic(url)
             DispatchQueue.main.async {

@@ -15,6 +15,7 @@ mod platform;
 mod reader;
 use platform::{origins, root};
 mod developer;
+mod enrichment;
 mod network;
 mod previews;
 mod snapshots;
@@ -43,6 +44,7 @@ fn db() -> R<Connection> {
 }
 fn init(mut c: Connection) -> R<Connection> {
     library::register_search(&c)?;
+    enrichment::register(&c)?;
     // Another worker may be upgrading a large library.
     c.busy_timeout(Duration::from_secs(120)).map_err(err)?;
     migrate(&mut c)?;
@@ -51,6 +53,7 @@ fn init(mut c: Connection) -> R<Connection> {
 }
 fn migrate(c: &mut Connection) -> R<()> {
     if schema_version(c)? == 5
+        && c.table_exists(None, "enrichment_rules").map_err(err)?
         && c.table_exists(None, "reader_versions").map_err(err)?
         && c.table_exists(None, "filing_rules").map_err(err)?
         && library::vectors_current(c, ai::embedding_model())?
@@ -86,6 +89,7 @@ fn migrate(c: &mut Connection) -> R<()> {
         ))
         .map_err(err)?;
     }
+    tx.execute_batch(library::VIEW).map_err(err)?;
     if schema_version(&tx)? == 1 {
         tx.execute_batch(library::MIGRATE).map_err(err)?;
     }
@@ -93,6 +97,7 @@ fn migrate(c: &mut Connection) -> R<()> {
         "CREATE TABLE IF NOT EXISTS filing_rules(domain TEXT PRIMARY KEY,folder TEXT NOT NULL)",
     )
     .map_err(err)?;
+    tx.execute_batch(enrichment::SETUP).map_err(err)?;
     tx.execute_batch(reader::SETUP).map_err(err)?;
     library::migrate_vectors(&tx, ai::embedding_model())?;
     if !tx.table_exists(None, "vectors").map_err(err)? {
@@ -183,6 +188,8 @@ pub enum Fail {
     Gone,
     Retry,
     Final,
+    /// A redirect led to a site that the user's website rules limit.
+    Rule,
 }
 /// Seconds to wait after each temporary failure. After the last one the link stops.
 const BACKOFF: [i64; 4] = [60, 300, 1800, 7200];
@@ -219,7 +226,7 @@ fn give_up(c: &Connection, id: i64, u: &Url, f: Fail) -> R<()> {
     let note = match f {
         _ if private => "private",
         Fail::Retry => "offline",
-        Fail::Final | Fail::Limited | Fail::Gone => "blocked",
+        Fail::Final | Fail::Limited | Fail::Gone | Fail::Rule => "blocked",
     };
     c.execute(
         "UPDATE links SET due=min(due,0),note=?1,data=json_set(data,'$.failureKind',?3) WHERE id=?2",
@@ -302,6 +309,9 @@ fn state(d: &V, stage: i64, pic: bool, due: i64, note: &str, ai: bool) -> &'stat
         return "working";
     }
     match note {
+        // A website rule holds back the fetch, or only the browser preview.
+        "rule" => "rule",
+        "" if !pic && d["previewAttempt"] == 2 => "rule",
         "private" => "private",
         "blocked" => match s(d, "failureKind") {
             "limited" => "limited",
@@ -772,12 +782,15 @@ fn addresses(host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, Fail> {
         .collect())
 }
 fn fetch(u: Url, limit: u64) -> Result<Vec<u8>, Fail> {
-    fetch_page(u, limit).map(|(bytes, _)| bytes)
+    fetch_page(u, limit, None).map(|(bytes, _)| bytes)
 }
 
 const PAGE_BYTES: u64 = 1_500_000;
 /// Also returns the final address after a redirect.
-fn fetch_page(mut u: Url, limit: u64) -> Result<(Vec<u8>, Option<Url>), Fail> {
+/// `page` marks a saved page, which must not redirect to a limited site. It holds whether the
+/// page is wanted for a browser render.
+fn fetch_page(mut u: Url, limit: u64, page: Option<bool>) -> Result<(Vec<u8>, Option<Url>), Fail> {
+    let saved = u.clone();
     for redirects in 0..5 {
         let host = u.host_str().ok_or(Fail::Final)?;
         if !matches!(u.scheme(), "http" | "https") || u.port().is_some() {
@@ -813,6 +826,12 @@ fn fetch_page(mut u: Url, limit: u64) -> Result<(Vec<u8>, Option<Url>), Fail> {
             u = header("location")
                 .and_then(|l| u.join(l).ok())
                 .ok_or(Fail::Final)?;
+            if let Some(render) = page {
+                with_reader(|c| enrichment::follows(c, &saved, &u, render))
+                    .map_err(|_| Fail::Retry)?
+                    .then_some(())
+                    .ok_or(Fail::Rule)?;
+            }
             continue;
         }
         if !res.status().is_success() {
@@ -1028,6 +1047,14 @@ fn video_facts(u: &Url, v: &V) -> Vec<String> {
     facts
 }
 
+// Video pages are loaded after the embed request. Rules may have changed in between.
+fn video_page(u: &Url) -> Result<Vec<u8>, Fail> {
+    if !with_reader(|c| enrichment::allowed(c, u, false)).map_err(|_| Fail::Retry)? {
+        return Err(Fail::Rule);
+    }
+    fetch_page(u.clone(), PAGE_BYTES, Some(false)).map(|(bytes, _)| bytes)
+}
+
 fn metadata(u: &Url, video: bool) -> PageMetadata {
     if let Some(id) = previews::status(u) {
         return previews::post(&id);
@@ -1037,14 +1064,26 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
         api.query_pairs_mut()
             .append_pair("url", u.as_str())
             .append_pair("format", "json");
-        if let Some(v) = fetch(api, 50000)
+        if !with_reader(|c| enrichment::follows(c, u, &api, false)).map_err(|_| Fail::Retry)? {
+            return Err(Fail::Rule);
+        }
+        let embed = fetch_page(api, 50000, Some(false));
+        if matches!(embed, Err(Fail::Rule)) {
+            return Err(Fail::Rule);
+        }
+        if let Some(v) = embed
             .ok()
+            .map(|(bytes, _)| bytes)
             .and_then(|b| serde_json::from_slice::<V>(&b).ok())
         {
             let mut facts = video_facts(u, &v);
-            if let Ok(page) = fetch(u.clone(), 1500000) {
-                let page = Html::parse_document(&String::from_utf8_lossy(&page));
-                source::video(&mut facts, &page, u);
+            match video_page(u) {
+                Ok(page) => {
+                    let page = Html::parse_document(&String::from_utf8_lossy(&page));
+                    source::video(&mut facts, &page, u);
+                }
+                Err(Fail::Rule) => return Err(Fail::Rule),
+                Err(_) => {} // The embed still provides usable metadata.
             }
             return Ok((
                 s(&v, "title").into(),
@@ -1054,7 +1093,7 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
             ));
         }
     }
-    let (bytes, redirected) = fetch_page(u.clone(), PAGE_BYTES)?;
+    let (bytes, redirected) = fetch_page(u.clone(), PAGE_BYTES, Some(false))?;
     // Keep only the fact of a redirect. The destination may contain secrets.
     let details = |mut facts: Vec<String>| {
         if redirected.is_some() {
@@ -1206,12 +1245,15 @@ fn fetch_candidate(
     if active.len() >= MAX_FETCHES {
         return Ok(None);
     }
-    let sql = "SELECT links.id,revision,url,coalesce(json_extract(data,'$.domain'),''),kind
+    let sql = format!(
+        "SELECT links.id,revision,url,coalesce(json_extract(data,'$.domain'),''),kind
         FROM links INDEXED BY pending_fetch JOIN cards USING(id)
         WHERE stage=0 AND due<=?1 AND coalesce(json_extract(data,'$.domain'),'')
           NOT IN (SELECT value FROM json_each(?2))
-        ORDER BY links.id DESC";
-    let mut stmt = c.prepare_cached(sql).map_err(err)?;
+        AND {} ORDER BY links.id DESC",
+        enrichment::eligible(false)
+    );
+    let mut stmt = c.prepare_cached(&sql).map_err(err)?;
     // Skip links whose site is already serving another link's redirect or picture.
     let hosts = json!([active, &previews::busy()].concat()).to_string();
     let mut rows = stmt
@@ -1234,6 +1276,9 @@ fn fetch_candidate(
 
 fn load_page(url: &Url, video: bool) -> (PageMetadata, String) {
     let page = metadata(url, video);
+    if matches!(page, Err(Fail::Rule)) {
+        return (page, String::new());
+    }
     let mut pic = page
         .as_ref()
         .ok()
@@ -1268,6 +1313,9 @@ fn dispatch_fetches(
         let Some(permit) = network::permit_at(dir) else {
             break;
         };
+        if !enrichment::allowed(c, &job.url, false)? {
+            continue;
+        }
         let reply = send.clone();
         let host = job.host.clone();
         thread::Builder::new()
@@ -1302,6 +1350,10 @@ fn network_step(
     ),
     dir: &std::path::Path,
 ) {
+    // Links also arrive from the browser, the command line and other windows.
+    if let Err(e) = enrichment::withhold(c) {
+        eprintln!("Could not apply website rules: {e}");
+    }
     if let Err(e) = dispatch_fetches(c, active, send, load_page, dir) {
         eprintln!("Could not dispatch preview: {e}");
     }
@@ -1324,6 +1376,9 @@ fn process(c: &mut Connection, id: i64, stage: i32) -> R<()> {
     if stage == 0 {
         let _permit = network::permit().ok_or("Offline")?;
         let u = clean(s(&d, "url"))?;
+        if !enrichment::allowed(c, &u, false)? {
+            return Err("Site enrichment paused".into());
+        }
         let (page, pic) = load_page(&u, s(&d, "kind") == "Video");
         return loaded(c, id, &u, page, &pic, now(), None);
     } else if stage == 1 {
@@ -1374,6 +1429,16 @@ fn loaded(
             )
             .map_err(err)?;
             fill_details(&tx, id, &title, &description, Some((facts, now)))?;
+        }
+        Err(Fail::Rule) => {
+            tx.execute(
+                &format!(
+                    "UPDATE links SET {} WHERE id=? AND stage=0",
+                    enrichment::HOLD_FETCH
+                ),
+                [id],
+            )
+            .map_err(err)?;
         }
         Err(Fail::Retry | Fail::Limited) if postpone(&tx, id, now)? => {}
         Err(f) => {
@@ -1449,11 +1514,11 @@ fn next_job(
         })
         .ok()
 }
-/// Loads again whatever is missing from these links.
+/// Loads again whatever is missing from these links. Without a fetch, the embedding stays valid.
 fn requeue(c: &Connection, ids: &[i64]) -> R<()> {
     for id in ids {
         c.execute("UPDATE links SET stage=3 WHERE id=? AND stage=4 AND coalesce(json_extract(data,'$.summary'),'')=''",[id]).map_err(err)?;
-        c.execute("UPDATE links SET stage=0,vec='',tries=0,due=0,note='',data=json_remove(data,'$.previewAttempt') WHERE id=? AND (thumb='' OR coalesce(json_extract(data,'$.title'),'')='' OR (coalesce(json_extract(data,'$.description'),'')='' AND coalesce(json_extract(data,'$.summary'),'')=''))",[id]).map_err(err)?;
+        c.execute(&format!("UPDATE links SET stage=0,vec=CASE WHEN {} THEN '' ELSE vec END,tries=0,due=0,note='',data=json_remove(data,'$.previewAttempt') WHERE id=? AND (thumb='' OR coalesce(json_extract(data,'$.title'),'')='' OR (coalesce(json_extract(data,'$.description'),'')='' AND coalesce(json_extract(data,'$.summary'),'')=''))",enrichment::eligible(false)),[id]).map_err(err)?;
     }
     Ok(())
 }
@@ -1939,6 +2004,8 @@ fn main() {
             retry,
             ai::ai_status,
             network::network_mode,
+            enrichment::enrichment_rules,
+            enrichment::site_limit,
             previews::preview_queue,
             ai::ai_setup
         ])

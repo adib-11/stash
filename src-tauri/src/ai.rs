@@ -114,7 +114,6 @@ fn requeue(c: &Connection) -> R<()> {
 }
 
 fn download(m: &Model) -> R<()> {
-    let part = partial(m.name);
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(20))
@@ -123,9 +122,14 @@ fn download(m: &Model) -> R<()> {
         .user_agent("Stash")
         .build()
         .map_err(err)?;
+    download_with(&client, m, &root())
+}
+
+fn download_with(client: &reqwest::blocking::Client, m: &Model, dir: &Path) -> R<()> {
+    let part = dir.join(format!("{}.gguf.part", m.name));
     let mut failures = 0;
     while size(&part) != m.size {
-        let Some(_permit) = network::permit() else {
+        let Some(_permit) = network::permit_at(dir) else {
             return Err("Model download paused while offline.".into());
         };
         let before = size(&part);
@@ -133,8 +137,8 @@ fn download(m: &Model) -> R<()> {
             fs::remove_file(&part).map_err(err)?;
             continue;
         }
-        if let Err(e) = fetch_rest(&client, m, &part, before) {
-            if network::blocked() {
+        if let Err(e) = fetch_rest(client, m, &part, before, dir) {
+            if network::paused(dir) {
                 return Err(e);
             }
             failures = if size(&part) > before {
@@ -151,7 +155,7 @@ fn download(m: &Model) -> R<()> {
         }
     }
     verify(&part, m.sha256)?;
-    fs::rename(part, target(m.name)).map_err(err)
+    fs::rename(part, dir.join(format!("{}.gguf", m.name))).map_err(err)
 }
 
 fn fetch_rest(
@@ -159,6 +163,7 @@ fn fetch_rest(
     m: &Model,
     part: &Path,
     start: u64,
+    dir: &Path,
 ) -> Result<(), String> {
     let res = client
         .get(m.url)
@@ -179,7 +184,7 @@ fn fetch_rest(
     let mut copied = 0;
     let mut buf = vec![0; 65536];
     while copied < left {
-        if network::blocked() {
+        if network::paused(dir) {
             return Err("Model download paused while offline.".into());
         }
         let n = input.read(&mut buf).map_err(err)?;
@@ -228,6 +233,83 @@ mod tests {
         assert!(verify(&f, abc).is_ok() && f.exists());
         fs::write(&f, "abd").unwrap();
         assert!(verify(&f, abc).is_err() && !f.exists());
+    }
+    #[test]
+    fn offline_mode_refuses_and_stops_downloads() {
+        use std::{io::BufRead, sync::atomic::AtomicUsize};
+        const SIZE: usize = 20_000_000;
+        static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/model", server.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let mut start = 0;
+                for line in std::io::BufReader::new(&stream).lines() {
+                    let line = line.unwrap().to_lowercase();
+                    if let Some(range) = line.strip_prefix("range: bytes=") {
+                        start = range.trim_end_matches('-').parse().unwrap();
+                    }
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                let first = REQUESTS.fetch_add(1, SeqCst) == 0;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\n\r\n",
+                    SIZE - start
+                );
+                for chunk in vec![0; SIZE - start].chunks(4096) {
+                    // The first download is too slow to finish. Writing fails once it is closed.
+                    if stream.write_all(chunk).is_err() {
+                        break;
+                    }
+                    if first {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            }
+        });
+        let hash = Sha256::digest(vec![0; SIZE]);
+        let hash: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        let m = Model {
+            name: "mock",
+            url: url.leak(),
+            size: SIZE as u64,
+            sha256: hash.leak(),
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let part = dir.join("mock.gguf.part");
+
+        network::set(dir, true).unwrap();
+        assert!(download_with(&client, &m, dir).is_err());
+        assert_eq!(REQUESTS.load(SeqCst), 0);
+
+        network::set(dir, false).unwrap();
+        thread::scope(|scope| {
+            let active = scope.spawn(|| download_with(&client, &m, dir));
+            while size(&part) == 0 {
+                assert!(!active.is_finished());
+                thread::sleep(Duration::from_millis(5));
+            }
+            // Returns once the download has released its network permit.
+            assert!(network::set(dir, true).unwrap());
+            let stopped = size(&part);
+            assert!(active.join().unwrap().unwrap_err().contains("offline"));
+            assert!(stopped < m.size && size(&part) == stopped);
+        });
+        assert_eq!(REQUESTS.load(SeqCst), 1);
+
+        network::set(dir, false).unwrap();
+        download_with(&client, &m, dir).unwrap();
+        assert_eq!(size(&dir.join("mock.gguf")), m.size);
+        assert_eq!(REQUESTS.load(SeqCst), 2);
     }
     #[test]
     fn requeues_unprocessed_links() {

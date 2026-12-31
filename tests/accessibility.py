@@ -48,6 +48,8 @@ window.__TAURI_INTERNALS__ = {
     if (held[cmd]) await new Promise(done => held[cmd] = done);
     if (cmd === 'ai_status') return {...ai};
     if (cmd === 'network_mode') return false;
+    if (cmd === 'enrichment_rules') return [];
+    if (cmd === 'site_limit') return 0;
     if (cmd === 'page') {
       const {query, favorites, cursor} = args.request, start = cursor?.[1] ?? 0;
       const all = rows.filter(x => !gone.has(x.id) && (!favorites || x.favorite) && x.title.includes(query));
