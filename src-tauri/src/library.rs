@@ -187,7 +187,8 @@ const REPEATED_TITLE: &str =
  (SELECT json_extract(data,'$.domain'),lower(trim(json_extract(data,'$.title')))
  FROM links WHERE length(trim(json_extract(data,'$.title')))>=5 GROUP BY 1,2 HAVING count(*)>1)";
 
-const REVIEW: [(&str, &str); 11] = [
+const REVIEW: [(&str, &str); 12] = [
+    ("is:redirected", "EXISTS (SELECT 1 FROM json_each(links.data,'$.facts') WHERE value='Redirected')"),
     ("is:blocked", "links.note='blocked' AND coalesce(json_extract(links.data,'$.failureKind'),'') NOT IN ('limited','gone')"),
     ("is:limited", "links.note='blocked' AND json_extract(links.data,'$.failureKind')='limited'"),
     ("is:gone", "links.note='blocked' AND json_extract(links.data,'$.failureKind')='gone'"),
@@ -212,14 +213,25 @@ fn health(c: &Connection) -> R<V> {
         .collect::<Vec<_>>()
         .join(",");
     let sql = format!("SELECT coalesce(sum(octet_length(thumb)),0),{counts} FROM links");
-    c.query_row(&sql, [], |row| {
-        let mut report = json!({"previewBytes":row.get::<_,i64>(0)?});
-        for (i, (name, _)) in REVIEW.iter().enumerate() {
-            report[*name] = json!(row.get::<_, i64>(i + 1)?);
-        }
-        Ok(report)
-    })
-    .map_err(err)
+    let mut report = c
+        .query_row(&sql, [], |row| {
+            let mut report = json!({"previewBytes":row.get::<_,i64>(0)?});
+            for (i, (name, _)) in REVIEW.iter().enumerate() {
+                report[*name] = json!(row.get::<_, i64>(i + 1)?);
+            }
+            Ok(report)
+        })
+        .map_err(err)?;
+    let free: i64 = c
+        .query_row(
+            "SELECT freelist_count*page_size FROM pragma_freelist_count,pragma_page_size",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    report["reusableBytes"] = json!(free);
+    report["pairs"] = json!(crate::organize::merge::pairs(c)?);
+    Ok(report)
 }
 
 #[tauri::command]
@@ -1330,13 +1342,15 @@ mod tests {
         UPDATE links SET note='private',data=json_set(data,'$.title','Other','$.collection','') WHERE id=3;
         UPDATE links SET url='https://example.org/a?msclkid=track&v=keep',data=json_set(data,'$.date',1) WHERE id=1;
         UPDATE links SET data=json_set(data,'$.failureKind','limited') WHERE id=2;
-        UPDATE links SET due=123 WHERE id=4;").unwrap();
+        UPDATE links SET data=json_set(data,'$.facts',json_array('Redirected'),'$.reading','reading','$.date',1),due=123 WHERE id=4;").unwrap();
         let report = super::health(&c).unwrap();
         assert_eq!(report["previewBytes"], 4);
         assert_eq!(report["is:limited"], 1);
         assert_eq!(report["is:blocked"], 0);
         assert_eq!(report["has:tracking"], 1);
         assert_eq!(report["is:stale"], 1);
+        assert_eq!(report["is:redirected"], 1);
+        assert!(report["reusableBytes"].is_number());
         assert_eq!(report["is:similar"], 3);
         assert_eq!(report["no:collection"], 1);
         for (filter, _) in super::REVIEW {
