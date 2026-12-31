@@ -62,6 +62,11 @@ fn encode(c: &Connection, out: impl Write, progress: &impl Fn(usize, usize) -> R
         progress(n, total)?;
         let mut item: V =
             serde_json::from_str(&row.get::<_, String>(0).map_err(err)?).map_err(err)?;
+        if let Some(owner) = item["readerKey"].as_str() {
+            let versions = super::reader::versions(&snapshot, owner)?;
+            item["readerVersions"] = V::Array(versions);
+            item.as_object_mut().unwrap().remove("readerKey");
+        }
         item["capture"] = V::String(row.get(1).map_err(err)?);
         let mut line = serde_json::to_vec(&item).map_err(err)?;
         line.push(b'\n');
@@ -140,6 +145,9 @@ impl Report {
             }
             if !item["developer"].is_null() {
                 d["developer"] = crate::developer::restore(&item["developer"])?;
+            }
+            if let Some(versions) = item["readerVersions"].as_array() {
+                super::reader::restore(c, &mut d, versions)?;
             }
             if item["manualTopic"].is_boolean() {
                 d["manualTopic"] = item["manualTopic"].clone();

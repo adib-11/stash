@@ -243,6 +243,7 @@ fn terms(query: &str) -> Terms {
             "is:unread" => Some("coalesce(json_extract(links.data,'$.reading'),'unread')='unread'"),
             "is:reading" => Some("json_extract(links.data,'$.reading')='reading'"),
             "is:read" => Some("json_extract(links.data,'$.reading')='read'"),
+            "has:reader" => Some("json_extract(links.data,'$.readerKey') IS NOT NULL"),
             "has:notes" => Some("coalesce(json_extract(links.data,'$.notes'),'')<>''"),
             "has:preview" => Some("links.thumb<>''"),
             _ => REVIEW
@@ -271,6 +272,11 @@ fn terms(query: &str) -> Terms {
                     "json_extract(links.data,'$.date')>=unixepoch(?)"
                 });
                 out.params.push(Value::Text(value.into()));
+                continue;
+            }
+            if name == "reader" && !keyword(value).is_empty() {
+                out.conditions.push("json_extract(links.data,'$.readerKey') IN (SELECT owner FROM reader_versions JOIN reader_fts ON reader_fts.rowid=reader_versions.id WHERE reader_fts MATCH ?)");
+                out.params.push(Value::Text(keyword(value)));
                 continue;
             }
             let column = match name {
@@ -528,8 +534,12 @@ struct Matches {
 }
 impl Matches {
     fn new(req: &Request) -> Self {
+        Self::from_cards(req, "FROM cards")
+    }
+
+    fn from_cards(req: &Request, source: &str) -> Self {
         let mut args = Vec::new();
-        let mut from = String::from("FROM cards");
+        let mut from = String::from(source);
         let mut filters = vec!["1"];
         let Terms {
             text,
@@ -671,7 +681,18 @@ struct Hit {
     key: f64,
 }
 
-fn card(c: &Connection, id: i64, ai: bool) -> R<Option<V>> {
+pub(super) fn visual_filter(query: &str) -> (String, Vec<Value>) {
+    let matches = Matches::from_cards(
+        &Request {
+            query: query.into(),
+            ..Default::default()
+        },
+        "FROM cards JOIN visual v ON v.id=cards.id",
+    );
+    (matches.from, matches.args)
+}
+
+pub(super) fn card(c: &Connection, id: i64, ai: bool) -> R<Option<V>> {
     use rusqlite::OptionalExtension;
     let mut stmt = c
         .prepare_cached(
@@ -850,6 +871,10 @@ pub async fn suggestions(id: i64) -> R<V> {
     tauri::async_runtime::spawn_blocking(move || with_reader(|c| ideas(c, id)))
         .await
         .map_err(err)?
+}
+#[cfg(test)]
+pub(super) fn reader_hits(c: &Connection, query: &str) -> usize {
+    quick_hits(c, query).unwrap().len()
 }
 fn quick_hits(c: &Connection, query: &str) -> R<Vec<V>> {
     let parts = Matches::new(&Request {
