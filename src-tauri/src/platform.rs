@@ -35,6 +35,34 @@ pub fn portable() -> bool {
     location::active().portable
 }
 
+pub fn check_library_mount() -> R<()> {
+    #[cfg(all(target_os = "macos", not(test)))]
+    location::active().check_mount()?;
+    Ok(())
+}
+
+pub fn configure_library_connection(connection: &Connection) -> R<()> {
+    #[cfg(all(target_os = "macos", not(test)))]
+    if location::active().protected() {
+        // SQLite's statement scratch can contain search terms and rows.
+        connection
+            .pragma_update(None, "temp_store", "MEMORY")
+            .map_err(err)?;
+    }
+    let _ = connection;
+    Ok(())
+}
+
+pub fn library_scratch() -> R<fs::File> {
+    #[cfg(all(target_os = "macos", not(test)))]
+    if location::active().protected() {
+        let library = location::active();
+        library.check_mount()?;
+        return tempfile::tempfile_in(&library.path).map_err(err);
+    }
+    tempfile::tempfile().map_err(err)
+}
+
 pub fn command(bin: impl AsRef<std::ffi::OsStr>) -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new(bin);

@@ -8,7 +8,7 @@ use std::{
 };
 mod scoped;
 
-const HELP:&str="stash --cli list [LIMIT] | search QUERY [LIMIT] | health | add --write URL [TITLE [COLLECTION]] | export csv|markdown PATH | backup PATH.stash | grant|revoke --write COLLECTION | read COLLECTION QUERY | mcp COLLECTION | library-location [--write DIRECTORY|--default]";
+const HELP:&str="stash --cli list [LIMIT] | search QUERY [LIMIT] | health | add --write URL [TITLE [COLLECTION]] | export csv|markdown PATH | backup PATH.stash | grant|revoke --write COLLECTION | read COLLECTION QUERY | mcp COLLECTION | library-location [--write {DIRECTORY|--default|--protected DIRECTORY}]";
 enum Action<'a> {
     Search(&'a str, usize),
     Health,
@@ -48,12 +48,15 @@ pub(super) fn run() -> i32 {
     let args = std::env::args_os().skip(2).collect::<Vec<_>>();
     if let [command, rest @ ..] = args.as_slice() {
         if command == "library-location" {
-            let change = match rest {
-                [] => None,
-                [flag, path] if flag == "--write" => Some(path.as_os_str()),
+            let (change, protected) = match rest {
+                [] => (None, false),
+                [flag, path] if flag == "--write" => (Some(path.as_os_str()), false),
+                [flag, mode, path] if flag == "--write" && mode == "--protected" => {
+                    (Some(path.as_os_str()), true)
+                }
                 _ => return invalid_arguments(),
             };
-            return print_result(super::platform::location_command(change).map(Some));
+            return print_result(super::platform::location_command(change, protected).map(Some));
         }
     }
     let words = args.iter().map(|a| a.to_str()).collect::<Option<Vec<_>>>();
@@ -89,12 +92,14 @@ fn print_result(result: R<Option<V>>) -> i32 {
     }
 }
 fn execute(path: &Path, action: Action<'_>) -> R<Option<V>> {
+    super::platform::check_library_mount()?;
     let flags = if matches!(action, Action::Add(..) | Action::Grant(..)) {
         OpenFlags::SQLITE_OPEN_READ_WRITE
     } else {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     };
     let mut c = Connection::open_with_flags(path, flags).map_err(err)?;
+    super::platform::configure_library_connection(&c)?;
     library::register_search(&c)?;
     c.busy_timeout(Duration::from_secs(2)).map_err(err)?;
     if schema_version(&c)? < 5 {

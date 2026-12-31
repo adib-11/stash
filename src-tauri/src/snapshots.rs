@@ -94,6 +94,7 @@ impl Drop for SnapshotLock {
 }
 
 fn lock(dir: &Path) -> R<SnapshotLock> {
+    crate::platform::check_library_mount()?;
     fs::create_dir_all(dir).map_err(err)?;
     let file = OpenOptions::new()
         .create(true)

@@ -3987,6 +3987,7 @@ dependencies = [
  "dirs",
  "flate2",
  "image",
+ "plist",
  "reqwest",
  "rfd",
  "rusqlite",

@@ -42,6 +42,7 @@ fn err(e: impl ToString) -> String {
     e.to_string()
 }
 fn db() -> R<Connection> {
+    platform::check_library_mount()?;
     let dir = root();
     let path = dir.join("library.sqlite");
     let c = if platform::portable() {
@@ -51,6 +52,7 @@ fn db() -> R<Connection> {
         Connection::open(path)
     }
     .map_err(err)?;
+    platform::configure_library_connection(&c)?;
     init(c)
 }
 fn init(mut c: Connection) -> R<Connection> {
@@ -141,6 +143,7 @@ thread_local! {
     static READER: std::cell::RefCell<Option<Connection>> = const { std::cell::RefCell::new(None) };
 }
 fn with_reader<T>(read: impl FnOnce(&Connection) -> R<T>) -> R<T> {
+    platform::check_library_mount()?;
     READER.with(|slot| {
         let mut reader = slot.borrow_mut();
         if reader.is_none() {

@@ -29,6 +29,7 @@ pub(super) fn grant(c: &mut Connection, name: &str, allow: bool) -> R<V> {
 }
 
 pub(super) fn read(c: &Connection, name: &str, q: &str) -> R<V> {
+    crate::platform::check_library_mount()?;
     if q.len() > 1024 {
         return Err("Query too long".into());
     }
