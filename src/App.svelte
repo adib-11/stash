@@ -43,7 +43,7 @@
   import HoverPreview from "./HoverPreview.svelte";
   import Favicon from "./Favicon.svelte";
   import Quote from "./Quote.svelte";
-  import type { Highlight } from "./highlights";
+  import { matchingHighlights, type Highlight } from "./highlights";
   import Reader from "./Reader.svelte";
   import PreviewQueue from "./PreviewQueue.svelte";
   import SiteRules from "./SiteRules.svelte";
@@ -648,6 +648,7 @@
       pinned = x.id ?? (Number(opener?.closest<HTMLElement>("[data-resource-id]")?.dataset.resourceId) || null);
     }
     copied = false;
+    quoteFilter = "";
     mode = name;
     dialog.setAttribute("aria-label", name);
     dialog.addEventListener("close", restoreFocus, { once: true });
@@ -720,6 +721,7 @@
       delete saving[x.id];
     }
   }
+  let quoteFilter = $state("");
   let copied = $state(false);
   async function copyQuote({quote, captured, source = viewed().url}: Highlight) {
     const card = viewed().url;
@@ -1112,12 +1114,13 @@
     {#if current.reading}<small>Reading status · {current.reading}</small>{/if}
     {#if current.highlights?.length}
       <h3>Highlights</h3>
-      {#each current.highlights as highlight}
+      <label>Search highlights and annotations<input type="search" bind:value={quoteFilter} /></label>
+      {#each matchingHighlights(current.highlights,quoteFilter) as highlight}
         <Quote {highlight} />
         <small>Saved {date(highlight.captured)}</small>
         <button class="ghost" onclick={() => copyQuote(highlight)}>Copy with source</button>
         {#if highlight.annotation}<p>{highlight.annotation}</p>{/if}
-      {/each}
+      {:else}<p role="status">No matching highlights.</p>{/each}
     {/if}
     {#if current.state}<p role="status">{states[current.state]}</p>{/if}
     {#if canRetry(current)}

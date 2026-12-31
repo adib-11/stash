@@ -33,3 +33,10 @@ export function locate<T extends {snapshot:string; text:string}>(h: Highlight, v
   if (!snapshot || h.detached || start === undefined || !Number.isSafeInteger(start) || start < 0) return;
   return versions.find(v => v.snapshot === snapshot && v.text.startsWith(quote, start));
 }
+
+export function matchingHighlights(rows: Highlight[], query: string) {
+  const term = query.trim().normalize().toLowerCase();
+  return rows.filter(h => [h.quote, h.annotation, h.source].some(
+    value => typeof value === "string" && value.normalize().toLowerCase().includes(term)
+  ));
+}

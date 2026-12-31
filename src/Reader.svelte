@@ -2,7 +2,7 @@
   import { onMount, tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import Quote from "./Quote.svelte";
-  import { locate, selectedPassage, type Highlight, type Passage } from "./highlights";
+  import { matchingHighlights, locate, selectedPassage, type Highlight, type Passage } from "./highlights";
   type Version = {snapshot:string; id:number; captured:number; bytes:number; pinned:boolean; text:string};
   type Report = {highlights:Highlight[]|null; versions:Version[]; used:number; mib:number};
   let {id,title,changed}: {id:number;title:string;changed:()=>void} = $props();
@@ -11,8 +11,7 @@
   let status=$state("");
   let report=$state.raw<Report>();
   let filter=$state("");
-  let highlights=$derived((report?.highlights ?? [])
-    .filter(h=>[h.quote,h.annotation].some(value=>value.toLowerCase().includes(filter.trim().toLowerCase())))
+  let highlights=$derived(matchingHighlights(report?.highlights ?? [],filter)
     .map(h=>({h,original:locate(h,report?.versions ?? [])})));
   let current=$state(0);
   let selected=$derived(report?.versions.find(row=>row.id===current));

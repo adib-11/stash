@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {locate, selectedPassage} from '../src/highlights.ts';
+import {matchingHighlights, locate, selectedPassage} from '../src/highlights.ts';
 
 const quote = 'বাংলা 👩‍💻 e\u0301';
 const prefix = quote + ' — 😀\n';
@@ -35,4 +35,11 @@ test('range spanning inline marks uses the UTF-16 length before selection and re
   assert.equal(selectedPassage(article,{...original,text:quote}),undefined);
   range.endContainer = {};
   assert.equal(selectedPassage(article,original),undefined);
+});
+
+test('PDF and reader filters preserve quotations, including detached selections', () => {
+  const h = {quote, annotation:"Résumé", source:"https://example.org/file.pdf", detached:true};
+  for (const text of ["É","বাংলা","👩‍💻","réSUMÉ","FILE.PDF"])
+    assert.deepEqual(matchingHighlights([h],text),[h]);
+  assert.deepEqual(matchingHighlights([h],"unknown"),[]);
 });

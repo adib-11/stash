@@ -1981,7 +1981,15 @@ fn capture_quote(c: &mut Connection, mut item: V, quote: String) -> R<()> {
         .map_err(err)?;
     let mut data = read(&tx, id)?;
     let mut highlights = data["highlights"].as_array().cloned().unwrap_or_default();
-    let known = highlights.iter_mut().find(|h| s(h, "quote") == quote);
+    // A browser selection must not edit an offline annotation or another
+    // page's quote after a merge. Legacy selections inherit this card's URL.
+    let known = highlights.iter_mut().find(|h| {
+        s(h, "quote") == quote
+            && !h["snapshot"].is_string()
+            && h["source"]
+                .as_str()
+                .is_none_or(|source| source == url.as_str())
+    });
     let changed = match known {
         Some(h) => {
             let text = appended(s(h, "annotation"), &annotation);
@@ -1990,7 +1998,8 @@ fn capture_quote(c: &mut Connection, mut item: V, quote: String) -> R<()> {
             changed
         }
         None => {
-            highlights.push(json!({"quote":quote,"captured":now(),"annotation":annotation}));
+            highlights
+                .push(json!({"quote":quote,"captured":now(),"annotation":annotation,"source":url}));
             true
         }
     };
@@ -2179,6 +2188,7 @@ mod tests {
         let mut edit = read(&c, 1).unwrap();
         edit["reading"] = json!("read");
         edit["highlights"][0]["annotation"] = json!("argument");
+        assert_eq!(edit["highlights"][0]["source"], "https://example.org/");
         capture(&mut c, "Second");
         edit_record(c.transaction().unwrap(), 1, edit).unwrap();
         let d = read(&c, 1).unwrap();
@@ -2189,6 +2199,30 @@ mod tests {
             assert_eq!(list(&c, term).unwrap().len(), 1);
         }
         assert!(list(&c, "annotation").unwrap().is_empty());
+    }
+    #[test]
+    fn browser_quote_preserves_other_passages() {
+        let mut c = library(&[json!({"url":"example.org"})]);
+        let old = json!([
+            {"quote":"Same","annotation":"Archived","snapshot":"abc"},
+            {"quote":"Same","annotation":"Merged","source":"https://other.example/"}
+        ]);
+        c.execute(
+            "UPDATE links SET data=json_set(data,'$.highlights',json(?))",
+            [old.to_string()],
+        )
+        .unwrap();
+        browser_save(
+            &mut c,
+            json!({"url":"example.org","notes":"Same","highlight":true,"annotation":"Live"}),
+        )
+        .unwrap();
+        let d = read(&c, 1).unwrap();
+        let rows = d["highlights"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], old[0]);
+        assert_eq!(rows[1], old[1]);
+        assert_eq!(rows[2]["annotation"], "Live");
     }
     #[test]
     fn reviewed_tabs_are_atomic_and_keep_existing_metadata() {

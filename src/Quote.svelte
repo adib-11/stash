@@ -5,6 +5,8 @@
 <blockquote>{#if h.snapshot}<span>{h.prefix ?? ""}</span><mark>{h.quote}</mark><span>{h.suffix ?? ""}</span>{:else}{h.quote}{/if}</blockquote>
 {#if h.snapshot}
   <small>{h.detached ? "Detached · " : ""}Offline copy · {new Date((h.snapshotCaptured ?? h.captured)*1000).toLocaleString()}<br/>{h.source ?? ""}</small>
+{:else if h.source}
+  <small>{h.source}</small>
 {/if}
 <style>
   span {color:var(--muted)}
