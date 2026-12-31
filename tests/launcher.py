@@ -1,7 +1,10 @@
-"""Run after npm run build with Python Playwright and Chrome. No real IPC or clipboard."""
+"""Run after npm run build with Python Playwright and Chrome. No real IPC or clipboard.
+
+Pass webkit to use Playwright WebKit, the engine family of the macOS and Linux apps."""
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import sys
 from threading import Thread
 
 from playwright.sync_api import sync_playwright
@@ -9,9 +12,16 @@ from playwright.sync_api import sync_playwright
 
 MOCK = """
 window.calls = [];
+window.registrations = [];
+if (localStorage.getItem("launchKey") === null) localStorage.launchKey = "J";
+
 window.clip = 'https://example.org/clipboard';
 Object.defineProperty(navigator, 'clipboard', {value: {
-  async readText() { return clip; },
+  async readText() {
+    if (window.denyClipboard) throw Error("Clipboard permission denied");
+    if (window.deferClipboard) return new Promise(resolve => window.finishPaste = resolve);
+    return clip;
+  },
   async writeText(value) { window.clip = value; }
 }});
 const rows = Array.from({length:48}, (_,i) => ({
@@ -37,7 +47,11 @@ window.__TAURI_INTERNALS__ = {
       if (args.action === 'undo') shown = rows;
     }
     if (cmd === 'visit') calls.push(args);
-    if (cmd === 'launcher_key' && args.key === 'U') throw Error('Shortcut unavailable');
+    if (cmd === 'launcher_key') {
+      registrations.push(args.key);
+      if (args.key === 'U') throw Error('Shortcut unavailable');
+      if (window.failOff && !args.key) throw Error('Cannot release shortcut');
+    }
     if (cmd === 'suggestions') return [];
     return 1;
   }
@@ -71,7 +85,10 @@ def exercise(page):
     def restored():
         page.wait_for_selector('[data-resource-id="1"] .card:focus')
 
-    page.evaluate("window.summon()")
+    assert page.evaluate("registrations") == ["J"]
+    page.evaluate("window.summon({payload:'L'})")
+    assert not page.locator('dialog').is_visible()
+    page.evaluate("window.summon({payload:'J'})")
     page.wait_for_selector("#quick-0")
     page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
     page.wait_for_selector('[data-resource-id="48"]')
@@ -107,7 +124,7 @@ def exercise(page):
         choose(label)
         if action != "favorite":
             page.wait_for_selector("dialog input:focus")
-            page.keyboard.insert_text(value)
+            page.keyboard.type(value)
             press("Enter")
         restored()
         assert page.evaluate("calls.at(-1)") == {"action": action, "value": value, "ids": [2]}
@@ -116,7 +133,7 @@ def exercise(page):
     choose("Edit")
     page.wait_for_selector('dialog[aria-label="Edit resource"] input:focus')
     page.keyboard.insert_text("Untouched draft")
-    page.evaluate("window.summon()")
+    page.evaluate("window.summon({payload:'J'})")
     assert "Untouched draft" in page.locator("dialog input:focus").input_value()
     press("Escape")
     restored()
@@ -143,14 +160,47 @@ def exercise(page):
     choose("Paste links")
     assert page.locator("dialog textarea:focus").input_value() == "https://example.org/pasted"
     press("Escape")
+    # A late clipboard response must never populate a different launcher session.
+    launch()
+    page.evaluate("window.deferClipboard = true")
+    choose("Paste links")
+    page.wait_for_function("window.finishPaste !== undefined")
+    press("Escape")
+    launch()
+    page.evaluate("window.finishPaste('https://example.org/stale')")
+    page.wait_for_selector('input[role="combobox"]:focus')
+    assert page.locator('dialog').get_attribute('aria-label') == 'Quick search'
+    page.evaluate("window.denyClipboard = true")
+    choose("Paste links")
+    page.get_by_role("alert").wait_for()
+    assert page.locator("dialog textarea:focus").input_value() == ""
+    press("Escape")
     page.get_by_title("Library settings").click()
     page.get_by_text("Shortcuts and saved searches").click()
     for key in ["J", "U"]:
         page.locator("dialog button").filter(has_text="Shift+" + key).click()
     page.get_by_role("alert").wait_for()
     assert page.evaluate("localStorage.launchKey") == "J"
-    page.get_by_text("Off", exact=True).click()
+    off = page.get_by_text("Off", exact=True)
+    page.evaluate("window.failOff = true")
+    off.click()
+    page.get_by_text("Cannot release shortcut", exact=False).wait_for()
+    assert page.evaluate("localStorage.launchKey") == "J"
+    page.evaluate("window.failOff = false")
+    off.click()
     page.wait_for_function("localStorage.launchKey === ''")
+    press("Escape")
+    page.evaluate("window.summon({payload:'J'})")
+    assert not page.locator("dialog").is_visible()
+    page.reload()
+    page.wait_for_function("!!window.summon")
+    card.focus()
+    assert page.evaluate("registrations") == []
+    page.evaluate("window.summon({payload:'J'})")
+    assert not page.locator("dialog").is_visible()
+    launch()
+    press("Escape")
+    restored()
     assert not errors, errors
 
 
@@ -158,7 +208,7 @@ dist = Path(__file__).resolve().parents[1] / "dist"
 with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(dist))) as server:
     Thread(target=server.serve_forever, daemon=True).start()
     with sync_playwright() as playback:
-        browser = playback.chromium.launch(channel="chrome", headless=True)
+        browser = playback.webkit.launch() if "webkit" in sys.argv else playback.chromium.launch(channel="chrome", headless=True)
         exercise(browser.new_page())
         browser.close()
     server.shutdown()

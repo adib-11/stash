@@ -312,7 +312,10 @@
     networkMode();
     checkAI();
     const stop = listen("changed", scheduleRefresh);
-    const stopQuick = listen("quick-search", () => { if (!dialog.open) launch(); });
+    const stopQuick = listen<string>("quick-search", ({payload}) => {
+      // Ignore native events queued before a shortcut change or disable.
+      if (launchKey && payload === launchKey && !dialog.open) launch();
+    });
     if (localStorage.launchKey) configure(localStorage.launchKey);
     const stopProgress = listen<[number, number]>("transfer-progress", ({ payload }) => {
       if (transferProgress) transferProgress = payload;
@@ -646,7 +649,9 @@
       else say(String(e));
     } finally { registering = false; }
   }
+  let launchSession = 0;
   function launch() {
+    ++launchSession;
     phrase = "";
     hits = [];
     show("Quick search");
@@ -683,11 +688,12 @@
     }
   }
   async function pasteLinks() {
+    const session = launchSession;
     try {
       const url = await navigator.clipboard.readText();
-      if (mode === "Quick search") show("Save links", {url});
+      if (mode === "Quick search" && session === launchSession) show("Save links", {url});
     } catch {
-      if (mode === "Quick search") {
+      if (mode === "Quick search" && session === launchSession) {
         await show("Save links");
         error = "Clipboard unavailable. Paste your links into the box.";
       }
@@ -1128,25 +1134,26 @@
           onclick={() => show("Resource",item)}>{item.title || item.url}<small>{item.domain}</small></button>
       {:else}<p role="status">{searching ? "Searching…" : "No matches"}</p>{/each}
     </div>
+    <!-- WebKit on macOS skips buttons on Tab unless tabindex is explicit. -->
     {#if hit}
       <small>↑ ↓ to choose · Enter to inspect · {modKey}Enter to open · Tab for actions</small>
       <div class="actions quick-actions" role="group" aria-label={"Actions for " + (hit.title || hit.url)}>
-        <button class="ghost" onclick={() => copyLink(false, hit)}>Copy URL</button>
-        <button class="ghost" onclick={() => copyLink(true, hit)}>Copy Markdown</button>
-        <button class="ghost" disabled={working}
+        <button tabindex="0" class="ghost" onclick={() => copyLink(false, hit)}>Copy URL</button>
+        <button tabindex="0" class="ghost" onclick={() => copyLink(true, hit)}>Copy Markdown</button>
+        <button tabindex="0" class="ghost" disabled={working}
           onclick={() => organize("favorite", String(!hit.favorite), [hit.id])}>
           {hit.favorite ? "Unfavorite" : "Favorite"}
         </button>
-        <button class="ghost" onclick={() => show("Edit resource", hit)}>Edit</button>
-        <button class="ghost" onclick={() => { bulkText = ""; show("Add tags", hit); }}>Add tags</button>
-        <button class="ghost" onclick={() => { bulkText = ""; show("Choose collection", hit); }}>Collection</button>
-        <button class="ghost" onclick={() => show("Move to Trash?", hit)}>Move to Trash</button>
+        <button tabindex="0" class="ghost" onclick={() => show("Edit resource", hit)}>Edit</button>
+        <button tabindex="0" class="ghost" onclick={() => { bulkText = ""; show("Add tags", hit); }}>Add tags</button>
+        <button tabindex="0" class="ghost" onclick={() => { bulkText = ""; show("Choose collection", hit); }}>Collection</button>
+        <button tabindex="0" class="ghost" onclick={() => show("Move to Trash?", hit)}>Move to Trash</button>
       </div>
     {/if}
     <div class="actions">
-      <button class="ghost" onclick={() => show("Save links")}><Plus />Save links</button>
-      <button class="ghost" onclick={pasteLinks}>Paste links</button>
-      {#if canUndo}<button class="ghost" onclick={() => organize("undo")}>Undo</button>{/if}
+      <button tabindex="0" class="ghost" onclick={() => show("Save links")}><Plus />Save links</button>
+      <button tabindex="0" class="ghost" onclick={pasteLinks}>Paste links</button>
+      {#if canUndo}<button tabindex="0" class="ghost" onclick={() => organize("undo")}>Undo</button>{/if}
     </div>
   {:else if mode === "Add tags" || mode === "Choose collection"}
     <p>{current.title || current.url}</p>
@@ -1386,7 +1393,7 @@
     <button class="primary" disabled={working} onclick={commitMerge}>{discardCopy ? "Merge and move second to Trash" : "Merge into first and keep both"}</button>
   {:else if mode === "Move to Trash?"}
     <p>Move {current.id ? current.title || current.url : chosen.size + " resources"} to Trash? Restore from Settings at any time. Trash stays on this device and is excluded from backups.</p>
-    <button class="primary" disabled={working} onclick={() => organize("trash","",current.id ? [current.id] : [...chosen])}>Move to Trash</button>
+    <button tabindex="0" class="primary" disabled={working} onclick={() => organize("trash","",current.id ? [current.id] : [...chosen])}>Move to Trash</button>
   {:else if mode === "Trash"}
     <p>Removed resources stay here until restored. Backups exclude Trash.</p>
     {#each removed as row (row.id)}
