@@ -110,15 +110,54 @@ the bridge, remove the current user's Stash registration:
 Leave the parent directories and desktop library intact. Removing the
 extension does not erase saved links or screenshots.
 
-## Adapter gaps
+## Firefox and Safari adapter evaluation
 
-- **Firefox:** not packaged. A port needs a Gecko ID, Firefox host registration
-  and `allowed_extensions` instead of Chrome origins. The desktop entry point
-  currently expects a Chrome origin as its first argument. Adapt and test
-  caller validation, background execution, tab groups, permissions and capture
-  before distribution. See [Mozilla native messaging](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_messaging).
-- **Safari:** not packaged. A Safari Web Extension needs an app extension
-  target and a native message handler bridging to Stash, rather than Chrome's
-  stdio host registration. Evaluate sandbox access, permissions, tab and
-  screenshot APIs, signing and installation separately. See
-  [Apple's messaging guide](https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension).
+The current package targets Chrome. This evaluation compares the capture code
+and native host with browser documentation. Both adapters still need an
+installed-browser prototype.
+
+### Firefox desktop
+
+- Reuse the Stash request and response payloads over native messaging. Package an
+  MV3 event page using `background.scripts` and set a stable
+  `browser_specific_settings.gecko.id`. Register a per-user Mozilla host manifest
+  with that ID in `allowed_extensions`. Firefox starts the host with the manifest
+  path and add-on ID, so the desktop must recognize that caller shape alongside
+  its existing Chrome origin check. Mozilla signing can provide a signed XPI for
+  self-distribution or an Add-ons listing. [Background scripts](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/background),
+  [native messaging](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_messaging),
+  [native host locations](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_manifests#manifest_location),
+  [XPI distribution](https://extensionworkshop.com/documentation/publish/self-distribution/).
+- Page save and library search are the smallest port. Visible screenshots can
+  keep the `activeTab` permission on Firefox 126 and later. Group review needs
+  the `tabGroups` API from Firefox 139. Region and full-page capture depend on
+  checking the selected document before and after every frame. MDN lists
+  document-targeted script injection from Firefox 153, so gate those capture
+  modes on that capability and leave the document check in place. [Visible
+  capture](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/captureVisibleTab),
+  [tab groups](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabGroups),
+  [document targeting](https://raw.githubusercontent.com/mdn/browser-compat-data/main/webextensions/api/scripting.json).
+
+### Safari on macOS
+
+- Package the WebExtension in a signed macOS app extension target. Safari routes
+  `sendNativeMessage` to the containing app's native extension handler. The
+  handler can bridge validated requests through an App Group. Prove that
+  Stash can use the user's selected library through that bridge, including when
+  the desktop is closed, before offering the same library features as Chrome.
+  Apple supports distribution through the Mac App Store or with Developer ID
+  signing and notarization. [Packaging](https://developer.apple.com/documentation/safariservices/packaging-a-web-extension-for-safari),
+  [native messaging and App Groups](https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension),
+  [distribution](https://developer.apple.com/documentation/safariservices/distributing-your-safari-web-extension).
+- Start with an explicit single-page save and verify Safari's per-site consent.
+  Safari supports visible screenshots. The existing region and full-page
+  checks also need document targeting, listed from Safari 18.4. Test these
+  flows with the capture worker and tab-switch handling before enabling them. Safari has no
+  `tabGroups` API, and whole-window review needs a separate permission design
+  because Safari requires site access to read tab URLs. [Safari API notes](https://developer.apple.com/documentation/safariservices/assessing-your-safari-web-extension-s-browser-compatibility),
+  [document targeting](https://raw.githubusercontent.com/mdn/browser-compat-data/main/webextensions/api/scripting.json),
+  [tab-group compatibility](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabGroups#browser_compatibility).
+
+Validate each prototype with synthetic bookmarks in a clean browser profile
+and isolated library. Include permission denial, a tab switch during capture,
+private windows, desktop closed, moved app, reconnect and uninstall.
