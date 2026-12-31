@@ -45,3 +45,6 @@ opt-level=3
 opt-level=3
 [profile.dev.package.poly1305]
 opt-level=3
+
+[dev-dependencies]
+ring = "0.17"

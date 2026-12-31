@@ -24,6 +24,8 @@ mod previews;
 mod private;
 mod snapshots;
 mod source;
+#[cfg(test)]
+mod sync_packet;
 mod updates;
 mod visual;
 use base64::{engine::general_purpose::STANDARD as B, Engine};
