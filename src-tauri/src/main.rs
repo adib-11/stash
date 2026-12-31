@@ -160,6 +160,8 @@ const NEEDS_TEXT: &str = "(json_extract(data,'$.previewAttempt') IS NULL AND coa
 /// Retry: timeout, DNS, connection, 408, 425, 429 or 5xx. Final: private address or other 4xx.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Fail {
+    Limited,
+    Gone,
     Retry,
     Final,
 }
@@ -195,11 +197,19 @@ fn give_up(c: &Connection, id: i64, u: &Url, f: Fail) -> R<()> {
     let note = match f {
         _ if private => "private",
         Fail::Retry => "offline",
-        Fail::Final => "blocked",
+        Fail::Final | Fail::Limited | Fail::Gone => "blocked",
     };
     c.execute(
-        "UPDATE links SET due=0,note=?1 WHERE id=?2",
-        params![note, id],
+        "UPDATE links SET due=0,note=?1,data=json_set(data,'$.failureKind',?3) WHERE id=?2",
+        params![
+            note,
+            id,
+            match f {
+                Fail::Limited => "limited",
+                Fail::Gone => "gone",
+                _ => "",
+            }
+        ],
     )
     .map_err(err)?;
     Ok(())
@@ -244,7 +254,11 @@ fn state(d: &V, stage: i64, pic: bool, due: i64, note: &str, ai: bool) -> &'stat
     }
     match note {
         "private" => "private",
-        "blocked" => "blocked",
+        "blocked" => match s(d, "failureKind") {
+            "limited" => "limited",
+            "gone" => "gone",
+            _ => "blocked",
+        },
         "offline" => "offline",
         _ if stage == 4 && !text || s(d, "title").is_empty() => "text",
         _ if !pic => "image",
@@ -591,10 +605,12 @@ fn public(ip: std::net::IpAddr) -> bool {
 }
 fn failure(status: u16, challenge: bool) -> Fail {
     // A bot challenge often uses 429 or 503, but waiting does not solve it.
-    if !challenge && (matches!(status, 408 | 425 | 429) || status >= 500) {
-        Fail::Retry
-    } else {
-        Fail::Final
+    match status {
+        _ if challenge => Fail::Final,
+        429 => Fail::Limited,
+        404 | 410 => Fail::Gone,
+        408 | 425 | 500.. => Fail::Retry,
+        _ => Fail::Final,
     }
 }
 /// Reads up to `limit` bytes. Slow HTML is still useful once its head has arrived.
@@ -1033,7 +1049,7 @@ fn loaded(
             .map_err(err)?;
             fill(&tx, id, &title, &description)?;
         }
-        Err(Fail::Retry) if postpone(&tx, id, now)? => {}
+        Err(Fail::Retry | Fail::Limited) if postpone(&tx, id, now)? => {}
         Err(f) => {
             give_up(&tx, id, u, f)?;
             tx.execute("UPDATE links SET stage=1 WHERE id=? AND stage=0", [id])
@@ -1392,11 +1408,16 @@ mod tests {
             fetch(clean("http://192.168.1.1/#").unwrap(), 10),
             Err(Fail::Final)
         );
-        for s in [408, 425, 429, 500, 503] {
+        assert_eq!(failure(429, false), Fail::Limited);
+        assert_eq!(failure(429, true), Fail::Final);
+        for s in [404, 410] {
+            assert_eq!(failure(s, false), Fail::Gone);
+        }
+        for s in [408, 425, 500, 503] {
             assert_eq!(failure(s, false), Fail::Retry);
             assert_eq!(failure(s, true), Fail::Final);
         }
-        for s in [401, 403, 404, 410] {
+        for s in [401, 403] {
             assert_eq!(failure(s, false), Fail::Final);
         }
         assert!(shell("Just a moment...") && shell("X") && !shell("X marks the spot"));
@@ -1536,6 +1557,20 @@ mod tests {
     }
     fn found(title: &str, description: &str) -> Result<(String, String, String), Fail> {
         Ok((title.into(), description.into(), String::new()))
+    }
+    #[test]
+    fn limit_retries_and_missing_pages_have_distinct_outcomes() {
+        let mut c = library(&[json!({"url":"example.org"})]);
+        let u = clean("example.org").unwrap();
+        loaded(&mut c, 1, &u, Err(Fail::Limited), "", 50, None).unwrap();
+        assert_eq!(field::<i64>(&c, 1, "due"), 50 + BACKOFF[0]);
+        c.execute("UPDATE links SET tries=4", []).unwrap();
+        loaded(&mut c, 1, &u, Err(Fail::Limited), "", 500, None).unwrap();
+        assert_eq!(read(&c, 1).unwrap()["failureKind"], "limited");
+        requeue(&c, &[1]).unwrap();
+        loaded(&mut c, 1, &u, Err(Fail::Gone), "", 600, None).unwrap();
+        assert_eq!(field::<i64>(&c, 1, "due"), 0);
+        assert_eq!(read(&c, 1).unwrap()["failureKind"], "gone");
     }
     #[test]
     fn temporary_failures_back_off_then_stop() {

@@ -185,8 +185,13 @@ const REPEATED_TITLE: &str =
  (SELECT json_extract(data,'$.domain'),lower(trim(json_extract(data,'$.title')))
  FROM links WHERE length(trim(json_extract(data,'$.title')))>=5 GROUP BY 1,2 HAVING count(*)>1)";
 
-const REVIEW: [(&str, &str); 7] = [
-    ("is:blocked", "links.note='blocked'"),
+const REVIEW: [(&str, &str); 11] = [
+    ("is:blocked", "links.note='blocked' AND coalesce(json_extract(links.data,'$.failureKind'),'') NOT IN ('limited','gone')"),
+    ("is:limited", "links.note='blocked' AND json_extract(links.data,'$.failureKind')='limited'"),
+    ("is:gone", "links.note='blocked' AND json_extract(links.data,'$.failureKind')='gone'"),
+    ("is:stale", "coalesce(json_extract(links.data,'$.reading'),'unread')='unread' AND json_extract(links.data,'$.date')<unixepoch()-7776000"),
+    ("has:tracking", "(lower(links.url) GLOB '*[?&]gclid=*' OR lower(links.url) GLOB '*[?&]utm_*=*' OR lower(links.url) GLOB '*[?&]fbclid=*' OR lower(links.url) GLOB '*[?&]msclkid=*')"),
+
     ("is:offline", "links.note='offline'"),
     ("is:private", "links.note='private'"),
     ("is:retrying", "links.due>0"),
@@ -1103,9 +1108,15 @@ mod tests {
         c.execute_batch("UPDATE links SET note='offline' WHERE id=1;
         UPDATE links SET note='blocked',thumb='data' WHERE id=2;
         UPDATE links SET note='private',data=json_set(data,'$.title','Other','$.collection','') WHERE id=3;
+        UPDATE links SET url='https://example.org/a?msclkid=track&v=keep',data=json_set(data,'$.date',1) WHERE id=1;
+        UPDATE links SET data=json_set(data,'$.failureKind','limited') WHERE id=2;
         UPDATE links SET due=123 WHERE id=4;").unwrap();
         let report = super::health(&c).unwrap();
         assert_eq!(report["previewBytes"], 4);
+        assert_eq!(report["is:limited"], 1);
+        assert_eq!(report["is:blocked"], 0);
+        assert_eq!(report["has:tracking"], 1);
+        assert_eq!(report["is:stale"], 1);
         assert_eq!(report["is:similar"], 3);
         assert_eq!(report["no:collection"], 1);
         for (filter, _) in super::REVIEW {
