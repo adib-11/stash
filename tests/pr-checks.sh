@@ -20,3 +20,8 @@ check_route package src-tauri/src/main.rs src-tauri/src/platform.rs
 check_route package .github/workflows/desktop.yml
 check_route package src-tauri/Cargo.lock src/App.svelte
 check_route package unknown
+check_route web tests/capture.mjs tests/discovery.mjs
+check_route native tests/discovery.mjs src-tauri/src/library.rs
+check_route package tests/launch.py tests/capture.mjs
+check_route package tests/capture.mjs extension/save.js
+check_route package tests/nested/unknown.mjs
