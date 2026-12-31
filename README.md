@@ -89,7 +89,7 @@ Stash keeps the SQLite database, cached previews and optional models on your mac
 | Windows | `%LOCALAPPDATA%\local.adib.stash` |
 | Linux | `$XDG_DATA_HOME/local.adib.stash` or `~/.local/share/local.adib.stash` |
 
-Saving or importing links contacts their source sites and image hosts. X and YouTube links may use their public embed services. Screenshot fallbacks can run web scripts and load third-party resources in a temporary browsing session. They do not reuse your browser login. Some pages block previews or require sign-in. Use the extension for those. Stash stores a thumbnail and metadata, not an archive of the page or video.
+Saving or importing links contacts their source sites and image hosts. X and YouTube links may use their public embed services. YouTube video pages are also read for the duration and date. Screenshot fallbacks can run web scripts and load third-party resources in a temporary browsing session. They do not reuse your browser login. Some pages block previews or require sign-in. Use the extension for those. Stash stores a thumbnail and metadata, not an archive of the page or video.
 
 ## Inside Stash
 

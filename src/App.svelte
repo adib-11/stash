@@ -1081,7 +1081,7 @@
                   {#if x.kind === "Video"}<Play
                     />{:else if x.kind === "Post"}<AtSign
                     />{:else if x.kind === "Code"}<Code />{:else}<Globe
-                    />{/if}{x.domain}{#if sourceDetails(x).length} · {sourceDetails(x)[0]}{/if}
+                    />{/if}<span>{[x.domain, ...sourceDetails(x).filter(f => f.length <= 40).slice(0,3)].join(" · ")}</span>
                 </div>
                 <strong>{x.title || x.url}</strong>
                 <p>

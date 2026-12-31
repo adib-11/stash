@@ -240,7 +240,18 @@ fn fill_details(
 ) -> R<()> {
     let mut d = read(c, id)?;
     let mut changed = false;
-    if let Some((details, stamp)) = facts {
+    if let Some((mut details, mut stamp)) = facts {
+        // A sign-in or bot-check page has no facts. Keep the last known ones with their date.
+        if details.iter().all(|f| f == "Redirected") {
+            let mut known: Vec<String> =
+                serde_json::from_value(d["facts"].clone()).unwrap_or_default();
+            known.retain(|f| f != "Redirected");
+            if !known.is_empty() {
+                stamp = d["factsDate"].as_i64().unwrap_or(stamp);
+                known.append(&mut details);
+                details = known;
+            }
+        }
         if !details.is_empty() || d.get("facts").is_some() {
             d["facts"] = json!(details);
             d["factsDate"] = json!(stamp);
@@ -872,17 +883,13 @@ fn page_facts(page: &Html, u: &Url) -> Vec<String> {
             "og:price:currency",
         ])
         .unwrap_or("");
-        facts.push(short(format!("{price} {currency}").trim(), 45));
+        source::add(
+            &mut facts,
+            "Price ",
+            &json!(format!("{price} {currency}").trim()),
+        );
     }
     for (prefix, keys) in [
-        (
-            "",
-            &[
-                "citation_journal_title",
-                "citation_conference_title",
-                "og:type",
-            ][..],
-        ),
         (
             "By ",
             &[
@@ -890,35 +897,37 @@ fn page_facts(page: &Html, u: &Url) -> Vec<String> {
                 "author",
                 "article:author",
                 "twitter:creator",
-            ],
+            ][..],
         ),
         (
             "Published ",
             &[
                 "citation_publication_date",
+                "citation_date",
                 "article:published_time",
                 "datepublished",
             ],
         ),
         ("DOI ", &["citation_doi"]),
         (
-            "Duration ",
-            &["duration", "music:duration", "video:duration"],
+            "Journal · ",
+            &["citation_journal_title", "citation_conference_title"],
         ),
-        ("Version ", &["softwareversion", "version"]),
+        (
+            "Version ",
+            &["softwareversion", "version", "docsearch:version"],
+        ),
         ("Language ", &["programminglanguage"]),
         ("License ", &["license"]),
         ("Design ", &["figma:project", "figma:file_type"]),
         ("Episode ", &["episodenumber"]),
     ] {
-        if let Some(value) = first(keys).filter(|v| *v != "website") {
-            let unit = if prefix == "Duration " && value.parse::<u64>().is_ok() {
-                " s"
-            } else {
-                ""
-            };
-            facts.push(format!("{prefix}{}{unit}", short(value, 72)));
+        if let Some(value) = first(keys) {
+            source::add(&mut facts, prefix, &json!(short(value, 72)));
         }
+    }
+    if let Some(value) = first(&["duration", "music:duration", "video:duration"]) {
+        source::duration(&mut facts, &json!(value));
     }
     if u.host_str() == Some("github.com") {
         repository_facts(page, &mut facts);
@@ -928,16 +937,35 @@ fn page_facts(page: &Html, u: &Url) -> Vec<String> {
             .flat_map(|p| p.text())
             .map(|t| t.split_whitespace().count())
             .sum::<usize>();
-        if words >= 100 {
-            facts.push(format!("~{} min read", words.div_ceil(220)));
-        }
+        source::reading_time(&mut facts, words as u64);
     }
     source::enrich(page, &mut facts);
-    facts.truncate(8);
+    // Generic types such as "object" or "video.other" say nothing about the page.
+    if let Some(kind) =
+        first(&["og:type"]).filter(|v| !matches!(*v, "website" | "object") && !v.contains('.'))
+    {
+        facts.push(short(kind, 72));
+    }
+    source::rank(&mut facts);
     facts
 }
 
 fn repository_facts(page: &Html, facts: &mut Vec<String>) {
+    // Signed-out pages carry these values as data. The markup below is the older layout.
+    let data: V = page
+        .select(&Selector::parse("script[data-target='react-app.embeddedData']").unwrap())
+        .find_map(|e| serde_json::from_str(e.text().next()?).ok())
+        .unwrap_or_default();
+    for (label, path) in [
+        ("Stars · ", "/payload/sidebarAbout/stargazerCount"),
+        ("License · ", "/payload/sidebarAbout/repo/license/name"),
+        (
+            "Language · ",
+            "/payload/codeViewBlobLayoutRoute/blob/language",
+        ),
+    ] {
+        source::add(facts, label, data.pointer(path).unwrap_or(&V::Null));
+    }
     for (selector, label) in [
         ("a[href$='/stargazers']", "Stars"),
         (
@@ -947,15 +975,19 @@ fn repository_facts(page: &Html, facts: &mut Vec<String>) {
         ("a[href*='/blob/'][href*='/LICENSE']", "License"),
         ("article.markdown-body p", "README"),
     ] {
-        if let Some(e) = page.select(&Selector::parse(selector).unwrap()).next() {
-            let text = e
-                .text()
-                .flat_map(str::split_whitespace)
-                .collect::<Vec<_>>()
-                .join(" ");
-            if !text.is_empty() {
-                facts.push(format!("{label} · {}", short(&text, 120)));
-            }
+        // A README often starts with badges, which have no text.
+        let text = page
+            .select(&Selector::parse(selector).unwrap())
+            .take(16)
+            .map(|e| {
+                e.text()
+                    .flat_map(str::split_whitespace)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .find(|text| !text.is_empty());
+        if let Some(text) = text {
+            source::add(facts, &format!("{label} · "), &json!(text));
         }
     }
 }
@@ -1000,11 +1032,16 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
             .ok()
             .and_then(|b| serde_json::from_slice::<V>(&b).ok())
         {
+            let mut facts = video_facts(u, &v);
+            if let Ok(page) = fetch(u.clone(), 1500000) {
+                let page = Html::parse_document(&String::from_utf8_lossy(&page));
+                source::video(&mut facts, &page, u);
+            }
             return Ok((
                 s(&v, "title").into(),
                 format!("Video by {}", s(&v, "author_name")),
                 s(&v, "thumbnail_url").into(),
-                video_facts(u, &v),
+                facts,
             ));
         }
     }
@@ -1016,31 +1053,16 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
         }
         facts
     };
-    if bytes.starts_with(b"%PDF-") {
+    if let Some((facts, picture)) = source::file(&bytes) {
         return Ok((
             u.path().rsplit('/').next().unwrap_or_default().into(),
             String::new(),
-            String::new(),
-            details(vec!["PDF".into()]),
-        ));
-    }
-    if bytes.starts_with(b"\x89PNG")
-        || bytes.starts_with(b"\xff\xd8")
-        || bytes.starts_with(b"GIF8")
-        || bytes.get(8..12) == Some(b"WEBP")
-    {
-        return Ok((
-            u.path().rsplit('/').next().unwrap_or_default().into(),
-            String::new(),
-            u.to_string(),
-            details(
-                image::ImageReader::new(std::io::Cursor::new(&bytes))
-                    .with_guessed_format()
-                    .ok()
-                    .and_then(|reader| reader.into_dimensions().ok())
-                    .map(|(w, h)| vec![format!("{w} × {h} px")])
-                    .unwrap_or_default(),
-            ),
+            if picture {
+                u.to_string()
+            } else {
+                String::new()
+            },
+            details(facts),
         ));
     }
     let page = Html::parse_document(&String::from_utf8_lossy(&bytes));
@@ -1988,11 +2010,11 @@ mod tests {
         assert_eq!(
             page_facts(&doc, &clean("example.com").unwrap()),
             [
-                "35 EUR",
+                "Price 35 EUR",
+                "Version v4",
+                "Duration 2:05",
                 "By Zoë",
-                "DOI 10.123/test",
-                "Duration 125 s",
-                "Version v4"
+                "DOI 10.123/test"
             ]
         );
         let repo = Html::parse_document(
@@ -2015,6 +2037,37 @@ mod tests {
         page.3 = vec!["Article".into()];
         loaded(&mut c, 1, &clean("a.com").unwrap(), Ok(page), "", 123, None).unwrap();
         assert_eq!(read(&c, 1).unwrap()["facts"], json!(["Article"]));
+        // A blocked page keeps the last known facts with their date. A failure does too.
+        for (at, facts, expected, date) in [
+            (200, vec![], json!(["Article"]), 123),
+            (
+                300,
+                vec!["Redirected"],
+                json!(["Article", "Redirected"]),
+                123,
+            ),
+            (400, vec![], json!(["Article"]), 123),
+            (500, vec!["Stars · 2"], json!(["Stars · 2"]), 500),
+        ] {
+            requeue(&c, &[1]).unwrap();
+            let mut page = found("", "").unwrap();
+            page.3 = facts.into_iter().map(String::from).collect();
+            loaded(&mut c, 1, &clean("a.com").unwrap(), Ok(page), "", at, None).unwrap();
+            let d = read(&c, 1).unwrap();
+            assert_eq!((&d["facts"], &d["factsDate"]), (&expected, &json!(date)));
+        }
+        requeue(&c, &[1]).unwrap();
+        loaded(
+            &mut c,
+            1,
+            &clean("a.com").unwrap(),
+            Err(Fail::Final),
+            "",
+            600,
+            None,
+        )
+        .unwrap();
+        assert_eq!(read(&c, 1).unwrap()["factsDate"], 500);
     }
     #[test]
     fn preview_routes() {

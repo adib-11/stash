@@ -56,6 +56,31 @@ fn post_details(v: &V, id: &str) -> PageMetadata {
     if !title.is_empty() {
         facts.push(format!("Post by {title}"))
     }
+    // The embed ends with a link to the post itself that shows its date.
+    if let Some(date) = html
+        .select(&Selector::parse("blockquote > a[href]").unwrap())
+        .filter(|a| {
+            let link = a.value().attr("href").and_then(|h| Url::parse(h).ok());
+            link.and_then(|u| status(&u)).as_deref() == Some(id)
+        })
+        .last()
+    {
+        source::add(
+            &mut facts,
+            "Published ",
+            &json!(date.text().collect::<String>()),
+        );
+    }
+    // The embed names no parent, but a reply starts with the people it answers.
+    if let Some(to) = body.split_whitespace().next().filter(|w| {
+        w.len() > 1
+            && w.starts_with('@')
+            && w[1..]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    }) {
+        facts.push(format!("To {to}"));
+    }
     if p.text().any(|t| t.contains("pic.twitter.com/"))
         || html
             .select(&Selector::parse("blockquote img,blockquote video").unwrap())
@@ -616,6 +641,11 @@ fn post_context_uses_supplied_embed_only() {
         Vec::<String>::new()
     );
     assert_eq!(post_details(&json!({}), "2"), Err(Fail::Final));
+    let reply = json!({"html":"<blockquote><p><a href='https://x.com/ada'>@ada</a> Yes</p>&mdash; Alex <a href='https://x.com/a/status/20?ref_src=x'>March 21, 2006</a></blockquote>"});
+    assert_eq!(
+        post_details(&reply, "20").unwrap().3,
+        ["Published March 21, 2006", "To @ada"]
+    );
 }
 
 #[test]
