@@ -18,6 +18,7 @@ mod developer;
 mod network;
 mod previews;
 mod snapshots;
+mod source;
 mod visual;
 use base64::{engine::general_purpose::STANDARD as B, Engine};
 use rusqlite::{params, Connection};
@@ -877,6 +878,7 @@ fn page_facts(page: &Html, u: &Url) -> Vec<String> {
             facts.push(format!("~{} min read", words.div_ceil(220)));
         }
     }
+    source::enrich(page, &mut facts);
     facts.truncate(8);
     facts
 }
@@ -927,15 +929,13 @@ fn video_facts(u: &Url, v: &V) -> Vec<String> {
             break;
         }
     }
+    source::duration(&mut facts, &v["duration"]);
     facts
 }
 
 fn metadata(u: &Url, video: bool) -> PageMetadata {
     if let Some(id) = previews::status(u) {
-        return previews::post(&id).map(|(title, desc, pic)| {
-            let facts = vec![format!("Post by {title}")];
-            (title, desc, pic, facts)
-        });
+        return previews::post(&id);
     }
     if video {
         let mut api = Url::parse("https://www.youtube.com/oembed").unwrap();
