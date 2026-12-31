@@ -241,6 +241,7 @@ fn terms(query: &str) -> Terms {
             "is:unread" => Some("coalesce(json_extract(links.data,'$.reading'),'unread')='unread'"),
             "is:reading" => Some("json_extract(links.data,'$.reading')='reading'"),
             "is:read" => Some("json_extract(links.data,'$.reading')='read'"),
+            "has:reader" => Some("json_extract(links.data,'$.readerKey') IS NOT NULL"),
             "has:notes" => Some("coalesce(json_extract(links.data,'$.notes'),'')<>''"),
             "has:preview" => Some("links.thumb<>''"),
             _ => REVIEW
@@ -269,6 +270,11 @@ fn terms(query: &str) -> Terms {
                     "json_extract(links.data,'$.date')>=unixepoch(?)"
                 });
                 out.params.push(Value::Text(value.into()));
+                continue;
+            }
+            if name == "reader" && !keyword(value).is_empty() {
+                out.conditions.push("json_extract(links.data,'$.readerKey') IN (SELECT owner FROM reader_versions JOIN reader_fts ON reader_fts.rowid=reader_versions.id WHERE reader_fts MATCH ?)");
+                out.params.push(Value::Text(keyword(value)));
                 continue;
             }
             let column = match name {
@@ -841,6 +847,10 @@ pub async fn suggestions(id: i64) -> R<V> {
     tauri::async_runtime::spawn_blocking(move || with_reader(|c| ideas(c, id)))
         .await
         .map_err(err)?
+}
+#[cfg(test)]
+pub(super) fn reader_hits(c: &Connection, query: &str) -> usize {
+    quick_hits(c, query).unwrap().len()
 }
 fn quick_hits(c: &Connection, query: &str) -> R<Vec<V>> {
     let parts = Matches::new(&Request {

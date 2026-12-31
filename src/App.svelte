@@ -37,10 +37,12 @@
   } from "@lucide/svelte";
   import Research from "./Research.svelte";
   import Windowed from "./Windowed.svelte";
+  import Reader from "./Reader.svelte";
   import Picture from "./Picture.svelte";
   import Suggestions from "./Suggestions.svelte";
   type Item = {
     confirmTopic?: boolean;
+    readerKey?: string;
     reading?: string;
     highlights?: {quote:string; captured:number; annotation:string}[];
     id: number;
@@ -1147,6 +1149,7 @@
   {:else if mode === "Resource"}
     <Picture item={current as Item} />
     <h2>{current.title || current.domain}</h2>
+    {#if current.readerKey}<button class="primary" onclick={()=>show("Offline reader",current)}>Read offline</button>{/if}
     <small>{current.url}</small>
     {#if sourceDetails(current).length}
       <section class="source-facts" aria-label="Source details">
@@ -1259,6 +1262,7 @@
       {#if dark}<Sun />Light theme{:else}<Moon />Dark theme{/if}
     </button>
     <button class="option" onclick={reviewLibrary}><Activity />Library health</button>
+    <button class="option" onclick={()=>show("Offline reader")}><Library />Offline reader</button>
     <button class="option" onclick={() => show("Import bookmarks")}>
       <Download />Import bookmarks
     </button>
@@ -1278,6 +1282,8 @@
     <button class="option" onclick={() => show("Search tips")}>
       <Command />Shortcuts and saved searches
     </button>
+  {:else if mode === "Offline reader"}
+    <Reader id={current.id ?? 0} title={current.title || current.url || ""} highlights={current.highlights} />
   {:else if mode === "Network access"}
     <p>When online, Stash visits saved sites and image hosts for previews. Offline mode waits for active work to finish, blocks new previews, website launches and model downloads, and stays on after restart.</p>
     <p>Local search, edits and backups still work. Browser extensions have separate screenshot settings. Resume to process queued links.</p>
