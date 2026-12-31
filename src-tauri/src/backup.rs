@@ -87,6 +87,15 @@ pub(super) fn encode(
     Ok(n)
 }
 
+// Calibrating on a busy machine can produce different limits on export and
+// restore, even in the same process. Use a portable, bounded age profile.
+const BACKUP_LOG_N: u8 = 19;
+fn encryptor(secret: SecretString) -> R<age::Encryptor> {
+    let mut recipient = age::scrypt::Recipient::new(secret);
+    recipient.set_work_factor(BACKUP_LOG_N);
+    age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient)).map_err(err)
+}
+
 pub fn export(
     c: &Connection,
     path: &Path,
@@ -112,9 +121,7 @@ pub fn export(
     let out = BufWriter::new(tmp.as_file_mut());
     let n = if let Some(secret) = passphrase {
         // Only the ciphertext writer touches disk. finish authenticates the last chunk.
-        let mut encrypted = age::Encryptor::with_user_passphrase(secret)
-            .wrap_output(out)
-            .map_err(err)?;
+        let mut encrypted = encryptor(secret)?.wrap_output(out).map_err(err)?;
         let n = encode(c, &mut encrypted, progress)?;
         encrypted.finish().map_err(err)?.flush().map_err(err)?;
         n
@@ -141,7 +148,8 @@ pub(super) fn archive<'a>(
     if !decryptor.is_scrypt() {
         return Err("Choose a passphrase-encrypted Stash backup".into());
     }
-    let identity = age::scrypt::Identity::new(secret.clone());
+    let mut identity = age::scrypt::Identity::new(secret.clone());
+    identity.set_max_work_factor(BACKUP_LOG_N);
     let reader = decryptor
         .decrypt(std::iter::once(&identity as _))
         .map_err(|e| match e {
@@ -454,7 +462,8 @@ mod tests {
 
         let secret = super::SecretString::from("synthetic passphrase".to_owned());
         let mut bytes = Vec::new();
-        let mut writer = age::Encryptor::with_user_passphrase(secret.clone())
+        let mut writer = super::encryptor(secret.clone())
+            .unwrap()
             .wrap_output(&mut bytes)
             .unwrap();
         writer.write_all(&plain).unwrap();
