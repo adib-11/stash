@@ -126,9 +126,10 @@ fn nearest(c: &Connection, source: Option<i64>, color: [u8; 3], query: &str) -> 
     }
     drop(rows);
     drop(stmt);
+    let ready = ai::ready("qwen");
     let mut results = vec![];
     for (_, id, palette) in best {
-        if let Some(mut item) = library::card(&tx, id, ai::ready("qwen"))? {
+        if let Some(mut item) = library::card(&tx, id, ready)? {
             item["palette"] = json!(palette
                 .chunks_exact(3)
                 .map(|p| format!("#{:02x}{:02x}{:02x}", p[0], p[1], p[2]))
@@ -139,19 +140,33 @@ fn nearest(c: &Connection, source: Option<i64>, color: [u8; 3], query: &str) -> 
     Ok(json!(results))
 }
 
+fn counts(c: &Connection) -> R<V> {
+    c.query_row("SELECT count(*),count(visual.id),count(*) FILTER(WHERE length(layout)=48)
+        FROM links LEFT JOIN visual USING(id) WHERE thumb<>'' AND note<>'private'",[],|r| {
+        Ok(json!({"total":r.get::<_,i64>(0)?,"processed":r.get::<_,i64>(1)?,"ready":r.get::<_,i64>(2)?}))
+    }).map_err(err)
+}
+
 #[tauri::command]
 pub async fn visual_index(action: String, after: i64) -> R<V> {
-    tauri::async_runtime::spawn_blocking(move||{
-        let mut c=db()?;
+    // A clear issued after closing a dialog must wait for its active batch.
+    static INDEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = INDEX.lock().map_err(err)?;
+        let mut c = db()?;
         c.execute_batch(SETUP).map_err(err)?;
-        match action.as_str(){
-            "batch"=>batch(&mut c,after),
-            "clear"=>c.execute("DELETE FROM visual",[]).map(|_|json!(null)).map_err(err),
-            "status"=>c.query_row("SELECT count(*),count(visual.id),count(*) FILTER(WHERE length(layout)=48)
-                FROM links LEFT JOIN visual USING(id) WHERE thumb<>'' AND note<>'private'",[],|r|Ok(json!({"total":r.get::<_,i64>(0)?,"processed":r.get::<_,i64>(1)?,"ready":r.get::<_,i64>(2)?}))).map_err(err),
-            _=>Err("Unknown index action".into())
+        match action.as_str() {
+            "batch" => batch(&mut c, after),
+            "clear" => c
+                .execute("DELETE FROM visual", [])
+                .map(|_| V::Null)
+                .map_err(err),
+            "status" => counts(&c),
+            _ => Err("Unknown index action".into()),
         }
-    }).await.map_err(err)?
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -164,6 +179,55 @@ pub async fn visual_search(source: Option<i64>, color: [u8; 3], query: String) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn layout_distinguishes_the_same_colors_in_different_positions() {
+        let stripes = |split| {
+            image::RgbImage::from_fn(64, 64, |x, _| {
+                image::Rgb(if x < split { [255, 0, 0] } else { [0, 0, 255] })
+            })
+        };
+        let a = describe(&stripes(32));
+        let b = describe(&stripes(30));
+        let c = describe(&image::imageops::flip_horizontal(&stripes(32)));
+        assert_eq!(a.1, c.1);
+        assert!(distance(&a.0, &b.0) < distance(&a.0, &c.0));
+        assert!(decode("data:image/jpeg;base64,AAAA").is_none());
+    }
+
+    #[test]
+    #[ignore = "synthetic visual retrieval benchmark"]
+    fn visual_scale() {
+        let mut c = init(Connection::open_in_memory().unwrap()).unwrap();
+        c.execute_batch(SETUP).unwrap();
+        let tx = c.transaction().unwrap();
+        tx.execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000)
+            INSERT INTO links(id,data,stage) SELECT x,json_object('title','Card '||x),4 FROM n;
+            INSERT INTO visual SELECT id,randomblob(48),randomblob(15) FROM links;",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        for source in [None, Some(10)] {
+            let mut times = vec![];
+            for _ in 0..21 {
+                let start = std::time::Instant::now();
+                assert_eq!(
+                    nearest(&c, source, [40, 80, 125], "")
+                        .unwrap()
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    24
+                );
+                times.push(start.elapsed());
+            }
+            times.sort();
+            println!(
+                "10k visual query {source:?} median {:?}, p95 {:?}",
+                times[10], times[19]
+            );
+        }
+    }
     #[test]
     fn palette_layout_and_invalidation() {
         let mut c = init(Connection::open_in_memory().unwrap()).unwrap();
@@ -184,7 +248,10 @@ mod tests {
                 .unwrap();
             c.execute(
                 "UPDATE links SET thumb=? WHERE id=?",
-                params![format!("data:image/jpeg;base64,{}", B.encode(bytes)), i as i64 + 1],
+                params![
+                    format!("data:image/jpeg;base64,{}", B.encode(bytes)),
+                    i as i64 + 1
+                ],
             )
             .unwrap();
         }

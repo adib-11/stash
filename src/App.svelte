@@ -33,10 +33,12 @@
     AtSign,
     FolderOpen,
     Command,
+    Image as PictureIcon,
     Activity,
   } from "@lucide/svelte";
   import Windowed from "./Windowed.svelte";
   import Picture from "./Picture.svelte";
+  import Visual from "./Visual.svelte";
   import Suggestions from "./Suggestions.svelte";
   type Item = {
     confirmTopic?: boolean;
@@ -1137,6 +1139,7 @@
     </form>
   {:else if mode === "Resource"}
     <Picture item={current as Item} />
+    {#if current.state!=="private"}<button class="ghost" onclick={()=>show("Visual search",current)}><PictureIcon />Find similar previews</button>{/if}
     <h2>{current.title || current.domain}</h2>
     <small>{current.url}</small>
     {#if sourceDetails(current).length}
@@ -1243,12 +1246,15 @@
       <p>{working ? "Loading…" : "Trash is empty."}</p>
     {/each}
     {#if moreTrash}<button class="ghost" disabled={working} onclick={() => trashPage(true)}>Show more</button>{/if}
+  {:else if mode === "Visual search"}
+    <Visual source={current.id} inspect={(item:Item)=>show("Resource",item)} />
   {:else if mode === "Settings"}
     <button class="option" disabled={working} onclick={() => {removed = []; moreTrash = false; show("Trash"); trashPage();}}><Trash2 />Trash</button>
     {#if canUndo}<button class="option" disabled={working} onclick={() => organize("undo")}>Undo last organization change</button>{/if}
     <button class="option" onclick={() => (dark = !dark)}>
       {#if dark}<Sun />Light theme{:else}<Moon />Dark theme{/if}
     </button>
+    <button class="option" onclick={()=>show("Visual search")}><PictureIcon />Visual search</button>
     <button class="option" onclick={reviewLibrary}><Activity />Library health</button>
     <button class="option" onclick={() => show("Import bookmarks")}>
       <Download />Import bookmarks
