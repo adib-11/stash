@@ -10,6 +10,7 @@ mod launcher;
 mod library;
 mod organize;
 mod platform;
+mod reader;
 use platform::{origins, root};
 mod network;
 mod previews;
@@ -38,6 +39,7 @@ fn db() -> R<Connection> {
 fn init(mut c: Connection) -> R<Connection> {
     c.busy_timeout(Duration::from_secs(5)).map_err(err)?;
     if schema_version(&c)? == 5
+        && c.table_exists(None, "reader_versions").map_err(err)?
         && c.table_exists(None, "filing_rules").map_err(err)?
         && library::vectors_current(&c, ai::embedding_model())?
     {
@@ -78,6 +80,7 @@ fn init(mut c: Connection) -> R<Connection> {
         "CREATE TABLE IF NOT EXISTS filing_rules(domain TEXT PRIMARY KEY,folder TEXT NOT NULL)",
     )
     .map_err(err)?;
+    tx.execute_batch(reader::SETUP).map_err(err)?;
     library::migrate_vectors(&tx, ai::embedding_model())?;
     if schema_version(&tx)? < 5 {
         library::index_fields(&tx)?;
@@ -1510,6 +1513,9 @@ fn capture_quote(c: &mut Connection, mut item: V, quote: String) -> R<()> {
 }
 
 fn browser_save(c: &mut Connection, item: V) -> R<()> {
+    if item.get("reader").is_some() {
+        return reader::capture(c, item);
+    }
     let note = s(&item, "notes").trim().to_owned();
     if item["highlight"] == true && !note.is_empty() {
         return capture_quote(c, item, note);
@@ -1606,6 +1612,7 @@ fn main() {
             transfer,
             backup::cancel_transfer,
             connect,
+            reader::reader_view,
             retry,
             ai::ai_status,
             network::network_mode,
