@@ -18,6 +18,8 @@ The CLI prints one JSON object to stdout on success and exits 0. Errors go to st
 
 The local owner commands access all active bookmarks, including private links. Exports create a new file and refuse to replace an existing path. Markdown and CSV include titles, URLs, collections, tags and notes. CSV prefixes formula-like cells with an apostrophe. Backups use Stash’s compressed format with previews and an integrity check. None of these files is encrypted.
 
+`stash --cli library-location` reports the selected library path and whether it is available and protected. On macOS, `stash --cli library-location --write --protected "/absolute/path"` selects a closed copy on a supported encrypted APFS data volume. See [Lock a library volume on macOS](guide.md#lock-a-library-volume-on-macos).
+
 ## Read-only integrations
 
 Choose an existing collection after reviewing the titles and URLs it contains.

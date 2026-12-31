@@ -145,7 +145,7 @@ Stash reads available dimensions from Photoshop, GIMP and SVG headers and identi
 
 ## Privacy and storage
 
-Stash keeps the SQLite database, cached previews and optional models on your machine. Only manual encrypted backups are protected by the backup passphrase. The live library (including restored data, SQLite journals, indexes and previews), scheduled snapshots, plain .stash backups and CLI exports remain unencrypted. Protect them like your browser history. Encryption does not protect against access to an unlocked device or erase earlier copies.
+Stash keeps the SQLite database, cached previews and optional models on your machine. The backup passphrase protects manual encrypted backups. Stash stores its live library, scheduled snapshots, plain .stash backups and CLI exports as readable files. Files inherit any encryption provided by the volume they are on. Protect these files like your browser history. Encryption protects a locked volume and leaves earlier copies as they were.
 
 | Platform | Library directory |
 | --- | --- |
@@ -161,6 +161,15 @@ Stash keeps the SQLite database, cached previews and optional models on your mac
 4. Open Stash and check your links, previews, offline copies and scheduled snapshots. Check the browser extension and CLI if you use them. Keep the original or a verified backup until the new copy is working.
 
 If the destination is unavailable, reconnect the drive before starting Stash. Desktop, CLI/MCP and the native browser host use the same selection. With all Stash sessions closed, run `stash --cli library-location --write --default` to return to the default directory or select a different existing copy. Each directory has its own data. Switching does not copy or merge any edits. Use the same copy-and-select steps to recover on another device running a compatible version of Stash.
+
+### Lock a library volume on macOS
+
+1. Mount a separate password-encrypted APFS data volume using macOS. Keep its password and any available recovery information in a separate password manager. Stash never receives the volume password. [Apple’s guide to encrypted volumes](https://support.apple.com/guide/disk-utility/encrypt-protect-a-storage-device-password-dskutl35612/mac)
+2. Quit Stash and follow the library copy steps above. Run `stash --cli library-location --write --protected "/Volumes/Private Library/Stash"` with your own absolute path. Stash checks that the volume is encrypted and unlocked, and that the copied folder contains no symbolic links or items on other volumes.
+3. To lock the library, quit Stash and its integrations, then eject or unmount the volume. To reopen, unlock and mount it through macOS before starting Stash. Desktop, the CLI, MCP and browser capture require the original volume at the selected location. A volume mounted at the old path with a different identity does not open in its place. Avoid forcing the volume to unmount while a Stash session has it open.
+4. On another Mac, unlock the volume and run the same protected selection command. If you lose the volume password and any recovery access, restore an independent encrypted backup using its separate backup passphrase.
+
+Keep the database, previews, indexes and snapshots together on the protected volume. Stash uses memory for SQLite scratch and the protected volume for temporary PDF and preview files it creates. macOS, browser or WebView storage outside the volume, earlier library copies and manually exported files retain their own protection settings. While mounted, the library is accessible to apps running as you, including integrations you have enabled.
 
 ### Network access
 

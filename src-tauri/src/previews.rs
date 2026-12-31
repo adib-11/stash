@@ -118,7 +118,7 @@ fn render(input: &str, stop: &dyn Fn() -> bool) -> Option<String> {
     let rules: std::collections::HashMap<_, _> =
         with_reader(enrichment::rules).ok()?.into_iter().collect();
     // A file, because nothing reads a pipe while waiting.
-    let mut out = tempfile::tempfile().ok()?;
+    let mut out = platform::library_scratch().ok()?;
     let mut child = platform::command(bin)
         .arg(input)
         .env("STASH_RULES", json!(rules).to_string())
@@ -224,10 +224,10 @@ fn pdf_raster(bytes: &[u8], page: u32, reader: bool, stop: &dyn Fn() -> bool) ->
         ]);
         cmd
     };
-    let mut input = tempfile::tempfile().ok()?;
+    let mut input = platform::library_scratch().ok()?;
     input.write_all(bytes).ok()?;
     input.rewind().ok()?;
-    let mut output = tempfile::tempfile().ok()?;
+    let mut output = platform::library_scratch().ok()?;
     let mut child = cmd
         .stdin(input)
         .stdout(output.try_clone().ok()?)
