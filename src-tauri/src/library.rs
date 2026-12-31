@@ -874,6 +874,29 @@ pub async fn quick_search(query: String) -> R<Vec<V>> {
         .map_err(err)?
 }
 
+fn evidence_term(query: &str) -> String {
+    let parsed = terms(query);
+    [parsed.fields, keyword(&parsed.text)]
+        .into_iter()
+        .filter(|v| !v.is_empty())
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+fn evidence(c: &Connection, id: i64, term: &str) -> R<Option<String>> {
+    use rusqlite::OptionalExtension;
+    // Emit plain text and two highlight delimiters. Never return HTML.
+    let mut st = c
+        .prepare_cached(
+            "SELECT snippet(idx,-1,char(2),char(3),'…',16) FROM idx WHERE rowid=? AND idx MATCH ?",
+        )
+        .map_err(err)?;
+    st.query_row(rusqlite::params![id, term], |r| r.get::<_, String>(0))
+        .optional()
+        .map(|value| value.map(|text| text.chars().take(480).collect()))
+        .map_err(err)
+}
+
 fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
     let tx = c.unchecked_transaction().map_err(err)?;
     let matches = Matches::new(req);
@@ -904,12 +927,17 @@ fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
         }
     };
     let known: HashMap<_, _> = req.known.iter().copied().collect();
+    let term = evidence_term(&req.query);
     let mut changed = vec![];
     let mut ids = vec![];
     for hit in &hits {
         ids.push(hit.id);
         if known.get(&hit.id) != Some(&(hit.revision * 2 + i64::from(ai))) {
-            changed.push(card(&tx, hit.id, ai)?.ok_or("Missing card")?);
+            let mut row = card(&tx, hit.id, ai)?.ok_or("Missing card")?;
+            if !term.is_empty() {
+                row["evidence"] = json!(evidence(&tx, hit.id, &term)?);
+            }
+            changed.push(row);
         }
     }
     let selected = match req.selected {
@@ -1278,6 +1306,27 @@ mod tests {
         let before = crate::read(&c, 2).unwrap();
         crate::finish(&mut c, 2, 0, 3, &before, json!({"category":"Other"}), None).unwrap();
         assert_eq!(crate::read(&c, 2).unwrap()["category"], "Development");
+    }
+    #[test]
+    fn excerpts_show_user_text_only_and_keep_filters() {
+        let c = fixture(1);
+        c.execute_batch("UPDATE links SET data=json_set(data,'$.notes','<b>Résumé</b> বাংলা পাঠ')")
+            .unwrap();
+        for query in ["note:resume", "বাংলা site:example.org", "collection:Shared"] {
+            let page = load(
+                &c,
+                &Request {
+                    query: query.into(),
+                    ..Default::default()
+                },
+            );
+            let snippet = page["changed"][0]["evidence"].as_str().unwrap();
+            assert!(snippet.contains('\u{2}') && snippet.contains('\u{3}'));
+        }
+        assert!(super::evidence(&c, 1, &super::evidence_term("missing"))
+            .unwrap()
+            .is_none());
+        assert!(super::evidence_term("has:notes before:2020-01-01").is_empty());
     }
     #[test]
     fn quick_results_are_bounded() {

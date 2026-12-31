@@ -59,6 +59,7 @@
     pictureRevision: number;
     facts?: string[];
     factsDate?: number;
+    evidence?: string | null;
     revision: number;
     state: string;
   };
@@ -328,13 +329,26 @@
     }
   }
   type SavedSearch = { query: string; semantic: boolean };
-  function readSearches(): SavedSearch[] {
+  function readSearches(key="savedSearches"): SavedSearch[] {
     try {
-      const stored = JSON.parse(localStorage.savedSearches ?? "[]");
+      const stored = JSON.parse(localStorage.getItem(key) ?? "[]");
       return Array.isArray(stored) ? stored.filter(x => x && typeof x.query === "string" && typeof x.semantic === "boolean") : [];
     } catch { return []; }
   }
   let searches = $state.raw<SavedSearch[]>(readSearches());
+  let keepQueries=$state(localStorage.keepQueries==="yes");
+  let recentQueries=$state.raw<SavedSearch[]>(localStorage.keepQueries==="yes" ? readSearches("recentQueries") : []);
+  function forgetRecent(){
+    recentQueries=[];
+    localStorage.removeItem("recentQueries");
+  }
+  function rememberQuery(){
+    const text=query.trim();
+    if (!keepQueries || !text || text.length>256) return;
+    recentQueries=[{query:text,semantic}, ...recentQueries.filter(x=>x.query!==text || x.semantic!==semantic)].slice(0,10);
+    try { localStorage.recentQueries=JSON.stringify(recentQueries); }
+    catch { say("Could not save recent searches."); }
+  }
   function setSearches(rows: SavedSearch[]) {
     try {
       localStorage.savedSearches = JSON.stringify(rows);
@@ -401,6 +415,7 @@
   }
   async function show(name: string, x: Partial<Item> = {}) {
     if (!dialog.open) {
+      if (name==="Resource") rememberQuery();
       opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       pinned = x.id ?? null;
     }
@@ -944,11 +959,15 @@
                 </div>
                 <strong>{x.title || x.url}</strong>
                 <p>
-                  {x.summary ||
+                  {#if x.evidence}
+                    {#each x.evidence.replaceAll(String.fromCharCode(3),String.fromCharCode(2)).split(String.fromCharCode(2)) as part,i}{#if i%2}<mark>{part}</mark>{:else}{part}{/if}{/each}
+                  {:else}
+                  {#if combined && query.trim()}Similar meaning · {/if}{x.summary ||
                     x.description ||
                     x.notes ||
                     states[x.state] ||
                     x.url}
+                  {/if}
                 </p>
                 <div class="meta">
                   <span>{x.collection || x.category || x.kind}</span>{date(
@@ -1319,6 +1338,21 @@
         </button>
       {/each}
     </div>
+    <button class="option" aria-pressed={keepQueries} onclick={()=>{
+      keepQueries=!keepQueries;
+      localStorage.keepQueries=keepQueries?"yes":"no";
+      if(!keepQueries) forgetRecent();
+    }}>Remember recent searches · {keepQueries?"On":"Off"}</button>
+    <small>Keep up to ten queries on this device when inspecting a result. Turning this off clears them.</small>
+    {#if recentQueries.length}
+      <h3>Recent searches</h3>
+      {#each recentQueries as recentQuery}
+        <button class="option saved-query" onclick={()=>runSearch(recentQuery)}>
+          {#if recentQuery.semantic}<Sparkles />{/if}{recentQuery.query}
+        </button>
+      {/each}
+      <button class="ghost" onclick={forgetRecent}>Clear recent searches</button>
+    {/if}
     {#if searches.length}
       <h3>Saved searches</h3>
       {#each searches as saved}
