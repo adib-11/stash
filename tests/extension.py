@@ -157,6 +157,39 @@ def main(tmp):
         menu("details", checked=False)
         print("Notes and collection reached the highlight and image")
 
+        # Review nearby text before sending it. The same quote can occur twice
+        # and script-like source text must stay inert in the review window.
+        quote = "বাংলা 👩‍💻"
+        page.bring_to_front()
+        page.evaluate("""quote => {
+          const article = document.querySelector("article");
+          article.textContent = "<tag> " + quote + " end " + quote + " here";
+          const node = article.firstChild;
+          const range = new Range();
+          range.setStart(node, node.data.lastIndexOf(quote));
+          range.setEnd(node, node.data.lastIndexOf(quote) + quote.length);
+          const selection = getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }""", quote)
+        menu("selection-context", selectionText="The page selection changed")
+        assert "Cannot read nearby text" in badge("!")
+        window = opened(lambda: menu("selection-context", selectionText=quote))
+        assert window.locator("#rows mark").inner_text() == quote
+        assert "<tag> " + quote + " end " in window.locator("#rows blockquote").inner_text()
+        assert window.locator("#rows tag").count() == 0
+        assert len(links()[0][0]["highlights"]) == 1
+        window.close()
+        page.bring_to_front()
+        window = opened(lambda: menu("selection-context", selectionText=quote))
+        window.click("#save")
+        window.get_by_role("button", name="Close").wait_for()
+        saved = links()[0][0]["highlights"][1]
+        assert (saved["quote"], saved["prefix"], saved["suffix"], saved["source"]) == (
+            quote, "<tag> " + quote + " end ", " here", page.url)
+        window.close()
+        print("Reviewed Unicode browser context reached the saved highlight")
+
         # Tab access waits for the dialog. Nothing is listed or saved before an answer.
         window = opened(lambda: menu("review"))
         window.click("#window")
