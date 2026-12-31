@@ -229,6 +229,164 @@ pub async fn library_health() -> R<V> {
         .map_err(err)?
 }
 
+// Durations already live in source facts. Register a query-only function so
+// older captures work without scanning or rewriting the library on upgrade.
+pub(super) fn register_search(c: &Connection) -> R<()> {
+    use rusqlite::functions::FunctionFlags;
+    c.create_scalar_function(
+        "stash_seconds",
+        1,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_DIRECTONLY,
+        |ctx| {
+            let value = ctx.get_raw(0).as_str().ok();
+            let facts = value.and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok());
+            Ok(facts.and_then(|items| {
+                items
+                    .iter()
+                    .find_map(|fact| duration(fact.strip_prefix("Duration ")?))
+            }))
+        },
+    )
+    .map_err(err)
+}
+
+// Integer seconds, clock notation, or a sequence of descending h/m/s units.
+// Supports ISO time components from page metadata, e.g. PT1H2M3S.
+fn duration(raw: &str) -> Option<i64> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.len() > 48 {
+        return None;
+    }
+    let number = |part: &str| {
+        if part.bytes().all(|b| b.is_ascii_digit()) {
+            part.parse::<i64>().ok()
+        } else {
+            None
+        }
+    };
+    if let Some(seconds) = number(raw) {
+        return Some(seconds);
+    }
+    if raw.contains(':') {
+        let mut fields = raw.split(':');
+        let mut value = number(fields.next()?)?;
+        for (i, part) in fields.enumerate() {
+            let field = number(part)?;
+            if i >= 2 || field >= 60 || part.len() != 2 {
+                return None;
+            }
+            value = value.checked_mul(60)?.checked_add(field)?;
+        }
+        return Some(value);
+    }
+    let lower = raw.to_ascii_lowercase();
+    let mut rest = lower.strip_prefix("pt").unwrap_or(&lower);
+    let mut total = 0i64;
+    let mut last = i64::MAX;
+    while !rest.is_empty() {
+        let end = rest.find(|c: char| !c.is_ascii_digit())?;
+        let count = number(&rest[..end])?;
+        let unit = rest[end..].trim_start();
+        let scale = match unit.as_bytes().first()? {
+            b'h' => 3600,
+            b'm' => 60,
+            b's' => 1,
+            _ => return None,
+        };
+        if scale >= last {
+            return None;
+        }
+        last = scale;
+        total = total.checked_add(count.checked_mul(scale)?)?;
+        rest = &unit[1..];
+    }
+    (last != i64::MAX).then_some(total)
+}
+
+fn duration_filter(value: &str) -> Option<(&'static str, i64)> {
+    for (op, sql) in [
+        (
+            ">=",
+            "stash_seconds(json_extract(links.data,'$.facts')) >= ?",
+        ),
+        (
+            "<=",
+            "stash_seconds(json_extract(links.data,'$.facts')) <= ?",
+        ),
+        (">", "stash_seconds(json_extract(links.data,'$.facts')) > ?"),
+        ("<", "stash_seconds(json_extract(links.data,'$.facts')) < ?"),
+        ("", "stash_seconds(json_extract(links.data,'$.facts')) = ?"),
+    ] {
+        if let Some(rest) = value.strip_prefix(op) {
+            return Some((sql, duration(rest)?));
+        }
+    }
+    None
+}
+
+// Explicit expansion keeps literal searches and field filters predictable.
+// Synonyms match whole tokens so "art" never silently expands to "article".
+fn lexical(text: &str) -> String {
+    const GROUPS: &[&[&str]] = &[
+        &[
+            "photo",
+            "photos",
+            "photograph",
+            "photographs",
+            "picture",
+            "pictures",
+            "image",
+            "images",
+        ],
+        &[
+            "guide",
+            "guides",
+            "tutorial",
+            "tutorials",
+            "walkthrough",
+            "walkthroughs",
+        ],
+        &[
+            "developer",
+            "developers",
+            "programmer",
+            "programmers",
+            "coder",
+            "coders",
+        ],
+        &["movie", "movies", "film", "films"],
+        &["colour", "color", "colours", "colors"],
+        &["favourite", "favorite", "favourites", "favorites"],
+    ];
+    if !text.contains('~') {
+        return keyword(text);
+    }
+    text.split_whitespace()
+        .map(|word| {
+            if let Some(key) = word.strip_prefix('~') {
+                if let Some(group) = GROUPS
+                    .iter()
+                    .find(|group| group.iter().any(|w| w.eq_ignore_ascii_case(key)))
+                {
+                    return format!(
+                        "({})",
+                        group
+                            .iter()
+                            .map(|w| format!("\"{w}\""))
+                            .collect::<Vec<_>>()
+                            .join(" OR ")
+                    );
+                }
+            }
+            keyword(word)
+        })
+        .filter(|v| !v.is_empty())
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
 fn terms(query: &str) -> Terms {
     let mut out = Terms::default();
     let mut words = Vec::new();
@@ -254,6 +412,13 @@ fn terms(query: &str) -> Terms {
             continue;
         }
         if let Some((name, value)) = part.split_once(':') {
+            if name == "duration" {
+                if let Some((sql, seconds)) = duration_filter(value) {
+                    out.conditions.push(sql);
+                    out.params.push(Value::Integer(seconds));
+                    continue;
+                }
+            }
             if matches!(name, "before" | "after")
                 && value.len() == 10
                 && value.bytes().enumerate().all(|(i, c)| {
@@ -443,6 +608,8 @@ pub struct Request {
     group: String,
     shuffle: Option<u32>,
     discovery: Option<Discovery>,
+    #[serde(default)]
+    preferred: Vec<i64>,
     cursor: Option<(String, i64)>,
     known: Vec<(i64, i64)>,
     selected: Option<i64>,
@@ -550,7 +717,7 @@ impl Matches {
             if req.semantic {
                 String::new()
             } else {
-                keyword(&text)
+                lexical(&text)
             },
         ]
         .into_iter()
@@ -604,6 +771,17 @@ impl Matches {
                 |r| r.get::<_, i64>(0),
             )
             .map_err(err)?;
+        if self.order == "idx.rank" && !req.preferred.is_empty() {
+            // The score is the first expression with a parameter in SELECT.
+            // Reuse ?1 in the cursor and ORDER BY. Membership never changes
+            // counts or multiplies matches, even for duplicate visit IDs.
+            self.args.insert(
+                0,
+                Value::Text(json!(&req.preferred[..req.preferred.len().min(256)]).to_string()),
+            );
+            // FTS5 returns negative rank, with smaller values first.
+            self.order = "(idx.rank * CASE WHEN cards.id IN (SELECT value FROM json_each(?1)) THEN 1.15 ELSE 1.0 END)".into();
+        }
         let order = &self.order;
         let sorting = if order == "0.0" {
             "cards.id DESC".into()
@@ -1062,7 +1240,7 @@ pub async fn research(ids: Vec<i64>, question: String, generate: bool) -> R<V> {
 }
 fn evidence_term(query: &str) -> String {
     let parsed = terms(query);
-    [parsed.fields, keyword(&parsed.text)]
+    [parsed.fields, lexical(&parsed.text)]
         .into_iter()
         .filter(|v| !v.is_empty())
         .collect::<Vec<_>>()
@@ -1103,6 +1281,7 @@ fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
                 group: req.group.clone(),
                 shuffle: req.shuffle,
                 discovery: req.discovery.clone(),
+                preferred: req.preferred.clone(),
                 ..Default::default()
             };
             let (_, lexical) = Matches::new(&exact).window(&tx, &exact, 30)?;
@@ -1167,7 +1346,7 @@ pub async fn page(mut request: Request) -> R<V> {
         active.0
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let prompt = terms(&request.query).text;
+        let prompt = terms(&request.query).text.replace('~', " ");
         let vector = if request.semantic && !prompt.is_empty() {
             query_vector(&prompt).unwrap_or_default()
         } else {
@@ -1630,12 +1809,157 @@ mod tests {
     }
 
     #[test]
+    fn duration_filters_exclude_unknowns_and_apply_to_both_rankings() {
+        let c = fixture(5);
+        for (i, duration) in ["125 s", "PT1H2M3S", "09:59", "1z"].iter().enumerate() {
+            c.execute(
+                "UPDATE links SET data=json_set(data,'$.facts',json(?)) WHERE id=?",
+                rusqlite::params![
+                    json!(["Stars · 123", format!("Duration {duration}")]).to_string(),
+                    i as i64 + 1
+                ],
+            )
+            .unwrap();
+        }
+        c.execute_batch("UPDATE links SET vec=x'0000803f'").unwrap();
+        c.execute_batch("PRAGMA query_only=ON").unwrap();
+        super::register_search(&c).unwrap();
+        for (q, expected) in [
+            ("duration:125", json!([1])),
+            ("duration:>125s duration:<10m", json!([3])),
+            ("duration:>=1h site:example.org", json!([2])),
+            ("duration:<=2m5s", json!([1])),
+            ("duration:1:02:03", json!([2])),
+        ] {
+            for semantic in [false, true] {
+                let req = Request {
+                    query: q.to_string(),
+                    semantic,
+                    ..Default::default()
+                };
+                let vector: &[f32] = if semantic { &[1.] } else { &[] };
+                assert_eq!(
+                    read_page(&c, &req, vector, false).unwrap()["ids"],
+                    expected,
+                    "{q}"
+                );
+            }
+        }
+        for invalid in [
+            "PT",
+            "1:62",
+            "2s1m",
+            "1e3",
+            "-1",
+            "3hfoo",
+            "9223372036854775807h",
+        ] {
+            assert!(super::duration(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn labeled_multilingual_queries_and_explicit_synonyms() {
+        let c = fixture(6);
+        for (i, (title, notes)) in [
+            ("Café tutorial", ""),
+            ("বাংলা ভাষা", ""),
+            ("東京 写真", ""),
+            ("Дизайн", ""),
+            ("Learning", "café"),
+            ("Walkthrough", ""),
+        ]
+        .iter()
+        .enumerate()
+        {
+            c.execute(
+                "UPDATE links SET data=json_set(data,'$.title',?,'$.notes',?) WHERE id=?",
+                rusqlite::params![title, notes, i as i64 + 1],
+            )
+            .unwrap();
+        }
+        // Gold labels require the intended first result, including title vs.
+        // note weighting, a scoped match and an explicitly expanded synonym.
+        let labels = [
+            ("cafe", 1),
+            ("বাংলা", 2),
+            ("東京", 3),
+            ("дизайн", 4),
+            ("note:cafe", 5),
+            ("~guide cafe", 1),
+        ];
+        for (query, expected) in labels {
+            let page = load(
+                &c,
+                &Request {
+                    query: query.into(),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(page["ids"][0], expected, "{query}");
+            assert!(
+                page["changed"][0]["evidence"]
+                    .as_str()
+                    .is_some_and(|e| e.contains(char::from(2))),
+                "{query}"
+            );
+        }
+        for query in [
+            "guide",
+            "tag:guide",
+            "manualTopic",
+            "previewAttempt",
+            "favorite",
+        ] {
+            assert_eq!(
+                load(
+                    &c,
+                    &Request {
+                        query: query.into(),
+                        ..Default::default()
+                    }
+                )["total"],
+                0,
+                "{query}"
+            );
+        }
+        let both = load(
+            &c,
+            &Request {
+                query: "~guide site:example".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(both["total"], 2);
+        assert!(both["ids"].as_array().unwrap().contains(&json!(6)));
+    }
+
+    #[test]
+    fn usage_ranking_is_optional_and_never_adds_results() {
+        let c = fixture(3);
+        let mut req = Request {
+            query: "test".into(),
+            ..Default::default()
+        };
+        assert_eq!(load(&c, &req)["ids"], json!([3, 2, 1]));
+        req.preferred = vec![1, 1, 99];
+        assert_eq!(load(&c, &req)["ids"], json!([1, 3, 2]));
+        req.query = "absent".into();
+        assert_eq!(load(&c, &req)["total"], 0);
+    }
+
+    #[test]
     fn stable_cursors() {
         let c = fixture(113);
         for mut req in [
             Request::default(),
             Request {
                 query: "test".into(),
+                ..Default::default()
+            },
+            Request {
+                query: "test".into(),
+                preferred: (1..=90).step_by(2).collect(),
                 ..Default::default()
             },
             Request {

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import {
     Library,
     Layers,
@@ -79,6 +79,8 @@
   let track = $state(localStorage.discoveryTrack === "yes");
   let days = $state(Number(localStorage.discoveryDays) || 7);
   let visits = $state.raw(loadTimes("discoveryVisits"));
+  let rankOpened = $state(localStorage.discoveryTrack === "yes" && localStorage.rankOpened === "yes");
+  let preferred:number[] = [];
   let dismissed = $state.raw(loadTimes("discoveryHidden"));
   function record(key: string, values: Record<string,number>) {
     try { localStorage.setItem(key, JSON.stringify(values)); }
@@ -88,6 +90,9 @@
   function resetVisits() {
     localStorage.removeItem("discoveryVisits");
     visits = {};
+    preferred = [];
+    rankOpened = false;
+    localStorage.removeItem("rankOpened");
   }
   function discoveryRequest() {
     if (tab !== "Rediscover") return {group:filter, shuffle:null};
@@ -212,6 +217,7 @@
       const result = await invoke<Page>("page", {
         request: {
           query: query.trim(),
+          preferred,
           semantic,
           kind,
           favorites: tab === "Favorites",
@@ -271,6 +277,11 @@
   });
   $effect(() => {
     const q = query.trim(), meaning = semantic;
+    // Freeze the boost list across cursors so opening a card cannot change
+    // the ordering halfway through a search.
+    preferred = q && tab !== "Rediscover" && track && rankOpened
+      ? untrack(() => recent(visits,30,Date.now()).sort((a,b)=>visits[b]-visits[a]).slice(0,256))
+      : [];
     void tab;
     void filter;
     void kind;
@@ -1365,6 +1376,11 @@
       if(!keepQueries) forgetRecent();
     }}>Remember recent searches · {keepQueries?"On":"Off"}</button>
     <small>Keep up to ten queries on this device when inspecting a result. Turning this off clears them.</small>
+    <button class="option" disabled={!track} aria-pressed={rankOpened} onclick={()=>{
+      rankOpened = !rankOpened;
+      localStorage.rankOpened = rankOpened ? "yes" : "no";
+    }}>Prefer recently opened matches · {rankOpened ? "On" : "Off"}</button>
+    <small>{track ? "Boost keyword matches opened in the last 30 days on this device." : "Enable Remember opens in Rediscover preferences to use this."}</small>
     {#if recentQueries.length}
       <h3>Recent searches</h3>
       {#each recentQueries as recentQuery}
@@ -1391,6 +1407,10 @@
     <p>
       Filter with site:example.org, tag:design, type:video, topic:art, collection:work or note:idea. Combine these with has:highlights, is:unread, is:reading, is:read, is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
       field to combine keyword matches with local similarity. Keyword search still works when the model is unavailable.
+    </p>
+    <p>
+      Try <code>duration:&lt;10m</code> or <code>duration:&gt;=1h</code> for known runtimes.
+      Use <code>~guide</code> to include tutorials and walkthroughs. Other synonym groups include ~photo, ~developer, ~movie, ~colour and ~favourite.
     </p>
   {:else if mode === "Import bookmarks"}<p>
       Choose a browser bookmarks HTML file, a .stash backup or a legacy Stash JSON backup.

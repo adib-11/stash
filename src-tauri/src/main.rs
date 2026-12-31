@@ -37,6 +37,7 @@ fn db() -> R<Connection> {
     init(c)
 }
 fn init(mut c: Connection) -> R<Connection> {
+    library::register_search(&c)?;
     c.busy_timeout(Duration::from_secs(5)).map_err(err)?;
     if schema_version(&c)? == 5
         && c.table_exists(None, "reader_versions").map_err(err)?
