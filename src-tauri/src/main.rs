@@ -89,6 +89,7 @@ fn migrate(c: &mut Connection) -> R<()> {
         ))
         .map_err(err)?;
     }
+    tx.execute_batch(library::VIEW).map_err(err)?;
     if schema_version(&tx)? == 1 {
         tx.execute_batch(library::MIGRATE).map_err(err)?;
     }
@@ -306,6 +307,9 @@ fn state(d: &V, stage: i64, pic: bool, due: i64, note: &str, ai: bool) -> &'stat
         return "working";
     }
     match note {
+        // A website rule holds back the fetch, or only the browser preview.
+        "rule" => "rule",
+        "" if !pic && d["previewAttempt"] == 2 => "rule",
         "private" => "private",
         "blocked" => match s(d, "failureKind") {
             "limited" => "limited",
@@ -1312,6 +1316,10 @@ fn network_step(
     ),
     dir: &std::path::Path,
 ) {
+    // Links also arrive from the browser, the command line and other windows.
+    if let Err(e) = enrichment::withhold(c) {
+        eprintln!("Could not apply website rules: {e}");
+    }
     if let Err(e) = dispatch_fetches(c, active, send, load_page, dir) {
         eprintln!("Could not dispatch preview: {e}");
     }
@@ -1462,11 +1470,11 @@ fn next_job(
         })
         .ok()
 }
-/// Loads again whatever is missing from these links.
+/// Loads again whatever is missing from these links. Without a fetch, the embedding stays valid.
 fn requeue(c: &Connection, ids: &[i64]) -> R<()> {
     for id in ids {
         c.execute("UPDATE links SET stage=3 WHERE id=? AND stage=4 AND coalesce(json_extract(data,'$.summary'),'')=''",[id]).map_err(err)?;
-        c.execute("UPDATE links SET stage=0,vec='',tries=0,due=0,note='',data=json_remove(data,'$.previewAttempt') WHERE id=? AND (thumb='' OR coalesce(json_extract(data,'$.title'),'')='' OR (coalesce(json_extract(data,'$.description'),'')='' AND coalesce(json_extract(data,'$.summary'),'')=''))",[id]).map_err(err)?;
+        c.execute(&format!("UPDATE links SET stage=0,vec=CASE WHEN {} THEN '' ELSE vec END,tries=0,due=0,note='',data=json_remove(data,'$.previewAttempt') WHERE id=? AND (thumb='' OR coalesce(json_extract(data,'$.title'),'')='' OR (coalesce(json_extract(data,'$.description'),'')='' AND coalesce(json_extract(data,'$.summary'),'')=''))",enrichment::eligible(false)),[id]).map_err(err)?;
     }
     Ok(())
 }
@@ -1953,6 +1961,7 @@ fn main() {
             ai::ai_status,
             network::network_mode,
             enrichment::enrichment_rules,
+            enrichment::site_limit,
             previews::preview_queue,
             ai::ai_setup
         ])

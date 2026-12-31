@@ -496,6 +496,20 @@
   const linkCount = $derived(
     current.url?.trim().split(/\s+/).filter(Boolean).length ?? 0,
   );
+  // 1 = no browser previews, 2 = no automatic requests.
+  let siteLimit = $state(0);
+  $effect(() => {
+    const urls = mode === "Save links" ? current.url?.trim() : "";
+    siteLimit = 0;
+    if (!urls) return;
+    let stale = false;
+    const wait = setTimeout(async () => {
+      // The note is optional. Saving must work without it.
+      const level = await invoke<number>("site_limit", { urls }).catch(() => 0);
+      if (!stale) siteLimit = level;
+    }, 200);
+    return () => { stale = true; clearTimeout(wait); };
+  });
   let opener: HTMLElement | null = null;
   let pinned = $state<number | null>(null);
   function restoreFocus() {
@@ -787,12 +801,13 @@
     gone: "The server reported this page missing (404 or 410).",
     blocked:
       "This page needs a sign-in, refuses apps like Stash or no longer exists. If you can open it in your browser, use Save to Stash there.",
+    rule: "Your website rules limit what Stash loads for this link. Change them in Settings under Network access.",
     private: "This is a private address, so Stash does not open it.",
     text: "This page has no readable text to summarize.",
     image: "No preview image is available for this page.",
   };
   const canRetry = (x: Partial<Item>) =>
-    !!x.state && x.state !== "working" && x.state !== "private";
+    !!x.state && !["working", "private", "rule"].includes(x.state);
   const date = (n: number) =>
     new Date(n * 1000).toLocaleDateString("en-US", {
       month: "short",
@@ -1250,6 +1265,7 @@
               Collection, tags and note apply to all new links.
             </small>{/if}
         </label>
+        <small role="status">{#if siteLimit}Website rules: {siteLimit > 1 ? "no automatic requests" : "no browser previews"} for {linkCount > 1 ? "some of these links" : "this link"}.{/if}</small>
       {:else}<label>Title<input bind:value={current.title} /></label><label>
           Description<textarea bind:value={current.description}></textarea>
         </label>

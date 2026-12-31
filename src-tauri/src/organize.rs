@@ -107,6 +107,7 @@ fn apply(c: &mut Connection, ids: &[i64], action: &str, value: &str) -> R<()> {
     }
     tx.execute("DELETE FROM last_edit", []).map_err(err)?;
     if action == "undo" {
+        super::enrichment::release(&tx)?;
         return tx.commit().map_err(err);
     }
     if matches!(action, "merge" | "merge_trash") {
@@ -145,6 +146,10 @@ fn apply(c: &mut Connection, ids: &[i64], action: &str, value: &str) -> R<()> {
             }
             _ => return Err("Unknown library action".into()),
         }
+    }
+    if action == "restore" {
+        // Its website rule may have been removed while it was in Trash.
+        super::enrichment::release(&tx)?;
     }
     tx.commit().map_err(err)
 }
