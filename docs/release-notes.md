@@ -12,12 +12,19 @@ Download the file for your computer, install it, and open Stash.
 
 **AI summaries:** click **Set up** in the app. It downloads 1.14 GB once, and an interrupted download continues where it stopped. No Python, terminal or account needed.
 
-## New in 0.3.1
+## New in 0.4.0
 
-- Slow, compressed and animated pages now get their preview, title and summary
-- Failed links try again on their own, with growing pauses, and links that got stuck in older versions repair themselves after the update
-- A link that cannot work says why, and **Retry all** repeats every incomplete link at once
-- Installers for Mac (Apple Silicon and Intel), Windows and Linux
-- One-click setup for AI summaries, topics and search by meaning, with the AI engine included
-- Links saved before AI setup are summarized afterwards
-- The Chrome extension comes with the app
+- **Find a saved page.** Combine search terms with site, date, collection and reading filters. Save searches or open the keyboard launcher. After you opt into screenshot text indexing, try `ocr:launch`.
+- **Organize a large library.** Scroll through paged results, move or tag several links together, review duplicate candidates and undo cleanup. Trash keeps removed items on this device.
+- **Keep a reading copy.** Save article text, highlight passages and ask questions about selected sources. Generated answers can be wrong. Check their citations against the saved passages.
+- **Compare references.** Arrange boards, pin items and export an attributed PNG. Board layouts stay in the local webview and are outside bookmark backups.
+- **Capture from Chromium.** Review window tabs or tab groups before saving. For local automation, see the [CLI guide](https://github.com/adib-11/stash/blob/v0.4.0/docs/cli.md).
+- **Control background work.** Pause network access, manage previews and opt into scheduled local snapshots.
+
+## Before updating
+
+Export a backup first. Keep your old copy until you have verified the updated library. If you use the unpacked Chromium extension, reload it after updating.
+
+Choose **Export encrypted backup** for a passphrase-protected manual archive. Store the passphrase separately. It cannot be recovered. Your live database, screenshot text, scheduled snapshots and CLI exports remain unencrypted. Trash is excluded from exports.
+
+Screenshot text indexing uses Vision on macOS and requires a local Tesseract installation on Windows or Linux. The regular library search works without it.
