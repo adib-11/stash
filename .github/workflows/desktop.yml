@@ -32,6 +32,7 @@ jobs:
       - run: bash tests/pr-checks.sh
       - run: bash tests/package.sh
       - run: python3 -m unittest discover -s tests -p test_chromium.py
+      - run: python3 -m unittest discover -s tests -p test_inbox.py
       - run: python3 -m unittest discover -s tests -p test_release_assets.py
       - if: github.ref == 'refs/heads/main'
         run: |
