@@ -101,6 +101,24 @@ both. A partial view cannot resolve that conflict safely.
 
 Agree on provider, key recovery, pairing, permissions and revocation before
 connecting real devices. Validate provider behavior, key management and
-rollback protection separately. Tests here exercise synthetic plaintext
+rollback protection separately. The JavaScript tests exercise synthetic plaintext
 events only. They cannot establish confidentiality or enforce revocation
 on a disconnected device.
+
+## Offline packet rehearsal
+
+Run `cargo test --locked --manifest-path src-tauri/Cargo.toml sync_packet`.
+The test-only Rust module signs a versioned synthetic batch with ring
+Ed25519 and encrypts it with age to independently generated recipients.
+The signature, writer, scope, epoch and event data travel inside the
+ciphertext. The harness checks the expected writer key and scope supplied
+separately. It exercises interrupted staging, recovery from disk, removal
+of one recipient and retention of another. Previously addressed batches
+remain readable by the removed device.
+
+This is a feasibility check, not an interoperable wire format. Recipient
+count and length can still be observable. Tests use disposable identities,
+a one MiB packet ceiling and a separate recovery recipient. They assume
+fresh membership, do not protect against rollback within an epoch, and
+do not simulate a crash during filesystem replacement. The JavaScript
+model separately checks event semantics. Neither test enables transport.
