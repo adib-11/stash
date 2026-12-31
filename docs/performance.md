@@ -64,3 +64,25 @@ Six mock pages in isolated Chrome 159 sessions, two runs. Memory adds the reside
 | 3 | 83.1, 82.4 | 2608, 2601 |
 
 Bold rows are the defaults. More decoders cost memory without a useful gain. More than four downloads gain little. A second browser session is faster but doubles browser memory. More pages help, so Settings allows up to 12, but the default stays at four until real sites and networks are measured. The mock server has no bandwidth limit. The WebKit helper that macOS uses for previews refuses local addresses, so its memory and concurrency are not measured.
+
+## Visual search quality
+
+```sh
+python3 tests/visual.py results.json
+```
+
+This draws 100 synthetic pages in Chrome (five typefaces, four layouts, five colors), indexes them with the real recognition helpers and runs 160 searches. Another 25 pages in known styles but with new words serve as example pictures. It takes about a minute after the build and uses a temporary folder. The appearance model needs macOS. Without it or an OCR engine, those passes are skipped.
+
+One run on an Apple M5 with macOS 27.3. The top rows are the share of the first five results in the same style, where chance is 0.20 (0.25 for layout). The other rows are the share of searches with the right page in first place.
+
+| Search | Everything | No screenshot text | No appearance model | Neither | 20% of captures missing |
+| --- | --- | --- | --- | --- | --- |
+| Picture, same typeface | 0.42 | 0.42 | 0.20 | 0.20 | 0.42 |
+| Picture, same layout | 0.68 | 0.68 | 1.00 | 1.00 | 0.62 |
+| Picture, same color | 1.00 | 1.00 | 1.00 | 1.00 | 0.76 |
+| Color, named or picked | 1.00 | 1.00 | 1.00 | 1.00 | 0.80 |
+| Picture, exact style | 0.68 | 0.68 | 0.84 | 0.84 | 0.48 |
+| Screenshot text | 0.96 | 0.00 | 0.96 | 0.00 | 0.76 |
+| Color and one screenshot word | 0.96 | 0.16 | 0.96 | 0.16 | 0.76 |
+
+The model finds typefaces that the coarse layout grid cannot, but dilutes layout matches on these templated pages. Layout and appearance count equally; that weight was not tuned on real captures. Object labels are not measured, because the pages contain no photographs.
