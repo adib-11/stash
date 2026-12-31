@@ -40,6 +40,8 @@
   import Suggestions from "./Suggestions.svelte";
   type Item = {
     confirmTopic?: boolean;
+    reading?: string;
+    highlights?: {quote:string; captured:number; annotation:string}[];
     id: number;
     url: string;
     domain: string;
@@ -365,7 +367,8 @@
     dialog.setAttribute("aria-label", name);
     dialog.addEventListener("close", restoreFocus, { once: true });
     error = "";
-    current = { ...x };
+    current = { ...x, highlights:x.highlights?.map(h => ({...h})) };
+    if (name==="Edit resource") current.reading ??= "unread";
     await tick();
     if (!dialog.open) dialog.showModal();
     else dialog.querySelector("button")?.focus();
@@ -429,6 +432,16 @@
     }
   }
   let copied = $state(false);
+  async function copyQuote(quote:string, captured:number) {
+    const source = current.url;
+    const attribution = [current.title || current.domain, source, "Saved " + date(captured)].join(" · ");
+    try {
+      await navigator.clipboard.writeText(quote.split(/\r?\n/).map(line => "> " + line).join("\n") + "\n\n" + attribution);
+      if (source===current.url) say("Quote and source copied");
+    } catch {
+      error="Could not copy. Select the quote and source manually.";
+    }
+  }
   async function copyLink(markdown = false) {
     const url = current.url;
     if (!url) return;
@@ -981,6 +994,19 @@
           bind:value={current.notes}></textarea>
       </label>
       {#if current.id}
+        <label>Reading status
+          <select bind:value={current.reading}>
+            <option value="unread">Unread</option>
+            <option value="reading">Reading</option>
+            <option value="read">Read</option>
+          </select>
+        </label>
+        {#each current.highlights ?? [] as highlight}
+          <blockquote>{highlight.quote}</blockquote>
+          <label>Annotation · {date(highlight.captured)}
+            <textarea bind:value={highlight.annotation}></textarea>
+          </label>
+        {/each}
         <Suggestions id={current.id} domain={current.domain ?? ""} folder={current.collection ?? ""}
           apply={(field,value) => {
             if (field === "tags") {
@@ -1009,6 +1035,16 @@
         {current.description || ""}
       </p>{/if}
     <p>{current.notes || ""}</p>
+    {#if current.reading}<small>Reading status · {current.reading}</small>{/if}
+    {#if current.highlights?.length}
+      <h3>Highlights</h3>
+      {#each current.highlights as highlight}
+        <blockquote>{highlight.quote}</blockquote>
+        <small>Saved {date(highlight.captured)}</small>
+        <button class="ghost" onclick={() => copyQuote(highlight.quote, highlight.captured)}>Copy with source</button>
+        {#if highlight.annotation}<p>{highlight.annotation}</p>{/if}
+      {/each}
+    {/if}
     {#if current.state}<p role="status">{states[current.state]}</p>{/if}
     {#if canRetry(current)}
       <button
@@ -1202,7 +1238,7 @@
       {modKey}N saves one or more links. {modKey}K focuses search.
     </p>
     <p>
-      Filter with site:example.org, tag:design, type:video, topic:art, collection:work or note:idea. Combine these with is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
+      Filter with site:example.org, tag:design, type:video, topic:art, collection:work or note:idea. Combine these with has:highlights, is:unread, is:reading, is:read, is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
       field to combine keyword matches with local similarity. Keyword search still works when the model is unavailable.
     </p>
   {:else if mode === "Import bookmarks"}<p>

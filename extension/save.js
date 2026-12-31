@@ -46,6 +46,7 @@ async function save(tab, mode, selection) {
       item.title = tab.title;
       if (selection.length > 12000) throw new Error("Select up to 12,000 characters.");
       item.notes = selection.trim();
+      item.highlight = true;
     } else if (mode === "page") {
       const { screenshots } = await chrome.storage.local.get(defaults);
       const [{ result }] = await chrome.scripting.executeScript({

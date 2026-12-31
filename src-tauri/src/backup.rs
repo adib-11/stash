@@ -138,6 +138,22 @@ impl Report {
                     d[key] = item[key].clone()
                 }
             }
+            if item["manualTopic"].is_boolean() {
+                d["manualTopic"] = item["manualTopic"].clone();
+            }
+            if item["reading"].is_string() {
+                d["reading"] = item["reading"].clone();
+            }
+            if let Some(rows) = item["highlights"].as_array() {
+                if rows.iter().any(|h| {
+                    !h["quote"].is_string()
+                        || !h["captured"].is_i64()
+                        || !h["annotation"].is_string()
+                }) {
+                    return Err("Malformed saved highlight".into());
+                }
+                d["highlights"] = item["highlights"].clone();
+            }
             if item["favorite"].is_boolean() {
                 d["favorite"] = item["favorite"].clone()
             }
@@ -229,6 +245,8 @@ mod tests {
             "UPDATE links SET data=json_set(data,'$.date',123,'$.favorite',json('true'))",
         )
         .unwrap();
+        let highlights = json!([{"quote":"বাংলা","annotation":"context","captured":345}]);
+        c.execute("UPDATE links SET data=json_set(data,'$.highlights',json(?),'$.reading','reading','$.manualTopic',json('true')) WHERE id=1",[highlights.to_string()]).unwrap();
         let mut bytes = vec![];
         assert_eq!(encode(&c, &mut bytes, &ok).unwrap(), 2);
         let mut dest = library();
@@ -240,6 +258,9 @@ mod tests {
         decode(&mut dest, &bytes[..], &ok).unwrap();
         let item = read(&dest, 1).unwrap();
         assert_eq!(item["notes"], "Hi\nthere");
+        assert_eq!(item["highlights"], highlights);
+        assert_eq!(item["manualTopic"], true);
+        assert_eq!(item["reading"], "reading");
         assert_eq!(item["collection"], "A");
         assert_eq!(item["tags"], "b");
         assert_eq!(item["date"], 123);
