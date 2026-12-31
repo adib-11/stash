@@ -23,6 +23,7 @@ mod pictures;
 mod previews;
 mod snapshots;
 mod source;
+mod updates;
 mod visual;
 use base64::{engine::general_purpose::STANDARD as B, Engine};
 use rusqlite::{params, Connection};
@@ -2087,6 +2088,8 @@ fn main() {
         return;
     }
     tauri::Builder::default()
+        .menu(updates::menu)
+        .on_menu_event(updates::menu_event)
         .setup(|a| {
             thread::spawn(|| {
                 if let Err(e) = previews::worker() {
@@ -2111,6 +2114,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            updates::check_app_update,
+            updates::open_app_release,
             developer::developer_info,
             launcher::launcher_key,
             library::research,

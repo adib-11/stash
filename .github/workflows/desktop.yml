@@ -31,6 +31,17 @@ jobs:
       - run: bash tests/pr-checks.sh
       - run: bash tests/package.sh
       - run: python3 -m unittest discover -s tests -p test_chromium.py
+      - if: github.ref == 'refs/heads/main'
+        run: |
+          python3 scripts/chromium.py
+          python3 scripts/chromium.py --check
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: Stash-Chromium
+          path: stash-chromium.zip
+          if-no-files-found: error
+          retention-days: 1
       - id: changes
         if: github.event_name == 'pull_request'
         run: bash .github/pr-checks.sh >> "$GITHUB_OUTPUT"
@@ -55,7 +66,7 @@ jobs:
 
   native:
     needs: web
-    if: needs.web.outputs.mode == 'native'
+    if: github.event_name == 'pull_request' && needs.web.outputs.mode != 'web'
     runs-on: ubuntu-22.04
     timeout-minutes: 25
     steps:
@@ -75,7 +86,7 @@ jobs:
 
   desktop:
     needs: web
-    if: needs.web.outputs.mode != 'native' && needs.web.outputs.mode != 'web'
+    if: github.ref == 'refs/heads/main'
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -136,7 +147,7 @@ jobs:
 
   intel-build:
     needs: web
-    if: needs.web.outputs.mode != 'native' && needs.web.outputs.mode != 'web'
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -240,6 +251,7 @@ jobs:
           mv in/Stash-Windows-X64/**/*-setup.exe out/Stash-Windows-Setup.exe
           mv in/Stash-Linux-X64/**/*.deb out/Stash-Linux.deb
           mv in/Stash-Linux-X64/**/*.AppImage out/Stash-Linux.AppImage
+          mv in/Stash-Chromium/stash-chromium.zip out/Stash-Chromium.zip
           cd out && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
       # Merging a new version number publishes the files that this run tested.
       - if: github.ref == 'refs/heads/main'

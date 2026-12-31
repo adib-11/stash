@@ -147,6 +147,67 @@ def offline_reader(page):
     page.close()
 
 
+def updates(page):
+    page.set_default_timeout(5000)
+    page.add_init_script(MOCK + """
+    const baseInvoke = window.__TAURI_INTERNALS__.invoke;
+    window.updateChecks = 0;
+    window.releaseVersion = '0.7.1';
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === 'network_mode') return window.offline ?? false;
+      if (cmd === 'check_app_update') {
+        ++updateChecks;
+        if (window.updateFails) throw Error('Unavailable');
+        if (window.updateCurrent) return {status:'current', version:'0.7.0'};
+        return {status:'available', version:releaseVersion, bytes:9000000,
+          notes:'<img src="https://example.org/must-not-load"> Release notes'};
+      }
+      if (cmd === 'open_app_release') { window.openedRelease = args.version; return; }
+      return baseInvoke(cmd, args);
+    };
+    """)
+    page.goto(f"http://127.0.0.1:{server.server_port}")
+    button = lambda name: page.get_by_role("button", name=name, exact=True)
+    badge = button("Desktop update available")
+    badge.click()
+    panel = page.get_by_role("dialog")
+    panel.get_by_text("Installer size 9 MB.", exact=False).wait_for()
+    panel.get_by_text("Release notes", exact=True).click()
+    panel.get_by_text('<img src="https://example.org/must-not-load"> Release notes', exact=True).wait_for()
+    assert not panel.locator("img").count()
+    button("View release on GitHub").click()
+    assert page.evaluate("openedRelease") == "0.7.1"
+    button("Skip This Version").click()
+    assert page.evaluate("localStorage.skippedUpdate") == "0.7.1"
+    badge.wait_for(state="hidden")
+    page.reload()
+    page.wait_for_function("updateChecks === 1")
+    badge.wait_for(state="hidden")
+    button("Library settings").click()
+    button("Check for Updates…").click()
+    panel.get_by_text("Stash 0.7.1 is available.", exact=False).wait_for()
+    button("Remind Me Later").click()
+    assert page.evaluate("Number(localStorage.updateReminderAt) > Date.now()")
+    button("Library settings").click()
+    page.evaluate("updateFails = true")
+    button("Check for Updates…").click()
+    panel.get_by_text("Could not check GitHub for updates.", exact=False).wait_for()
+    page.evaluate("updateFails = false; updateCurrent = true")
+    button("Check now").click()
+    panel.get_by_text("Stash 0.7.0 is up to date.").wait_for()
+    panel.get_by_label("Check for updates automatically").uncheck()
+    page.reload()
+    button("Library settings").wait_for()
+    assert page.evaluate("updateChecks === 0")
+    page.add_init_script("window.offline = true;")
+    page.reload()
+    button("Library settings").click()
+    button("Check for Updates…").click()
+    panel.get_by_text("Stash is offline.", exact=False).wait_for()
+    assert page.evaluate("updateChecks === 0")
+    page.close()
+
+
 def exercise(page):
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -638,6 +699,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, dir
         browser = playback.webkit.launch() if "webkit" in sys.argv else playback.chromium.launch(channel="chrome", headless=True)
         research(browser.new_page())
         offline_reader(browser.new_page())
+        updates(browser.new_page())
         exercise(browser.new_page())
         for theme in ["light", "dark"]:
             layouts(browser, theme)
