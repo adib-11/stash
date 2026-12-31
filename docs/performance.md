@@ -92,3 +92,14 @@ The last three rows measure first place. The missing-capture case drops every fi
 Compared with the earlier grid-only layout score combined with the macOS model, adding shape hints raised layout precision from 0.68 to 0.78 and exact-style first place from 0.68 to 0.76. Typeface precision dipped from 0.42 to 0.41. With the model off, exact-style first place fell from 0.84 to 0.80 (one of 25 queries).
 
 These are estimates on four templates with large headings. Real photos, small text, object labels and other page designs remain unmeasured. A type description asks for a broad category such as serif or monospace. It does not identify the typeface.
+
+
+## Library search relevance
+
+Run the offline fixture with `cargo test --manifest-path src-tauri/Cargo.toml --locked labeled_relevance -- --nocapture`. The optional model test needs a local `llama-embedding` and the app's BGE model at `$STASH_TEST_DATA/local.adib.stash/bge.gguf`. Point that variable at a test folder and add `--include-ignored` after `--`. Neither test downloads a model.
+
+The 48 hand-labeled queries cover exact matches, typos, explicit synonyms, indexed screenshots, saved articles, multilingual words, internal field names and five meaning-only queries. The test measures the share of wanted links in the top ten and the reciprocal rank of the first wanted link. A query looking for an internal field name scores one only when it returns no links.
+
+On this fixture the 43 queries outside the meaning-only group scored 1.00 on both metrics with and without the model. All five meaning-only queries scored zero without the model and 1.00 with BGE Small English v1.5 Q8. These small examples also informed the ranking rules. They do not estimate quality on unseen libraries or measure how many unrelated links appear farther down the list.
+
+The picture-backed storage benchmark also reports `hybrid page (no model)`. This combines a keyword matching 1% of the library with a synthetic 384-value vector. It includes ranking, deduplication, counts and card loading. It excludes query embedding, UI rendering, and searches in libraries containing OCR or article text.

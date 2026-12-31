@@ -49,6 +49,14 @@ window.__TAURI_INTERNALS__ = {
       return {...queue};
     }
     if (cmd === 'quick_search') return shown.slice(0,8);
+    if (cmd === 'page' && args.request.query === 'orhcids') {
+      const request=args.request;
+      window.searchCalls.push(request);
+      if (request.semantic) await new Promise(resolve => {window.releaseMeaning=resolve});
+      return {ids:request.semantic ? [2,1] : [1], total:request.semantic ? 2 : 1, loaded:1,
+        changed:request.semantic ? [rows[1]] : [{...rows[0],evidence:'Title · Orchids'}],
+        suggest:'orchids',combined:request.semantic,groups:[],size:shown.length,retry:0,cursor:null};
+    }
     if (cmd === 'page') return {
       ids:shown.map(x => x.id), total:shown.length, groups:[['Design',1]], size:shown.length,
       retry:0, cursor:null, changed:shown
@@ -79,6 +87,27 @@ def exercise(page):
     page.goto(f"http://127.0.0.1:{server.server_port}")
     press = page.keyboard.press
     card = page.locator(".card").first
+    card.focus()
+
+    # Keyword results are usable before the model finishes. Reranking must
+    # preserve the focused card even when a similar result comes first.
+    page.evaluate("window.searchCalls=[]")
+    page.get_by_title("Search by meaning",exact=True).click()
+    search = page.get_by_label("Search library",exact=True)
+    search.fill("orhcids")
+    page.wait_for_function("!!window.releaseMeaning")
+    page.get_by_text("Title · Orchids",exact=True).wait_for()
+    focused = page.locator('[data-resource-id="1"] .card')
+    focused.focus()
+    assert page.evaluate("searchCalls.map(r=>[r.semantic,r.loaded])") == [[False,0],[True,1]]
+    page.evaluate("releaseMeaning()")
+    page.get_by_text("Keyword and meaning",exact=True).wait_for()
+    assert focused.evaluate("e=>document.activeElement===e")
+    assert card.evaluate("e=>e.closest('article').dataset.resourceId") == "2"
+    page.get_by_role("button", name="Search for “orchids”").click()
+    assert search.input_value()=="orchids"
+    page.get_by_title("Return to keyword search",exact=True).click()
+    page.get_by_title("Clear search",exact=True).click()
     card.focus()
 
     def launch():

@@ -127,6 +127,10 @@ fn library_scale() {
             measure(&mut out, "semantic page (no model)", || {
                 assert_eq!(library::benchmark_page(&c, "", &query), 30)
             });
+            measure(&mut out, "hybrid page (no model)", || {
+                let total = library::benchmark_page(&c, "needle", &query);
+                assert!((size / 100..=size / 100 + 30).contains(&total));
+            });
             c.execute_batch(library::DROP_VECTORS).unwrap();
             let start = Instant::now();
             c = init(c).unwrap();
