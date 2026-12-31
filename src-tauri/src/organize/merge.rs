@@ -129,6 +129,9 @@ pub(super) fn preview(c: &Connection, ids: &[i64]) -> R<V> {
     let mut highlights = keep["highlights"].as_array().cloned().unwrap_or_default();
     for h in other["highlights"].as_array().into_iter().flatten() {
         let mut h = h.clone();
+        if !h["source"].is_string() {
+            h["source"] = other["url"].clone();
+        }
         // Reader versions stay with the other card, even if it goes to Trash.
         if h["snapshot"].is_string() {
             h["detached"] = json!(true);
@@ -254,10 +257,10 @@ mod tests {
         let other = read(&c, 2).unwrap();
         let ids = [1, 2];
         let plan = preview(&c, &ids).unwrap();
-        assert_eq!(
-            plan["result"]["highlights"][0]["annotation"],
-            "first\n\nsecond"
-        );
+        let quotes = &plan["result"]["highlights"];
+        assert_eq!(quotes[0]["annotation"], "first");
+        assert_eq!(quotes[1]["annotation"], "second");
+        assert_eq!(quotes[1]["source"], other["url"]);
         assert_eq!(plan["result"]["notes"], "first\n\nsecond");
         assert_eq!(read(&c, 1).unwrap(), original);
         for invalid in [&[][..], &[1], &[1, 1], &[2, 1], &[3, 2], &[1, 2, 3]] {
