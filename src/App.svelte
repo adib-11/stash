@@ -41,9 +41,9 @@
   import Reader from "./Reader.svelte";
   import PreviewQueue from "./PreviewQueue.svelte";
   import Picture from "./Picture.svelte";
-  import Snapshots from "./Snapshots.svelte";
   import Visual from "./Visual.svelte";
   import Suggestions from "./Suggestions.svelte";
+  import Snapshots from "./Snapshots.svelte";
   type Item = {
     confirmTopic?: boolean;
     readerKey?: string;
