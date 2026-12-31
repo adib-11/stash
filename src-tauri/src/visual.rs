@@ -1,6 +1,7 @@
 //! Opt-in visual lookup from existing JPEG previews. No network or downloaded AI models.
 //! macOS adds optional labels and image embeddings from models built into the system.
 mod ocr;
+mod style;
 use super::*;
 use rusqlite::{params_from_iter, types::Value};
 use std::collections::HashSet;
@@ -40,7 +41,10 @@ fn describe(image: &image::RgbImage) -> (Vec<u8>, Vec<u8>) {
         .take(5)
         .flat_map(|(n, sums)| sums.map(|v| (v / n) as u8))
         .collect();
-    (resize(&small, 4, 4, Triangle).into_raw(), palette)
+    let mut layout = resize(&small, 4, 4, Triangle).into_raw();
+    // Old 48-byte layouts remain searchable until the user indexes again.
+    layout.push(style::hints(image));
+    (layout, palette)
 }
 
 fn decode(raw: &str) -> Option<(Vec<u8>, Vec<u8>)> {
@@ -63,7 +67,7 @@ fn pixels(raw: &str) -> Option<image::RgbImage> {
 // Decode outside the write transaction. Never repopulate a changed thumbnail.
 fn batch(c: &mut Connection, after: i64) -> R<V> {
     let mut rows=c.prepare("SELECT links.id,picture_revision,thumb FROM links JOIN cards USING(id)
-        WHERE links.id>? AND note<>'private' AND thumb<>'' AND NOT EXISTS(SELECT 1 FROM visual WHERE visual.id=links.id)
+        WHERE links.id>? AND note<>'private' AND thumb<>'' AND NOT EXISTS(SELECT 1 FROM visual WHERE visual.id=links.id AND length(layout)<>48)
         ORDER BY links.id LIMIT 24").map_err(err)?;
     let entries = rows
         .query_map([after], |r| {
@@ -83,8 +87,9 @@ fn batch(c: &mut Connection, after: i64) -> R<V> {
     let tx = c.transaction().map_err(err)?;
     for (id, revision, (layout, palette)) in &entries {
         tx.execute(
-            "INSERT OR IGNORE INTO visual SELECT id,?3,?4 FROM cards JOIN links USING(id)
-            WHERE id=?1 AND picture_revision=?2 AND note<>'private'",
+            "INSERT INTO visual SELECT id,?3,?4 FROM cards JOIN links USING(id)
+            WHERE id=?1 AND picture_revision=?2 AND note<>'private'
+            ON CONFLICT(id) DO UPDATE SET layout=excluded.layout,palette=excluded.palette WHERE length(visual.layout)=48",
             params![id, revision, layout, palette],
         )
         .map_err(err)?;
@@ -192,6 +197,8 @@ fn words(c: &Connection, description: &str) -> R<Vec<Word>> {
     };
     short(description, 256)
         .to_lowercase()
+        .replace("sans-serif", "sans")
+        .replace("sans serif", "sans")
         .split(|ch: char| !ch.is_alphanumeric())
         .filter(|word| !word.is_empty() && !SKIP.contains(word))
         .take(12)
@@ -222,6 +229,8 @@ fn matched(
     id: i64,
     (layout, palette, labels): (&[u8], &[u8], &str),
 ) -> (f32, Vec<String>) {
+    let hint = layout.get(48).copied().unwrap_or_default();
+    let layout = &layout[..48];
     let light = layout.iter().map(|&v| u32::from(v)).sum::<u32>() / layout.len() as u32;
     let mut reasons = vec![];
     let mut total = 0.0;
@@ -242,6 +251,7 @@ fn matched(
         let mut score = color;
         for (hit, kind) in [
             (color.map(|_| word.color.as_str()), "Color"),
+            (style::evidence(hint, &word.text), "Visual hint"),
             (label, "Picture"),
             (
                 word.screenshot.contains(&id).then_some(&*word.text),
@@ -292,7 +302,7 @@ fn search(c: &Connection, find: &Search) -> R<V> {
         Some(id) => Some(
             tx.query_row(
                 "SELECT layout,(SELECT embedding FROM visual_image WHERE id=visual.id)
-                 FROM visual WHERE id=? AND length(layout)=48",
+                 FROM visual WHERE id=? AND length(layout) IN (48,49)",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -330,7 +340,7 @@ fn search(c: &Connection, find: &Search) -> R<V> {
         false => "NULL".into(),
     };
     let sql = format!(
-        "SELECT cards.id,v.layout,v.palette,{},{} {from} AND cards.id<>? AND length(v.layout)=48
+        "SELECT cards.id,v.layout,v.palette,{},{} {from} AND cards.id<>? AND length(v.layout) IN (48,49)
          ORDER BY cards.id DESC",
         extra(look.as_ref().is_some_and(|v| v.1.is_some()), "embedding"),
         extra(!words.is_empty(), "body"),
@@ -354,7 +364,7 @@ fn search(c: &Connection, find: &Search) -> R<V> {
         }
         let mut score = -share;
         if let Some((target, embedding)) = &look {
-            let layout = (distance(grid, target) as f32 / 48.0).sqrt() / 255.0;
+            let layout = (distance(&grid[..48], &target[..48]) as f32 / 48.0).sqrt() / 255.0;
             reasons.push(alike("Layout and colors", layout));
             let gap = vector
                 .zip(embedding.as_deref())
@@ -363,6 +373,17 @@ fn search(c: &Connection, find: &Search) -> R<V> {
                 reasons.push(alike("Appearance", gap));
             }
             score += (layout + gap.unwrap_or(layout)) / 2.0;
+            // Favor matching structures, even when a model prefers similar lettering.
+            if let (Some(&a), Some(&b)) = (grid.get(48), target.get(48)) {
+                if a & 0xf0 != 0 && a & 0xf0 == b & 0xf0 {
+                    score -= 0.035;
+                    reasons.push("Similar page structure".into());
+                }
+                if a & 15 != 0 && a & 15 == b & 15 {
+                    score -= if gap.is_some() { 0.025 } else { 0.01 };
+                    reasons.push("Similar lettering".into());
+                }
+            }
         }
         if let Some(color) = &find.color {
             let gap = palette.chunks_exact(3).map(|p| distance(p, color)).min();
@@ -420,11 +441,11 @@ fn nearest(c: &Connection, source: Option<i64>, color: [u8; 3], query: &str, wor
 
 fn counts(c: &Connection) -> R<V> {
     let available = ocr::engine().is_some();
-    c.query_row("SELECT count(*),count(visual.id),count(*) FILTER(WHERE length(layout)=48),
+    c.query_row("SELECT count(*),count(visual.id),count(*) FILTER(WHERE length(layout) IN (48,49)),
         (SELECT count(*) FROM visual_text), (SELECT count(*) FROM visual_text WHERE body<>''),
-        (SELECT count(*) FROM visual_image)
+        (SELECT count(*) FROM visual_image),count(*) FILTER(WHERE length(layout)=48)
         FROM links LEFT JOIN visual USING(id) WHERE thumb<>'' AND note<>'private'",[],|r| {
-        Ok(json!({"ocrAvailable":available,"pictureAvailable":available&&cfg!(target_os="macos"),"pictures":r.get::<_,i64>(5)?,"checked":r.get::<_,i64>(3)?,"recognized":r.get::<_,i64>(4)?,"total":r.get::<_,i64>(0)?,"processed":r.get::<_,i64>(1)?,"ready":r.get::<_,i64>(2)?}))
+        Ok(json!({"legacy":r.get::<_,i64>(6)?,"ocrAvailable":available,"pictureAvailable":available&&cfg!(target_os="macos"),"pictures":r.get::<_,i64>(5)?,"checked":r.get::<_,i64>(3)?,"recognized":r.get::<_,i64>(4)?,"total":r.get::<_,i64>(0)?,"processed":r.get::<_,i64>(1)?,"ready":r.get::<_,i64>(2)?}))
     }).map_err(err)
 }
 
@@ -683,6 +704,37 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn updating_old_layouts_preserves_optional_passes() {
+        let mut c = init(Connection::open_in_memory().unwrap()).unwrap();
+        c.execute_batch(SETUP).unwrap();
+        save(&c, json!({"url":"example.org"})).unwrap();
+        c.execute("UPDATE links SET thumb=?", [picture([30, 60, 180])])
+            .unwrap();
+        c.execute_batch(
+            "INSERT INTO visual VALUES(1,zeroblob(48),x'1e3cb4');
+            INSERT INTO visual_text(rowid,body) VALUES(1,'Alpine');
+            INSERT INTO visual_image VALUES(1,'mountain',NULL)",
+        )
+        .unwrap();
+        assert_eq!(counts(&c).unwrap()["legacy"], 1);
+        assert_eq!(
+            nearest(&c, None, [30, 60, 180], "", "Alpine").unwrap()[0]["id"],
+            1
+        );
+        assert_eq!(batch(&mut c, 0).unwrap()["count"], 1);
+        assert_eq!(batch(&mut c, 0).unwrap()["count"], 0);
+        let status = counts(&c).unwrap();
+        for key in ["checked", "processed", "pictures", "ready"] {
+            assert_eq!(status[key], 1);
+        }
+        assert_eq!(status["legacy"], 0);
+        assert_eq!(
+            nearest(&c, None, [30, 60, 180], "", "Alpine").unwrap()[0]["id"],
+            1
+        );
+    }
+
     #[test]
     fn palette_layout_and_invalidation() {
         let mut c = init(Connection::open_in_memory().unwrap()).unwrap();
