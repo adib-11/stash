@@ -76,6 +76,10 @@ def main():
                            lambda x, q=q, f=facet: x[f] == q[f]))
         checks.append(("picture: exact style", {"picture": q["picture"]},
                        lambda x, q=q: all(x[f] == q[f] for f in ("font", "layout", "color"))))
+    for layout in LAYOUTS:
+        checks.append(("described layout", {"description": layout}, lambda x, l=layout: x["layout"] == l))
+    for font in FONTS:
+        checks.append(("described type", {"description": font}, lambda x, f=font: x["font"] == f))
     for color in COLORS:
         checks.append(("described color", {"description": f"a {color} page"}, lambda x, c=color: x["color"] == c))
         checks.append(("picked color", {"color": hexes[color]}, lambda x, c=color: x["color"] == c))

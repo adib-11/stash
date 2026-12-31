@@ -4,7 +4,7 @@
   import Picture from "./Picture.svelte";
 
   let {source, inspect}: {source?:number; inspect:(item:T)=>void} = $props();
-  type Counts = {total:number;processed:number;ready:number;checked:number;recognized:number;ocrAvailable:boolean;pictures:number;pictureAvailable:boolean};
+  type Counts = {total:number;legacy:number;processed:number;ready:number;checked:number;recognized:number;ocrAvailable:boolean;pictures:number;pictureAvailable:boolean};
   type Pass = "batch"|"ocr"|"picture";
   type Match = T & {palette:string[];evidence?:string;reasons:string[]};
   let stats = $state<Counts>();
@@ -21,7 +21,7 @@
   let live = true;
   let progress = $state(0);
 
-  const done = (counts:Counts) => ({batch:counts.processed,ocr:counts.checked,picture:counts.pictures})[pass];
+  const done = (counts:Counts) => ({batch:counts.processed-counts.legacy,ocr:counts.checked,picture:counts.pictures})[pass];
 
   async function status() {
     stats = await invoke<Counts>("visual_index",{action:"status",after:0});
@@ -94,12 +94,15 @@
 <p>Index saved previews on this device to search by description, color, layout or a similar picture. Private addresses are excluded. Closing pauses after the current step. Run again to include new previews.</p>
 {#if stats}
   <p role="status" aria-live={indexing ? "off" : "polite"}>{indexing && pass==="batch" ? progress : stats.processed} of {stats.total} previews checked{indexing ? "" : " · "+stats.ready+" ready"}</p>
+  {#if stats.legacy && !indexing}
+    <p>Choose Index previews again to add layout and lettering hints to {stats.legacy} older previews. Your existing search data stays available.</p>
+  {/if}
   {#if stats.ready}
     <p>Optional: read screenshot text locally. This can include sensitive information. Text stays in the unencrypted library until cleared.</p>
     <p role="status" aria-live={indexing ? "off" : "polite"}>{indexing && pass==="ocr" ? progress : stats.checked} of {stats.ready} checked for text · {stats.recognized} with text</p>
     {#if !stats.ocrAvailable}<p>OCR unavailable. Requires the bundled Mac helper or Tesseract with English data on Windows or Linux.</p>{/if}
     {#if stats.pictureAvailable}
-      <p>Optional: recognize objects and overall appearance with the models built into macOS. This improves descriptions and similar pictures.</p>
+      <p>Optional: recognize objects and overall appearance with the models built into macOS. This adds object labels and another way to compare pictures.</p>
       <p role="status" aria-live={indexing ? "off" : "polite"}>{indexing && pass==="picture" ? progress : stats.pictures} of {stats.ready} checked for appearance</p>
     {/if}
   {/if}
@@ -126,7 +129,8 @@
   {/if}
   {#if stats.ready && !indexing}
     <form onsubmit={(e)=>{e.preventDefault();if(!searching)search({},description.trim() ? "Best matches for the description" : "Newest matches");}}>
-      <label>Describe the page<input maxlength="256" placeholder="Dark blue page with a mountain" bind:value={description}/></label>
+      <small>Try sidebar, grid, split, centered, bold, serif, sans-serif, monospace or cursive. These are estimates from large shapes and lettering.</small>
+      <label>Describe the page<input maxlength="256" placeholder="Blue sidebar with bold type" bind:value={description}/></label>
       {#if stats.recognized}
         <label>Words in screenshots<input maxlength="256" placeholder="Words to match before ranking by appearance" bind:value={screenshot}/></label>
       {/if}
