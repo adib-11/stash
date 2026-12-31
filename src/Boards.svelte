@@ -211,7 +211,8 @@
         <button class="chip" disabled={presenting} title={presenting ? c : "Remove "+c} onclick={() => board.palette.splice(i,1)}><span style:background={c}></span>{c}</button>
       {/each}
     </div>
-    {#if loading}<p role="status">Loading sources…</p>
+    <!-- Keep the editor mounted during background refreshes so typing and drag capture survive. -->
+    {#if loading && !sources.size}<p role="status">Loading sources…</p>
     {:else if !board.tiles.length}<p>Select links in the library, then choose Boards to add them here.</p>
     {:else}
       {#if !presenting && !comparing}
@@ -225,7 +226,7 @@
             {const source = $derived(sources.get(tile.id))}
             <article style:left={tile.x+"px"} style:top={tile.y+"px"}>
               {#if !presenting && !comparing}
-                <div class="tools">
+                <div class="tile-actions">
                   {#if free}
                     <button class="drag" title="Move with pointer or arrow keys" disabled={tile.pin} onpointerdown={e => start(tile,e)} onkeydown={e => nudge(tile,e)}><Move/></button>
                   {/if}
@@ -259,7 +260,7 @@
 {/if}
 
 <style>
-  .bar,.tools,.chip {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .bar,.tile-actions,.chip {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .bar {margin-bottom:14px}
   .bar input:not([type=color]) {flex:1;min-width:150px;font-size:19px;font-weight:600;border-bottom:1px solid var(--edge);padding:8px}
   .chip span {width:25px;height:25px;border-radius:50%;border:1px solid var(--edge)}
@@ -278,8 +279,8 @@
   .free article {position:absolute;width:266px;max-height:356px;overflow:auto;background:var(--bg)}
   .free article:focus-within {z-index:1;outline:2px solid var(--orange)}
   .free strong {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
-  .tools {margin-bottom:10px;justify-content:space-between}
-  .tools button {padding:5px;border-radius:8px}
+  .tile-actions {margin-bottom:10px;justify-content:space-between}
+  .tile-actions button {padding:5px;border-radius:8px}
   button[aria-pressed=true] {color:var(--orange);background:var(--soft)}
   .drag {touch-action:none;cursor:move}
   article :global(.picture),.cover :global(.picture),.review :global(.picture) {margin-bottom:9px;border-radius:10px}
