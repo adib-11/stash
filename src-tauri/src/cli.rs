@@ -74,6 +74,7 @@ fn execute(path: &Path, action: Action<'_>) -> R<Option<V>> {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     };
     let mut c = Connection::open_with_flags(path, flags).map_err(err)?;
+    library::register_search(&c)?;
     c.busy_timeout(Duration::from_secs(2)).map_err(err)?;
     if schema_version(&c)? < 5 {
         return Err("Open Stash to upgrade this library first".into());
@@ -219,6 +220,25 @@ mod tests {
         );
         assert_eq!(invoke(&["list"])["total"], 1);
         assert_eq!(invoke(&["health"])["previewBytes"], 0);
+    }
+    #[test]
+    fn duration_filters_on_fresh_read_only_connections() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("library.sqlite");
+        let c = crate::init(Connection::open(&path).unwrap()).unwrap();
+        save(&c, json!({"url":"example.org/video"})).unwrap();
+        save(&c, json!({"url":"example.org/article"})).unwrap();
+        c.execute(
+            "UPDATE links SET data=json_set(data,'$.facts',json_array('Duration 45 s')) WHERE id=1",
+            [],
+        )
+        .unwrap();
+        drop(c);
+        let search = |query| execute(&path, Action::Search(query, 10)).unwrap().unwrap();
+        let matches = search("duration:>30s");
+        assert_eq!(matches["total"], 1);
+        assert_eq!(matches["items"][0]["url"], "https://example.org/video");
+        assert_eq!(search("duration:>1m")["total"], 0);
     }
     #[test]
     fn exports_are_portable_and_never_replace_files() {
