@@ -61,7 +61,7 @@ On Linux, the native import and restore review dialogs require Zenity.
 
 ### Keep your previews when moving Stash
 
-Use a Stash backup to move your library. If you copy the data folder by hand, quit Stash first and keep **library.pictures** together with **library.sqlite**. The folder contains saved captures, including pictures of pages that may no longer be available. Missing or damaged files leave text on the card and prevent a complete backup. Restore the folder from the same library copy or restore a prior Stash backup into an empty library.
+Use a Stash backup to move your regular bookmarks. Copy [private collections](#private-collections) separately. If you copy the data folder by hand, quit Stash first and keep **library.pictures** together with **library.sqlite**. The folder contains saved captures, including pictures of pages that may no longer be available. Missing or damaged files leave text on the card and prevent a complete backup. Restore the folder from the same library copy or restore a prior Stash backup into an empty library.
 
 Stash moves existing JPEG previews into shared files in the background. You can pause this work with the preview controls. Allow extra disk space during the upgrade. SQLite keeps released space available for reuse. Earlier releases cannot open the upgraded library. [Preview sizes and upgrade details](preview-storage.md)
 
@@ -144,6 +144,14 @@ For a larger model, place a trusted Qwen3-compatible GGUF file named `research.g
 ### Document and design previews
 
 Stash reads available dimensions from Photoshop, GIMP and SVG headers and identifies EPS files. With previews enabled, Stash can show the first page of a PDF up to 6 MB. The Mac app uses Core Graphics. Windows and Linux need Poppler’s `pdftoppm` on PATH. Stash does not download a renderer or send files to a conversion service. If rendering fails, the saved link remains available.
+
+## Private collections
+
+Choose **Library settings → Private collections** to create a separate encrypted file. Choose a unique passphrase of at least 12 characters and store it in a password manager. All private collections in this library share that passphrase. Stash cannot recover it.
+
+Add a link with its collection name, URL and optional title and notes. Search within the dialog. Choose **Lock** or close the dialog when finished. Stash keeps private entries out of global search, previews, AI, Trash, the extension, CLI and MCP. Copying a URL puts it on the system clipboard. Adding an existing public bookmark here leaves the original bookmark and any earlier backups unchanged.
+
+**Back up private collections separately.** Quit Stash and copy `private-collections.age` from the library folder to a safe location. Regular exports, encrypted bookmark backups and scheduled snapshots omit this file. To restore, quit Stash, preserve any existing file, and place the copy in the target library folder. Open Private collections and use the original passphrase. The file holds up to 5,000 links or 8 MiB of serialized entries, whichever comes first.
 
 ## Privacy and storage
 
