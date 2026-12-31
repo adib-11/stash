@@ -35,6 +35,7 @@
     Command,
     Activity,
   } from "@lucide/svelte";
+  import Research from "./Research.svelte";
   import Windowed from "./Windowed.svelte";
   import Picture from "./Picture.svelte";
   import Suggestions from "./Suggestions.svelte";
@@ -902,6 +903,8 @@
       <div class="selection">
         <strong role="status">{chosen.size} selected</strong>
         <button class="ghost" onclick={() => chosen = new Set(items.map(x => x.id))}>Select loaded ({items.length})</button>
+        <button class="ghost" title="Select 1–8 resources" disabled={!chosen.size || chosen.size>8 || working}
+          onclick={()=>show("Ask selected sources")}>Ask selected</button>
         <button class="primary" disabled={!chosen.size || working} onclick={() => {bulkText = ""; show("Organize");}}>Organize</button>
         <button class="round" title="Clear selection" onclick={clearSelection}><X /></button>
       </div>
@@ -1030,6 +1033,12 @@
       {transferProgress[1] ? `${transferProgress[0]} of ${transferProgress[1]} links` : "Preparing transfer…"}
     </p>
     <button class="ghost" onclick={() => invoke("cancel_transfer")}>Cancel transfer</button>
+  {:else if mode === "Ask selected sources"}
+    <Research ids={[...chosen]} ready={!!ai?.ready} inspect={(id)=>{
+      const source=items.find(x=>x.id===id);
+      if(source) show("Resource",source);
+      else error="That source is no longer in this view.";
+    }} />
   {:else if mode === "Quick search"}
     <label>Find a resource
       <input bind:value={phrase} onkeydown={quickKeys} placeholder="Title, tag, URL or notes"
