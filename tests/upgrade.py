@@ -32,6 +32,9 @@ ORIGIN = "chrome-extension://" + (ROOT / "extension-id").read_text().strip() + "
 PAGE = "https://example.org/upgrade-fixture"
 COLLECTION = "Upgrade test"
 TITLE = "Synthetic bookmark"
+EXTRA = "https://example.org/new-after-upgrade"
+SETTINGS = {"offline": b"paused", "ai-paused": b"", "preview-limit": b"2",
+            "research.gguf": b"synthetic model fixture; do not load"}
 
 
 def sha256(path):
@@ -42,9 +45,7 @@ def sha256(path):
     return digest.hexdigest()
 
 
-@contextmanager
-def released_binary(directory, local_package):
-    filename, expected = PACKAGES[(platform.system(), platform.machine())]
+def verified_package(directory, filename, expected, local_package=None):
     package = local_package or directory / filename
     if local_package is None:
         with urlopen(f"{RELEASES}/{filename}", timeout=45) as response:
@@ -54,6 +55,13 @@ def released_binary(directory, local_package):
         package.write_bytes(content)
     if sha256(package) != expected:
         raise ValueError(f"{filename} does not match the pinned {BASELINE} checksum")
+    return package
+
+
+@contextmanager
+def released_binary(directory, local_package):
+    filename, expected = PACKAGES[(platform.system(), platform.machine())]
+    package = verified_package(directory, filename, expected, local_package)
     extracted = directory / "baseline"
     extracted.mkdir()
     if sys.platform == "darwin":
@@ -69,10 +77,15 @@ def released_binary(directory, local_package):
 
 
 class Data:
-    def __init__(self, home):
+    def __init__(self, root, env=None):
+        self.root = root
+        self.env = env
+
+    @classmethod
+    def isolated_home(cls, home):
         home.mkdir()
         data = home / "data"
-        self.env = os.environ | {
+        env = os.environ | {
             "HOME": str(home),
             "XDG_DATA_HOME": str(data),
             "XDG_CONFIG_HOME": str(home / "config"),
@@ -80,7 +93,7 @@ class Data:
         }
         # The previous release resolves Unix HOME on both platforms.
         base = home / "Library/Application Support" if sys.platform == "darwin" else data
-        self.root = base / HOST
+        return cls(base / HOST, env)
 
     def host(self, binary, **message):
         body = json.dumps(message).encode()
@@ -120,43 +133,52 @@ def moved_copy(binary, directory):
     return destination
 
 
-def exercise(previous, candidate, directory):
-    assert previous.is_file() and candidate.is_file() and not previous.samefile(candidate)
-    fixture = Data(directory / "upgraded home")
+def seed_fixture(fixture, previous):
     assert not fixture.root.exists()
     capture = "data:image/png;base64," + base64.b64encode((ROOT / "extension/icon.png").read_bytes()).decode()
     assert fixture.host(previous, url=PAGE, title=TITLE, collection=COLLECTION, capture=capture) == {"error": None}
     assert fixture.host(previous, url=PAGE, title=TITLE, collection=COLLECTION, reader="Synthetic kestrel archive",
                         notes="Kept after upgrade") == {"error": None}
-    expected = fixture.contents()
-    expected_items = fixture.cli(previous, "list")["items"]
-    assert expected[:4] == (PAGE, TITLE, COLLECTION, "Kept after upgrade"), expected[:4]
-    assert expected[4].startswith("data:image/jpeg;base64,") and expected[5] == [("Synthetic kestrel archive",)]
-    # Files stored alongside the database must survive replacing the executable.
-    settings = {"offline": b"paused", "ai-paused": b"", "preview-limit": b"2",
-                "research.gguf": b"synthetic model fixture; do not load"}
-    for name, contents in settings.items():
-        (fixture.root / name).write_bytes(contents)
-    restored = Data(directory / "rollback home")
+    contents = fixture.contents()
+    assert contents[:4] == (PAGE, TITLE, COLLECTION, "Kept after upgrade"), contents[:4]
+    assert contents[4].startswith("data:image/jpeg;base64,") and contents[5] == [("Synthetic kestrel archive",)]
+    for name, contents_bytes in SETTINGS.items():
+        (fixture.root / name).write_bytes(contents_bytes)
+    return contents, fixture.cli(previous, "list")["items"]
+
+
+def verify_fixture(fixture, binary, expected):
+    contents, items = expected
+    assert fixture.host(binary, lookup=[PAGE]) == {"saved": [COLLECTION], "collections": [COLLECTION]}
+    assert fixture.contents() == contents
+    found = fixture.host(binary, search="reader:kestrel")
+    assert [row["url"] for row in found["items"]] == [PAGE], found
+    assert fixture.cli(binary, "list")["items"] == items
+    for name, contents_bytes in SETTINGS.items():
+        assert (fixture.root / name).read_bytes() == contents_bytes, name
+
+
+def add_after_upgrade(fixture, binary):
+    fixture.host(binary, url=EXTRA, title="After upgrade")
+    assert fixture.host(binary, lookup=[PAGE, EXTRA])["saved"] == [COLLECTION, ""]
+
+
+def verify_rollback(fixture, binary, expected):
+    assert fixture.host(binary, lookup=[PAGE, EXTRA])["saved"] == [COLLECTION, None]
+    verify_fixture(fixture, binary, expected)
+
+
+def exercise(previous, candidate, directory):
+    assert previous.is_file() and candidate.is_file() and not previous.samefile(candidate)
+    fixture = Data.isolated_home(directory / "upgraded home")
+    expected = seed_fixture(fixture, previous)
+    restored = Data.isolated_home(directory / "rollback home")
     shutil.copytree(fixture.root, restored.root)
 
     moved = moved_copy(candidate, directory / "Moved Stash")
-    assert fixture.host(moved, lookup=[PAGE]) == {"saved": [COLLECTION], "collections": [COLLECTION]}
-    assert fixture.contents() == expected
-    found = fixture.host(moved, search="reader:kestrel")
-    assert [row["url"] for row in found["items"]] == [PAGE], found
-    assert fixture.cli(moved, "list")["items"] == expected_items
-    for name, contents in settings.items():
-        assert (fixture.root / name).read_bytes() == contents, name
-
-    extra = "https://example.org/new-after-upgrade"
-    fixture.host(moved, url=extra, title="After upgrade")
-    assert fixture.host(moved, lookup=[PAGE, extra])["saved"] == [COLLECTION, ""]
-    assert restored.host(previous, lookup=[PAGE, extra])["saved"] == [COLLECTION, None]
-    assert restored.cli(previous, "list")["items"] == expected_items
-    assert restored.contents() == expected
-    for name, contents in settings.items():
-        assert (restored.root / name).read_bytes() == contents, name
+    verify_fixture(fixture, moved, expected)
+    add_after_upgrade(fixture, moved)
+    verify_rollback(restored, previous, expected)
     print("Packaged upgrade and rollback kept the bookmark, preview, archived text, preferences and model fixture.")
 
 

@@ -1,0 +1,49 @@
+name: Windows upgrade smoke
+on:
+  workflow_dispatch:
+    inputs:
+      desktop_run_id:
+        description: Successful Desktop run ID from main with a post-v0.6.0 Windows build
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  upgrade:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Download the tested Windows installer from main
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DESKTOP_RUN_ID: ${{ inputs.desktop_run_id }}
+        run: |
+          if ($env:DESKTOP_RUN_ID -notmatch '^\d+$') { throw "Use a numeric Desktop run ID." }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:DESKTOP_RUN_ID" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or
+              $run.path -ne '.github/workflows/desktop.yml' -or
+              $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
+              $run.head_branch -ne 'main' -or
+              $run.event -notin @('push', 'workflow_dispatch') -or
+              $run.conclusion -ne 'success') {
+            throw "Select a successful Desktop run from this repository's main branch."
+          }
+          $status = gh api "repos/$env:GITHUB_REPOSITORY/compare/v0.6.0...$($run.head_sha)" --jq '.status'
+          if ($LASTEXITCODE -ne 0 -or $status -ne 'ahead') {
+            throw "The candidate must be a descendant of the v0.6.0 release."
+          }
+          $artifact = Join-Path $env:RUNNER_TEMP "stash-upgrade-candidate"
+          gh run download $env:DESKTOP_RUN_ID --repo $env:GITHUB_REPOSITORY --name Stash-Windows-X64 --dir $artifact
+          exit $LASTEXITCODE
+      - name: Check in-place installation and rollback
+        shell: pwsh
+        env:
+          STASH_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python tests/windows_upgrade.py (Join-Path $env:RUNNER_TEMP "stash-upgrade-candidate")
