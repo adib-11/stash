@@ -32,3 +32,8 @@ check_route package .github/package.sh
 check_route web tests/boards.py tests/launcher.py tests/accessibility.py tests/developer.mjs
 check_route native src-tauri/src/source.rs src-tauri/src/boards.rs src-tauri/src/snapshots.rs src-tauri/src/organize/merge.rs src-tauri/src/developer.rs
 check_route package src-tauri/Preview.swift src-tauri/src/visual/ocr.rs
+check_route web tests/highlights.mjs tests/sync.mjs tests/sync/model.mjs tests/performance.py
+check_route native src-tauri/src/cli.rs src-tauri/src/cli/scoped.rs src-tauri/src/network.rs tests/sync.mjs
+check_route package src-tauri/src/cli.rs tests/smoke.py
+check_route package src-tauri/src/launcher.rs
+check_route package tests/sync/unknown.mjs
