@@ -1,4 +1,6 @@
-use super::{ai, db, embed, err, json, keyword, requeue, state, with_reader, Connection, R, V};
+use super::{
+    ai, db, embed, err, json, keyword, mark, requeue, state, with_reader, Connection, R, V,
+};
 use rusqlite::{params_from_iter, types::Value};
 use std::collections::HashMap;
 
@@ -145,19 +147,33 @@ fn query_vector(query: &str) -> R<Vec<f32>> {
 
 // Rebuild inside init's immediate transaction. Query and trigger projections
 // share the same fields and weights. Only these trusted names enter the SQL.
+const FIELDS: [(&str, &str); 10] = [
+    ("title", "Title"),
+    ("tags", "Tags"),
+    ("collection", "Collection"),
+    ("category", "Topic"),
+    ("domain", "Site"),
+    ("url", "Address"),
+    ("notes", "Notes"),
+    ("description", "Description"),
+    ("summary", "Summary"),
+    ("kind", "Type"),
+];
+
+// The index of version 0.4.0 split words at vowel signs, so different Bangla and
+// Hindi words matched each other. Its schema version stays the same because older
+// versions can read and update this index too.
+pub(super) fn index_current(c: &Connection) -> R<bool> {
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='idx' AND sql LIKE '%categories%')",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(err)
+}
+
 pub(super) fn index_fields(c: &Connection) -> R<()> {
-    let fields = [
-        "title",
-        "tags",
-        "collection",
-        "category",
-        "domain",
-        "url",
-        "notes",
-        "description",
-        "summary",
-        "kind",
-    ];
+    let fields = FIELDS.map(|(name, _)| name);
     let columns = fields.join(",");
     let projection = |source: &str| {
         fields
@@ -177,7 +193,7 @@ pub(super) fn index_fields(c: &Connection) -> R<()> {
       DROP TRIGGER IF EXISTS del;
       DROP TABLE IF EXISTS search_terms;
       DROP TABLE IF EXISTS idx;
-      CREATE VIRTUAL TABLE idx USING fts5({columns},tokenize='unicode61 remove_diacritics 2');
+      CREATE VIRTUAL TABLE idx USING fts5({columns},tokenize=\"unicode61 remove_diacritics 2 categories 'L* N* Co M*'\");
       CREATE VIRTUAL TABLE search_terms USING fts5vocab(idx,'row');
       INSERT INTO idx(idx,rank) VALUES('rank','bm25(8,6,4,4,3,2,4,1,2,1)');
       INSERT INTO idx(rowid,{columns}) SELECT id,{existing} FROM links;
@@ -188,6 +204,8 @@ pub(super) fn index_fields(c: &Connection) -> R<()> {
         INSERT OR REPLACE INTO idx(rowid,{columns}) VALUES(new.id,{new});
       END;
       CREATE TRIGGER del AFTER DELETE ON links BEGIN DELETE FROM idx WHERE rowid=old.id; END;
+      CREATE INDEX IF NOT EXISTS reader_links ON links(json_extract(data,'$.readerKey'))
+        WHERE json_extract(data,'$.readerKey') IS NOT NULL;
       PRAGMA user_version=5;"
     ))
     .map_err(err)
@@ -198,11 +216,49 @@ pub(super) fn index_fields(c: &Connection) -> R<()> {
 #[derive(Default)]
 struct Terms {
     ocr: Vec<String>,
+    colors: Vec<String>,
+    similar: Vec<i64>,
     text: String,
     fields: String,
     conditions: Vec<&'static str>,
     params: Vec<Value>,
 }
+impl Terms {
+    fn resolve_visual(&mut self, db: Option<&Connection>) -> R<()> {
+        // Visual search itself supplies no db here and has both tables.
+        let exists = |name: &str| match db {
+            None => Ok(true),
+            Some(c) => c.table_exists(None, name).map_err(err),
+        };
+        if !self.ocr.is_empty() {
+            if exists("visual_text")? {
+                self.conditions.push("links.note<>'private' AND links.id IN (SELECT rowid FROM visual_text WHERE visual_text MATCH ?)");
+                self.params.push(Value::Text(self.ocr.join(" AND ")));
+            } else {
+                self.conditions.push("0");
+            }
+        }
+        if self.colors.is_empty() && self.similar.is_empty() {
+            return Ok(());
+        }
+        if !exists("visual")? {
+            self.conditions.push("0");
+            return Ok(());
+        }
+        self.conditions.push("links.note<>'private'");
+        for color in &self.colors {
+            self.conditions
+                .push("links.id IN (SELECT id FROM visual WHERE stash_color(palette,?))");
+            self.params.push(Value::Text(color.clone()));
+        }
+        for id in &self.similar {
+            self.conditions.push("links.id IN (SELECT v.id FROM visual v JOIN visual src ON src.id=? JOIN links l ON l.id=src.id WHERE l.note<>'private' AND v.id<>src.id AND stash_alike(v.layout,src.layout))");
+            self.params.push(Value::Integer(*id));
+        }
+        Ok(())
+    }
+}
+
 // Similar titles are candidates for human review only. Keep distinct URLs,
 // notes and captures intact, including parameters such as video ids.
 const REPEATED_TITLE: &str =
@@ -267,6 +323,7 @@ pub async fn library_health() -> R<V> {
 // Durations already live in source facts. Register a query-only function so
 // older captures work without scanning or rewriting the library on upgrade.
 pub(super) fn register_search(c: &Connection) -> R<()> {
+    super::visual::register_filters(c)?;
     use rusqlite::functions::FunctionFlags;
     c.create_scalar_function(
         "stash_seconds",
@@ -422,21 +479,6 @@ fn lexical(text: &str) -> String {
         .join(" AND ")
 }
 
-impl Terms {
-    // Older libraries have no OCR table until a user opens visual search.
-    fn resolve_ocr(&mut self, db: Option<&Connection>) {
-        if self.ocr.is_empty() {
-            return;
-        }
-        if db.is_some_and(|c| !c.table_exists(None, "visual_text").unwrap_or(false)) {
-            self.conditions.push("0");
-        } else {
-            self.conditions.push("links.note<>'private' AND links.id IN (SELECT rowid FROM visual_text WHERE visual_text MATCH ?)");
-            self.params.push(Value::Text(self.ocr.join(" AND ")));
-        }
-    }
-}
-
 /// One smart collection rule as a condition on cards joined to links.
 pub(super) fn rule(c: &Connection, query: &str) -> R<(String, Vec<Value>)> {
     const FIELDS: [&str; 9] = [
@@ -466,7 +508,7 @@ pub(super) fn rule(c: &Connection, query: &str) -> R<(String, Vec<Value>)> {
     if field.is_some() && !found.text.is_empty() {
         return Err("Complete every rule.".into());
     }
-    found.resolve_ocr(Some(c));
+    found.resolve_visual(Some(c))?;
     let mut parts: Vec<_> = found.conditions.iter().map(|x| x.to_string()).collect();
     let term = [found.fields, text]
         .into_iter()
@@ -540,6 +582,16 @@ fn terms(query: &str) -> Terms {
                 out.params.push(Value::Text(value.into()));
                 continue;
             }
+            if name == "color" && !value.is_empty() {
+                out.colors.push(value.to_ascii_lowercase());
+                continue;
+            }
+            if name == "similar" {
+                if let Ok(id) = value.parse::<i64>() {
+                    out.similar.push(id);
+                    continue;
+                }
+            }
             if name == "ocr" && !keyword(value).is_empty() {
                 out.ocr.push(keyword(value));
                 continue;
@@ -588,34 +640,159 @@ fn one_edit(left: &[char], right: &[char]) -> bool {
     }
 }
 
-// Bound dictionary work and offer corrections without rewriting a user's query.
-fn suggestion(c: &Connection, query: &str) -> R<Option<String>> {
-    if !(4..=48).contains(&query.len()) || !query.chars().all(char::is_alphanumeric) {
-        return Ok(None);
+/// Tables beside the index that hold text of a link: screenshots and saved articles.
+fn has_rows(c: &Connection, table: &str) -> R<bool> {
+    // Older libraries have no OCR table until a user opens visual search.
+    if !c.table_exists(None, table).map_err(err)? {
+        return Ok(false);
     }
-    let input = query.to_lowercase();
-    let letters = input.chars().collect::<Vec<_>>();
-    let prefix = letters[0].to_string();
+    c.prepare_cached(&format!("SELECT EXISTS(SELECT 1 FROM {table})"))
+        .map_err(err)?
+        .query_row([], |r| r.get(0))
+        .map_err(err)
+}
+
+/// The free text of a query as an index expression, and the spelling it replaced.
+fn expand(c: &Connection, text: &str) -> R<(String, Option<(String, String)>)> {
+    // A read-only CLI can open a version-5 database before the desktop
+    // has upgraded its tokenizer and vocabulary.
+    if text.is_empty() || !c.table_exists(None, "search_terms").map_err(err)? {
+        return Ok((lexical(text), None));
+    }
+    let mut parts = vec![];
+    let mut fixed = None;
+    for word in text.split_whitespace() {
+        let exact = lexical(word);
+        // Only plain words are looked up, one correction per query.
+        if exact.is_empty() || !word.chars().all(|ch| ch.is_alphabetic() || mark(ch)) {
+            parts.push(exact);
+            continue;
+        }
+        let word = word.to_lowercase();
+        if word.chars().any(unspaced) {
+            let mut inner = containing(c, &word)?;
+            inner.insert(0, exact);
+            parts.push(format!("({})", inner.join(" OR ")));
+        } else if fixed.is_none() && word.chars().count() >= 4 && !known(c, &exact)? {
+            match correction(c, &word)? {
+                Some(near) => {
+                    parts.push(format!("({exact} OR \"{near}\")"));
+                    fixed = Some((word, near));
+                }
+                // A long verb stem can match related roles, e.g. painting and painter.
+                None if word.is_ascii() && word.len() >= 8 && word.ends_with("ing") => {
+                    parts.push(keyword(&word[..word.len() - 3]));
+                }
+                None => parts.push(exact),
+            }
+        } else {
+            parts.push(exact);
+        }
+    }
+    parts.retain(|part| !part.is_empty());
+    Ok((parts.join(" AND "), fixed))
+}
+
+/// Chinese, Japanese and Thai text has no spaces, so a word is often inside a longer token.
+fn unspaced(ch: char) -> bool {
+    matches!(ch, '\u{e00}'..='\u{eff}' | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{20000}'..='\u{323af}')
+}
+
+// Limit expansion when a short token occurs in many longer words.
+fn containing(c: &Connection, word: &str) -> R<Vec<String>> {
     let mut st = c
-        .prepare_cached("SELECT term,doc FROM search_terms WHERE term>=? AND term<? LIMIT 1500")
+        .prepare_cached(
+            "SELECT term FROM search_terms WHERE term>=char(0xe00) AND instr(term,?)>1 LIMIT 256",
+        )
         .map_err(err)?;
-    let mut rows = st
-        .query([&prefix, &format!("{prefix}\u{10ffff}")])
+    let rows = st
+        .query_map([word], |r| Ok(format!("\"{}\"", r.get::<_, String>(0)?)))
+        .map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
+}
+
+fn known(c: &Connection, term: &str) -> R<bool> {
+    for table in ["idx", "visual_text", "reader_fts"] {
+        if c.table_exists(None, table).map_err(err)?
+            && c.prepare_cached(&format!(
+                "SELECT EXISTS(SELECT 1 FROM {table} WHERE {table} MATCH ?)"
+            ))
+            .map_err(err)?
+            .query_row([term], |r| r.get(0))
+            .map_err(err)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The most common saved word within one edit.
+// Limit the scan to two starting letters. Probe an omitted Latin initial by exact lookup.
+fn correction(c: &Connection, input: &str) -> R<Option<String>> {
+    let letters = input.chars().collect::<Vec<_>>();
+    let mut st = c
+        .prepare_cached("SELECT term,doc FROM search_terms WHERE term>=? AND term<?")
         .map_err(err)?;
     let mut best = None;
     let mut highest = 0i64;
-    while let Some(row) = rows.next().map_err(err)? {
-        let word: String = row.get(0).map_err(err)?;
-        let count: i64 = row.get(1).map_err(err)?;
-        if count > highest
-            && word.len() <= 52
-            && one_edit(&letters, &word.chars().collect::<Vec<_>>())
-        {
-            best = Some(word);
-            highest = count;
+    let mut alternate = None;
+    for first in &letters[..2] {
+        let mut rows = st
+            .query([first.to_string(), format!("{first}\u{10ffff}")])
+            .map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let word = row.get_ref(0).map_err(err)?.as_str().map_err(err)?;
+            // One letter takes at most four bytes.
+            if word.len().abs_diff(input.len()) > 4 {
+                continue;
+            }
+            let candidate = word.chars().collect::<Vec<_>>();
+            let count: i64 = row.get(1).map_err(err)?;
+            if !one_edit(&letters, &candidate) {
+                // Allow a pair of adjacent mistakes only inside long words
+                // with a strong shared prefix and suffix.
+                if letters.len() >= 8 && candidate.len() >= 8 && letters[..4] == candidate[..4] {
+                    let start = letters
+                        .iter()
+                        .zip(&candidate)
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    let end = letters
+                        .iter()
+                        .rev()
+                        .zip(candidate.iter().rev())
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    if end > 0
+                        && start + end + 2 >= letters.len().max(candidate.len())
+                        && alternate.as_ref().is_none_or(|(n, _)| count > *n)
+                    {
+                        alternate = Some((count, word.to_owned()));
+                    }
+                }
+                continue;
+            }
+            if count > highest {
+                best = Some(word.to_owned());
+                highest = count;
+            }
         }
     }
-    Ok(best)
+    if best.is_none() && input.is_ascii() {
+        let mut lookup = c
+            .prepare_cached("SELECT coalesce(max(doc),0) FROM search_terms WHERE term=?")
+            .map_err(err)?;
+        for initial in 'a'..='z' {
+            let candidate = format!("{initial}{input}");
+            let count: i64 = lookup.query_row([&candidate], |r| r.get(0)).map_err(err)?;
+            if count > highest {
+                highest = count;
+                best = Some(candidate);
+            }
+        }
+    }
+    Ok(best.or_else(|| alternate.map(|(_, word)| word)))
 }
 
 fn fuse(mut semantic: Vec<Hit>, lexical: Vec<Hit>) -> Vec<Hit> {
@@ -637,7 +814,6 @@ fn fuse(mut semantic: Vec<Hit>, lexical: Vec<Hit>) -> Vec<Hit> {
             .total_cmp(&scores[&a.id])
             .then(b.id.cmp(&a.id))
     });
-    semantic.truncate(30);
     semantic
 }
 
@@ -710,7 +886,7 @@ DROP INDEX favorites;
 PRAGMA user_version=2;
 "#;
 
-#[derive(serde::Deserialize, Default)]
+#[derive(serde::Deserialize, Default, Clone)]
 pub struct Request {
     query: String,
     semantic: bool,
@@ -728,6 +904,8 @@ pub struct Request {
     preferred: Vec<i64>,
     cursor: Option<(String, i64)>,
     known: Vec<(i64, i64)>,
+    /// How many of the known cards came from keyword pages, without similar ones.
+    loaded: Option<usize>,
     selected: Option<i64>,
 }
 
@@ -737,7 +915,7 @@ impl Request {
         if self.semantic {
             return Err("Similar results are always loaded. Select them as cards.".into());
         }
-        let matches = Matches::new(c, self);
+        let matches = Matches::new(c, self)?;
         Ok((matches.from, matches.args))
     }
 }
@@ -823,18 +1001,22 @@ struct Matches {
     from: String,
     args: Vec<Value>,
     order: String,
+    /// Expressions for the index, and for the free text alone.
+    term: String,
+    text: String,
+    fixed: Option<(String, String)>,
 }
 impl Matches {
-    fn new(c: &Connection, req: &Request) -> Self {
+    fn new(c: &Connection, req: &Request) -> R<Self> {
         Self::from_cards(req, "FROM cards", Some(c))
     }
 
-    fn from_cards(req: &Request, source: &str, db: Option<&Connection>) -> Self {
+    fn from_cards(req: &Request, source: &str, db: Option<&Connection>) -> R<Self> {
         let mut args = Vec::new();
         let mut from = String::from(source);
         let mut filters = vec!["1"];
         let mut found = terms(&req.query);
-        found.resolve_ocr(db);
+        found.resolve_visual(db)?;
         let Terms {
             text,
             fields: constraints,
@@ -847,23 +1029,54 @@ impl Matches {
             db.and_then(|c| crate::collections::clause(c, id).ok())
                 .unwrap_or_else(|| ("0".into(), vec![]))
         });
-        let term = [
-            constraints,
-            if req.semantic {
-                String::new()
-            } else {
-                lexical(&text)
-            },
-        ]
-        .into_iter()
-        .filter(|t| !t.is_empty())
-        .collect::<Vec<_>>()
-        .join(" AND ");
+        let (text, fixed) = match db {
+            _ if req.semantic => Default::default(),
+            Some(c) => expand(c, &text)?,
+            None => (lexical(&text), None),
+        };
+        let term = [constraints.as_str(), &text]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" AND ");
         let mut order = String::from("0.0");
-        if !term.is_empty() {
+        let mut sources = vec!["SELECT rowid AS id,rank FROM idx WHERE idx MATCH ?"];
+        if let Some(c) = db.filter(|_| !text.is_empty()) {
+            // Matches in saved fields outrank screenshots and article copies.
+            if has_rows(c, "visual_text")? {
+                sources.push("SELECT v.rowid,v.rank*1e-9 FROM visual_text v JOIN links l ON l.id=v.rowid WHERE v.visual_text MATCH ? AND l.note<>'private'");
+            }
+            if has_rows(c, "reader_versions")? {
+                sources.push("SELECT l.id,f.rank*1e-12 FROM reader_fts f JOIN reader_versions v ON v.id=f.rowid JOIN links l ON json_extract(l.data,'$.readerKey')=v.owner WHERE f.reader_fts MATCH ?");
+            }
+        }
+        if sources.len() > 1 {
+            // A word in the title and another in a saved article can satisfy
+            // the same query. Deduplicate repeated words across versions.
+            let parts: Vec<_> = text.split(" AND ").collect();
+            let parts = if parts.len() <= 12 {
+                parts
+            } else {
+                vec![text.as_str()]
+            };
+            let union = sources.join(" UNION ALL ");
+            let mut selects = vec![];
+            for (n, part) in parts.iter().enumerate() {
+                selects.push(format!(
+                    "SELECT id,min(rank) AS score,{n} AS part FROM ({union}) GROUP BY id"
+                ));
+                args.extend((0..sources.len()).map(|_| Value::Text(part.to_string())));
+            }
+            from.push_str(&format!(" JOIN (SELECT id AS rowid,sum(score) AS rank FROM ({}) GROUP BY id HAVING count(*)={}) idx ON idx.rowid=cards.id",selects.join(" UNION ALL "),parts.len()));
+            if !constraints.is_empty() {
+                filters.push("cards.id IN (SELECT rowid FROM idx WHERE idx MATCH ?)");
+                args.push(Value::Text(constraints));
+            }
+            order = "idx.rank".into();
+        } else if !term.is_empty() {
             from.push_str(" JOIN idx ON idx.rowid=cards.id");
             filters.push("idx MATCH ?");
-            args.push(Value::Text(term));
+            args.push(Value::Text(term.clone()));
             order = "idx.rank".into();
         }
         if !conditions.is_empty() || req.shuffle.is_some() || smart.is_some() {
@@ -904,29 +1117,38 @@ impl Matches {
             from.push_str(&format!(" AND {clause}"));
             args.extend(values);
         }
-        Self { from, args, order }
+        Ok(Self {
+            from,
+            args,
+            order,
+            term,
+            text,
+            fixed,
+        })
     }
 
-    fn window(mut self, c: &Connection, req: &Request, limit: usize) -> R<(usize, Vec<Hit>)> {
+    fn window(&self, c: &Connection, req: &Request, limit: usize) -> R<(usize, Vec<Hit>)> {
+        let (mut from, mut args, mut order) =
+            (self.from.clone(), self.args.clone(), self.order.clone());
         let total = c
             .query_row(
-                &format!("SELECT count(*) {}", self.from),
-                params_from_iter(&self.args),
+                &format!("SELECT count(*) {}", from),
+                params_from_iter(&args),
                 |r| r.get::<_, i64>(0),
             )
             .map_err(err)?;
-        if self.order == "idx.rank" && !req.preferred.is_empty() {
+        if order == "idx.rank" && !req.preferred.is_empty() {
             // The score is the first expression with a parameter in SELECT.
             // Reuse ?1 in the cursor and ORDER BY. Membership never changes
             // counts or multiplies matches, even for duplicate visit IDs.
-            self.args.insert(
+            args.insert(
                 0,
                 Value::Text(json!(&req.preferred[..req.preferred.len().min(256)]).to_string()),
             );
             // FTS5 returns negative rank, with smaller values first.
-            self.order = "(idx.rank * CASE WHEN cards.id IN (SELECT value FROM json_each(?1)) THEN 1.15 ELSE 1.0 END)".into();
+            order = "(idx.rank * CASE WHEN cards.id IN (SELECT value FROM json_each(?1)) THEN 1.15 ELSE 1.0 END)".into();
         }
-        let order = &self.order;
+        let order = &order;
         let sorting = if order == "0.0" {
             "cards.id DESC".into()
         } else {
@@ -934,23 +1156,22 @@ impl Matches {
         };
         if let Some((key, id)) = &req.cursor {
             if order == "0.0" {
-                self.from.push_str(" AND cards.id<?");
+                from.push_str(" AND cards.id<?");
             } else {
                 let key = key.parse::<f64>().map_err(err)?;
-                self.from
-                    .push_str(&format!(" AND ({order}>? OR ({order}=? AND cards.id<?))"));
-                self.args.extend([Value::Real(key), Value::Real(key)]);
+                from.push_str(&format!(" AND ({order}>? OR ({order}=? AND cards.id<?))"));
+                args.extend([Value::Real(key), Value::Real(key)]);
             }
-            self.args.push(Value::Integer(*id));
+            args.push(Value::Integer(*id));
         }
         let sql = format!(
             "SELECT cards.id,revision,{order} {} ORDER BY {sorting} LIMIT ?",
-            self.from
+            from
         );
-        self.args.push(Value::Integer(limit as i64));
+        args.push(Value::Integer(limit as i64));
         let mut st = c.prepare_cached(&sql).map_err(err)?;
         let hits = st
-            .query_map(params_from_iter(self.args), |r| {
+            .query_map(params_from_iter(args), |r| {
                 Ok(Hit {
                     id: r.get(0)?,
                     revision: r.get(1)?,
@@ -961,6 +1182,25 @@ impl Matches {
             .collect::<Result<_, _>>()
             .map_err(err)?;
         Ok((total as usize, hits))
+    }
+
+    /// How many of these hits the filters and words also match.
+    fn count(&self, c: &Connection, hits: &[Hit]) -> R<usize> {
+        if hits.is_empty() {
+            return Ok(0);
+        }
+        let ids = json!(hits.iter().map(|h| h.id).collect::<Vec<_>>());
+        let mut args = self.args.clone();
+        args.push(Value::Text(ids.to_string()));
+        c.query_row(
+            &format!(
+                "SELECT count(*) {} AND cards.id IN (SELECT value FROM json_each(?))",
+                self.from
+            ),
+            params_from_iter(args),
+            |r| Ok(r.get::<_, i64>(0)? as usize),
+        )
+        .map_err(err)
     }
 
     fn vectors(&self) -> String {
@@ -1003,7 +1243,7 @@ struct Hit {
     key: f64,
 }
 
-pub(super) fn visual_filter(query: &str) -> (String, Vec<Value>) {
+pub(super) fn visual_filter(query: &str) -> R<(String, Vec<Value>)> {
     let matches = Matches::from_cards(
         &Request {
             query: query.into(),
@@ -1011,8 +1251,8 @@ pub(super) fn visual_filter(query: &str) -> (String, Vec<Value>) {
         },
         "FROM cards JOIN visual v ON v.id=cards.id",
         None,
-    );
-    (matches.from, matches.args)
+    )?;
+    Ok((matches.from, matches.args))
 }
 
 pub(super) fn card(c: &Connection, id: i64, ai: bool) -> R<Option<V>> {
@@ -1201,7 +1441,7 @@ pub(super) fn cli_search(c: &Connection, query: &str, limit: usize) -> R<V> {
         query: query.into(),
         ..Default::default()
     };
-    let (total, hits) = Matches::new(&tx, &req).window(&tx, &req, limit)?;
+    let (total, hits) = Matches::new(&tx, &req)?.window(&tx, &req, limit)?;
     let mut items = Vec::with_capacity(hits.len());
     for hit in hits {
         let item = super::read(&tx, hit.id)?;
@@ -1221,7 +1461,7 @@ fn quick_hits(c: &Connection, query: &str) -> R<Vec<V>> {
             query: query.into(),
             ..Default::default()
         },
-    );
+    )?;
     let order = if parts.order == "0.0" {
         "cards.id DESC"
     } else {
@@ -1422,63 +1662,106 @@ pub async fn research(ids: Vec<i64>, question: String, generate: bool) -> R<V> {
     .await
     .map_err(err)?
 }
-fn evidence_term(query: &str) -> String {
-    let parsed = terms(query);
-    [parsed.fields, lexical(&parsed.text)]
-        .into_iter()
-        .filter(|v| !v.is_empty())
-        .collect::<Vec<_>>()
-        .join(" AND ")
-}
-
-fn evidence(c: &Connection, id: i64, term: &str) -> R<Option<String>> {
+/// Which fields matched, then an excerpt with two highlight delimiters. Plain text, never HTML.
+fn evidence(c: &Connection, id: i64, matches: &Matches, ocr: &str) -> R<Option<String>> {
     use rusqlite::OptionalExtension;
-    // Emit plain text and two highlight delimiters. Never return HTML.
-    let mut st = c
-        .prepare_cached(
-            "SELECT snippet(idx,-1,char(2),char(3),'…',16) FROM idx WHERE rowid=? AND idx MATCH ?",
-        )
-        .map_err(err)?;
-    st.query_row(rusqlite::params![id, term], |r| r.get::<_, String>(0))
-        .optional()
-        .map(|value| value.map(|text| text.chars().take(480).collect()))
-        .map_err(err)
+    let short = |text: String| text.chars().take(480).collect::<String>();
+    if !matches.term.is_empty() && ocr.is_empty() {
+        let marks: String = (0..FIELDS.len())
+            .map(|i| format!(",instr(highlight(idx,{i},char(2),''),char(2))>0"))
+            .collect();
+        let found = c
+            .prepare_cached(&format!("SELECT snippet(idx,-1,char(2),char(3),'…',16){marks} FROM idx WHERE rowid=? AND idx MATCH ?"))
+            .map_err(err)?
+            .query_row(rusqlite::params![id, matches.term], |r| {
+                let mut names = vec![];
+                for (i, (_, label)) in FIELDS.iter().enumerate() {
+                    if r.get::<_, Option<bool>>(i + 1)? == Some(true) {
+                        names.push(*label);
+                    }
+                }
+                Ok(format!("{} · {}", names.join(", "), short(r.get(0)?)))
+            })
+            .optional()
+            .map_err(err)?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    let any = matches.text.replace(" AND ", " OR ");
+    let screenshot = "(SELECT id FROM links WHERE id=? AND note<>'private')";
+    for (label, table, rows, text) in [
+        ("Screenshot", "visual_text", screenshot, ocr),
+        ("Screenshot", "visual_text", screenshot, &any),
+        ("Saved article", "reader_fts", "(SELECT v.id FROM reader_versions v JOIN links l ON v.owner=json_extract(l.data,'$.readerKey') WHERE l.id=?)", &any),
+    ] {
+        if text.is_empty() || !c.table_exists(None, table).map_err(err)? {
+            continue;
+        }
+        let found = c
+            .prepare_cached(&format!("SELECT snippet({table},0,char(2),char(3),'…',16) FROM {table} WHERE rowid IN {rows} AND {table} MATCH ? ORDER BY rowid DESC LIMIT 1"))
+            .map_err(err)?
+            .query_row(rusqlite::params![id, text], |r| r.get(0))
+            .optional()
+            .map_err(err)?;
+        if let Some(text) = found {
+            return Ok(Some(format!("{label} · {}", short(text))));
+        }
+    }
+    Ok(None)
 }
 
 fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
     let tx = c.unchecked_transaction().map_err(err)?;
-    let matches = Matches::new(&tx, req);
     let limit = if req.cursor.is_some() {
         PAGE
     } else {
-        req.known.len().max(PAGE).div_ceil(PAGE) * PAGE
+        let loaded = req.loaded.unwrap_or(req.known.len()).min(req.known.len());
+        loaded.max(PAGE).div_ceil(PAGE) * PAGE
     };
-    let (total, hits) = if vector.is_empty() {
-        matches.window(&tx, req, limit)?
+    let exact = Request {
+        semantic: false,
+        ..req.clone()
+    };
+    let matches = Matches::new(&tx, &exact)?;
+    let mut similar = if vector.is_empty() {
+        vec![]
     } else {
-        let (_, semantic) = matches.nearest(&tx, vector)?;
-        if req.semantic && !keyword(&terms(&req.query).text).is_empty() {
-            let exact = Request {
-                query: req.query.clone(),
-                kind: req.kind.clone(),
-                favorites: req.favorites,
-                group: req.group.clone(),
-                project: req.project.clone(),
-                smart: req.smart,
-                shuffle: req.shuffle,
-                discovery: req.discovery.clone(),
-                preferred: req.preferred.clone(),
-                ..Default::default()
-            };
-            let (_, lexical) = Matches::new(&tx, &exact).window(&tx, &exact, 30)?;
-            let hits = fuse(semantic, lexical);
-            (hits.len(), hits)
-        } else {
-            (semantic.len(), semantic)
-        }
+        Matches::new(&tx, req)?.nearest(&tx, vector)?.1
     };
+    // With BGE, even a nonsense query has nearest neighbours. A single
+    // word gives the model less context, so require a stronger score.
+    if req.semantic && !matches.text.is_empty() {
+        let floor = if terms(&req.query).text.split_whitespace().count() == 1 {
+            0.70
+        } else {
+            0.55
+        };
+        similar.retain(|hit| -hit.key >= floor);
+    }
+    let (total, hits, cursor, loaded) =
+        if req.semantic && matches.text.is_empty() || !req.semantic && !vector.is_empty() {
+            (similar.len(), similar, None, 0)
+        } else {
+            // Similar cards join the first page. Later pages continue the keyword order.
+            let extra = similar.len() - matches.count(&tx, &similar)?;
+            let (total, hits) = matches.window(&tx, req, limit)?;
+            let cursor = hits.last().map(|h| (h.key.to_string(), h.id));
+            let loaded = hits.len();
+            let hits = if req.cursor.is_some() {
+                // Semantic hits already appeared on page one. Advance the
+                // cursor over them, but never send duplicate cards.
+                hits.into_iter()
+                    .filter(|h| !similar.iter().any(|s| s.id == h.id))
+                    .collect()
+            } else if similar.is_empty() {
+                hits
+            } else {
+                fuse(similar, hits)
+            };
+            (total + extra, hits, cursor, loaded)
+        };
     let known: HashMap<_, _> = req.known.iter().copied().collect();
-    let term = evidence_term(&req.query);
     let ocr = terms(&req.query).ocr.join(" AND ");
     let mut changed = vec![];
     let mut ids = vec![];
@@ -1486,15 +1769,7 @@ fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
         ids.push(hit.id);
         if known.get(&hit.id) != Some(&(hit.revision * 2 + i64::from(ai))) {
             let mut row = card(&tx, hit.id, ai)?.ok_or("Missing card")?;
-            if !ocr.is_empty() {
-                let snippet:String=tx.query_row("SELECT snippet(visual_text,0,char(2),char(3),'…',16) FROM visual_text WHERE rowid=? AND visual_text MATCH ?",rusqlite::params![hit.id,ocr],|r|r.get(0)).map_err(err)?;
-                row["evidence"] = json!(format!(
-                    "Screenshot · {}",
-                    snippet.chars().take(480).collect::<String>()
-                ));
-            } else if !term.is_empty() {
-                row["evidence"] = json!(evidence(&tx, hit.id, &term)?);
-            }
+            row["evidence"] = json!(evidence(&tx, hit.id, &matches, &ocr)?);
             changed.push(row);
         }
     }
@@ -1502,7 +1777,6 @@ fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
         Some(id) if !ids.contains(&id) => card(&tx, id, ai)?,
         _ => None,
     };
-    let cursor = hits.last().map(|h| (h.key.to_string(), h.id));
     let retry: i64 = tx
         .query_row(
             "SELECT count(*) FROM cards WHERE retry BETWEEN 1 AND ?",
@@ -1513,13 +1787,13 @@ fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
     let size: i64 = tx
         .query_row("SELECT count(*) FROM cards", [], |r| r.get(0))
         .map_err(err)?;
-    let suggest = if total == 0 {
-        suggestion(&tx, &req.query)?
-    } else {
-        None
-    };
+    let suggest = matches.fixed.as_ref().map(|(word, near)| {
+        let words = req.query.split_whitespace();
+        let fixed = words.map(|w| if w.to_lowercase() == *word { near } else { w });
+        fixed.collect::<Vec<_>>().join(" ")
+    });
     Ok(
-        json!({"suggest":suggest,"combined":!vector.is_empty(),"ids":ids,"changed":changed,"selected":selected,"cursor":cursor,"total":total,"size":size,"retry":retry,"groups":groups(&tx)?}),
+        json!({"suggest":suggest,"combined":!vector.is_empty(),"ids":ids,"changed":changed,"selected":selected,"cursor":cursor,"loaded":loaded,"total":total,"size":size,"retry":retry,"groups":groups(&tx)?}),
     )
 }
 
@@ -1635,6 +1909,83 @@ mod tests {
         assert_eq!(load(&c, &req)["total"], 0);
     }
     #[test]
+    fn indexed_visual_filters_are_optional_and_exclude_private_previews() {
+        let c = fixture(4);
+        let ids = |q: &str| {
+            load(
+                &c,
+                &Request {
+                    query: q.into(),
+                    ..Default::default()
+                },
+            )["ids"]
+                .clone()
+        };
+        assert_eq!(ids("color:blue"), json!([]));
+        assert!(!c.table_exists(None, "visual").unwrap());
+        c.execute_batch(
+            "CREATE TABLE visual(id INTEGER PRIMARY KEY, layout BLOB,palette BLOB);
+            INSERT INTO visual VALUES(1,zeroblob(48),x'0000ff'),(2,zeroblob(48),x'ffffff0000ff'),
+            (3,zeroblob(48),x'0000ff'),(4,zeroblob(48),x'ff0000');
+            UPDATE links SET note='private' WHERE id=3;",
+        )
+        .unwrap();
+        c.execute("UPDATE visual SET layout=? WHERE id=4", [vec![255u8; 48]])
+            .unwrap();
+        assert_eq!(ids("test color:Blue"), json!([2, 1]));
+        assert_eq!(ids("similar:1 color:blue"), json!([2]));
+        assert_eq!(ids("similar:3"), json!([]));
+        assert_eq!(ids("similar:4"), json!([]));
+        assert_eq!(ids("color:red"), json!([4]));
+    }
+
+    #[test]
+    fn private_screenshot_text_stays_out_of_plain_search_and_similar_snippets() {
+        let c = fixture(2);
+        c.execute_batch(
+            "CREATE VIRTUAL TABLE visual_text USING fts5(body);
+            INSERT INTO visual_text(rowid,body) VALUES(1,'sensitive text'), (2,'public text');
+            UPDATE links SET note='private', vec=x'0000803f' WHERE id=1;",
+        )
+        .unwrap();
+        let mut req = Request {
+            query: "sensitive".into(),
+            ..Default::default()
+        };
+        assert_eq!(load(&c, &req)["total"], 0);
+        assert!(super::quick_hits(&c, "sensitive").unwrap().is_empty());
+        req.semantic = true;
+        let page = read_page(&c, &req, &[1.], false).unwrap();
+        assert_eq!(page["ids"], json!([1]));
+        assert_eq!(page["changed"][0]["evidence"], V::Null);
+        req.query = "card public".into();
+        let page = load(&c, &req);
+        assert_eq!(page["ids"], json!([2]));
+        assert!(page["changed"][0]["evidence"]
+            .as_str()
+            .unwrap()
+            .contains("Screenshot"));
+    }
+
+    #[test]
+    fn older_field_index_upgrades_without_changing_schema_version() {
+        let c = fixture(2);
+        c.execute_batch("DROP TABLE search_terms; DROP TABLE idx;
+            CREATE VIRTUAL TABLE idx USING fts5(title,tags,collection,category,domain,url,notes,description,summary,kind);
+            INSERT INTO idx(rowid,title) SELECT id,json_extract(data,'$.title') FROM links;").unwrap();
+        assert!(!super::index_current(&c).unwrap());
+        assert_eq!(super::cli_search(&c, "test", 5).unwrap()["total"], 2);
+        assert_eq!(super::cli_search(&c, "tset", 5).unwrap()["total"], 0);
+        let c = init(c).unwrap();
+        assert!(super::index_current(&c).unwrap());
+        assert_eq!(schema_version(&c).unwrap(), 5);
+        assert_eq!(super::cli_search(&c, "tset", 5).unwrap()["total"], 2);
+        c.execute_batch("UPDATE links SET data=json_set(data,'$.title','বাংলা') WHERE id=2")
+            .unwrap();
+        assert_eq!(super::cli_search(&c, "বাংলা", 5).unwrap()["total"], 1);
+    }
+
+    #[test]
     fn upgrade_existing_cards_once() {
         let c = fixture(3);
         c.execute_batch(
@@ -1696,7 +2047,7 @@ mod tests {
                 ..Default::default()
             },
         ] {
-            let matches = super::Matches::new(&c, &req);
+            let matches = super::Matches::new(&c, &req).unwrap();
             let plan = c
                 .prepare(&format!("EXPLAIN QUERY PLAN {}", matches.vectors()))
                 .unwrap()
@@ -2045,10 +2396,14 @@ mod tests {
             let snippet = page["changed"][0]["evidence"].as_str().unwrap();
             assert!(snippet.contains('\u{2}') && snippet.contains('\u{3}'));
         }
-        assert!(super::evidence(&c, 1, &super::evidence_term("missing"))
-            .unwrap()
-            .is_none());
-        assert!(super::evidence_term("has:notes before:2020-01-01").is_empty());
+        let page = load(
+            &c,
+            &Request {
+                query: "has:notes".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(page["changed"][0]["evidence"], V::Null);
     }
     #[test]
     fn quick_results_are_bounded() {
@@ -2233,6 +2588,337 @@ mod tests {
         assert!(both["ids"].as_array().unwrap().contains(&json!(6)));
     }
 
+    // title, description, notes, tags, screenshot text, saved article text
+    const SAVED: [[&str; 6]; 28] = [
+        [
+            "Café tutorial",
+            "Brew espresso at home",
+            "",
+            "coffee",
+            "",
+            "",
+        ],
+        [
+            "Growing orchids indoors",
+            "Light and watering for beginners",
+            "",
+            "plants",
+            "",
+            "",
+        ],
+        [
+            "Kubernetes the hard way",
+            "Bootstrap a cluster by hand",
+            "",
+            "devops",
+            "",
+            "",
+        ],
+        [
+            "Docker networking explained",
+            "Bridge, host and overlay networks",
+            "",
+            "devops",
+            "",
+            "",
+        ],
+        [
+            "Postgres index internals",
+            "How B-trees store rows",
+            "",
+            "database",
+            "",
+            "",
+        ],
+        [
+            "Typography for screens",
+            "Choosing readable fonts",
+            "",
+            "design",
+            "",
+            "",
+        ],
+        [
+            "A field guide to sourdough",
+            "Starter, hydration and baking",
+            "",
+            "baking",
+            "",
+            "",
+        ],
+        [
+            "Budget travel in Japan",
+            "Trains, hostels and food",
+            "Ask Mina about rail passes",
+            "travel",
+            "",
+            "",
+        ],
+        [
+            "Color theory basics",
+            "Hue, contrast and harmony",
+            "",
+            "design",
+            "",
+            "",
+        ],
+        [
+            "Portrait photography lighting",
+            "Soft light with one lamp",
+            "",
+            "camera",
+            "",
+            "",
+        ],
+        [
+            "Stripe dashboard",
+            "Payments overview",
+            "",
+            "work",
+            "Unpaid invoice 4471 Northwind Traders",
+            "",
+        ],
+        [
+            "Conference schedule",
+            "Talks and rooms",
+            "",
+            "events",
+            "Keynote by Priya Raman in Hall B",
+            "",
+        ],
+        [
+            "Long read on batteries",
+            "Energy storage",
+            "",
+            "science",
+            "",
+            "Sodium cells avoid lithium and cobalt, and tolerate freezing weather.",
+        ],
+        [
+            "Interview with a beekeeper",
+            "Life on a small farm",
+            "",
+            "nature",
+            "",
+            "The colony swarmed twice before the queen settled in the new hive.",
+        ],
+        ["বাংলা ভাষার ইতিহাস", "ভাষা আন্দোলন", "", "ইতিহাস", "", ""],
+        ["বাংলাদেশের গ্রন্থাগার", "বই ও পাঠক", "", "বই", "", ""],
+        ["ঢাকার রান্না", "বিরিয়ানি ও ভর্তা", "", "খাবার", "", ""],
+        ["বালির ঘর", "সমুদ্রের ধারে", "", "ভ্রমণ", "", ""],
+        ["東京写真散歩", "夜景の撮り方", "", "旅行", "", ""],
+        ["京都の庭園", "静かな寺", "", "旅行", "", ""],
+        [
+            "Дизайн интерфейсов",
+            "Сетка и отступы",
+            "",
+            "дизайн",
+            "",
+            "",
+        ],
+        [
+            "Recetas de otoño",
+            "Sopa de calabaza y jalapeño",
+            "",
+            "cocina",
+            "",
+            "",
+        ],
+        ["हिन्दी व्याकरण", "संज्ञा और क्रिया", "", "भाषा", "", ""],
+        ["تعلم الطبخ", "وصفات سهلة", "", "طعام", "", ""],
+        [
+            "Mechanical keyboard switches",
+            "Linear, tactile and clicky",
+            "",
+            "hardware",
+            "",
+            "",
+        ],
+        [
+            "Running a first marathon",
+            "Sixteen week training plan",
+            "",
+            "fitness",
+            "",
+            "",
+        ],
+        [
+            "Meditation for sleep",
+            "Ten minute breathing exercises",
+            "",
+            "health",
+            "",
+            "",
+        ],
+        [
+            "Tax checklist for freelancers",
+            "Receipts, deadlines and deductions",
+            "",
+            "money",
+            "",
+            "",
+        ],
+    ];
+    // group, query, wanted links by position in SAVED. An empty list wants no result.
+    const LABELS: [(&str, &str, &[i64]); 48] = [
+        ("exact", "cafe", &[1]),
+        ("exact", "orchids", &[2]),
+        ("exact", "docker networks", &[4]),
+        ("exact", "rail passes", &[8]),
+        ("exact", "tag:design contrast", &[9]),
+        ("exact", "devops", &[3, 4]),
+        ("typo", "orhcids", &[2]),
+        ("typo", "kuberntes", &[3]),
+        ("typo", "typografy", &[6]),
+        ("typo", "soudough", &[7]),
+        ("typo", "docker netwroking", &[4]),
+        ("typo", "marathn training", &[26]),
+        ("typo", "tag:design tehory", &[9]),
+        ("typo", "keyborad switches", &[25]),
+        ("typo", "ypography", &[6]),
+        ("typo", "রান্ণা", &[17]),
+        ("typo", "дизйан", &[21]),
+        ("synonym", "~walkthrough", &[1, 7]),
+        ("synonym", "~colour", &[9]),
+        ("synonym", "~guide baking", &[7]),
+        ("screenshot", "northwind", &[11]),
+        ("screenshot", "unpaid invoice", &[11]),
+        ("screenshot", "priya raman", &[12]),
+        ("screenshot", "type:website keynote", &[12]),
+        ("article", "sodium lithium", &[13]),
+        ("article", "beekeeping swarmed", &[14]),
+        ("article", "queen hive", &[14]),
+        ("article", "tag:science cobalt", &[13]),
+        ("multilingual", "বাংলা", &[15, 16]),
+        ("multilingual", "গ্রন্থাগার", &[16]),
+        ("multilingual", "ইতিহাস", &[15]),
+        ("multilingual", "ভর্তা", &[17]),
+        ("multilingual", "東京", &[19]),
+        ("multilingual", "写真", &[19]),
+        ("multilingual", "庭園", &[20]),
+        ("multilingual", "дизайн", &[21]),
+        ("multilingual", "jalapeno", &[22]),
+        ("multilingual", "व्याकरण", &[23]),
+        ("multilingual", "الطبخ", &[24]),
+        ("spurious", "manualTopic", &[]),
+        ("spurious", "previewAttempt", &[]),
+        ("spurious", "favorite", &[]),
+        ("spurious", "readerKey", &[]),
+        ("meaning", "container orchestration", &[3, 4]),
+        ("meaning", "how to bake bread", &[7]),
+        ("meaning", "cannot fall asleep", &[27]),
+        ("meaning", "prepare for a long race", &[26]),
+        ("meaning", "speed up slow sql queries", &[5]),
+    ];
+
+    fn labeled_library() -> Connection {
+        let c = init(Connection::open_in_memory().unwrap()).unwrap();
+        c.execute_batch("CREATE VIRTUAL TABLE visual_text USING fts5(body, tokenize='unicode61 remove_diacritics 2');").unwrap();
+        for (i, [title, description, notes, tags, screen, article]) in SAVED.iter().enumerate() {
+            let id = i as i64 + 1;
+            save(&c, json!({"url":format!("example.org/{id}"),"title":title})).unwrap();
+            c.execute(
+                "UPDATE links SET stage=2,data=json_set(data,'$.description',?,'$.notes',?,'$.tags',?) WHERE id=?",
+                rusqlite::params![description, notes, tags, id],
+            )
+            .unwrap();
+            if !screen.is_empty() {
+                c.execute(
+                    "INSERT INTO visual_text(rowid,body) VALUES(?,?)",
+                    rusqlite::params![id, screen],
+                )
+                .unwrap();
+            }
+            if !article.is_empty() {
+                c.execute(
+                    "UPDATE links SET data=json_set(data,'$.readerKey','copy'||id) WHERE id=?",
+                    [id],
+                )
+                .unwrap();
+                c.execute(
+                    "INSERT INTO reader_versions(owner,captured,body) VALUES('copy'||?,1,?)",
+                    rusqlite::params![id, article],
+                )
+                .unwrap();
+            }
+        }
+        c
+    }
+
+    /// Prints and returns recall at 10 and mean reciprocal rank for every group.
+    /// A query that wants nothing scores one when it finds nothing.
+    fn relevance(
+        c: &Connection,
+        vector: impl Fn(&str) -> Vec<f32>,
+    ) -> std::collections::BTreeMap<&'static str, (f64, f64)> {
+        let mut groups = std::collections::BTreeMap::<_, Vec<(f64, f64)>>::new();
+        for (group, query, wanted) in LABELS {
+            let vector = vector(query);
+            let req = Request {
+                query: query.into(),
+                semantic: !vector.is_empty(),
+                ..Default::default()
+            };
+            let page = read_page(c, &req, &vector, false).unwrap();
+            let ids: Vec<i64> = serde_json::from_value(page["ids"].clone()).unwrap();
+            let score = if wanted.is_empty() {
+                let none = f64::from(ids.is_empty());
+                (none, none)
+            } else {
+                let top = &ids[..ids.len().min(10)];
+                let found = top.iter().filter(|id| wanted.contains(id)).count();
+                let first = top.iter().position(|id| wanted.contains(id));
+                (
+                    found as f64 / wanted.len() as f64,
+                    first.map_or(0., |i| 1. / (i + 1) as f64),
+                )
+            };
+            if score != (1., 1.) {
+                println!("  {group}: {query} found {ids:?}, wanted {wanted:?}");
+            }
+            groups.entry(group).or_default().push(score);
+        }
+        groups
+            .into_iter()
+            .map(|(group, scores)| {
+                let n = scores.len() as f64;
+                let mean = (
+                    scores.iter().map(|s| s.0).sum::<f64>() / n,
+                    scores.iter().map(|s| s.1).sum::<f64>() / n,
+                );
+                println!(
+                    "{group}, {n} queries: recall@10 {:.2}, MRR {:.2}",
+                    mean.0, mean.1
+                );
+                (group, mean)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn labeled_relevance() {
+        let scores = relevance(&labeled_library(), |_| vec![]);
+        for (group, score) in scores {
+            if group != "meaning" {
+                assert!(score.0 >= 0.9 && score.1 >= 0.9, "{group}: {score:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires bge.gguf in STASH_TEST_DATA and llama-embedding"]
+    fn labeled_relevance_with_meaning() {
+        let mut c = labeled_library();
+        for _ in 0..SAVED.len().div_ceil(8) {
+            crate::batch_embeddings(&mut c, |p| crate::model("bge", p)).unwrap();
+        }
+        let scores = relevance(&c, |query| {
+            super::query_vector(&super::terms(query).text).unwrap()
+        });
+        assert!(scores["meaning"].0 >= 0.8, "{scores:?}");
+        assert_eq!(scores["spurious"], (1., 1.));
+    }
+
     #[test]
     fn usage_ranking_is_optional_and_never_adds_results() {
         let c = fixture(3);
@@ -2245,6 +2931,40 @@ mod tests {
         assert_eq!(load(&c, &req)["ids"], json!([1, 3, 2]));
         req.query = "absent".into();
         assert_eq!(load(&c, &req)["total"], 0);
+    }
+
+    #[test]
+    fn merged_pages_consume_keyword_rows_once_even_with_late_overlap() {
+        let c = fixture(116);
+        c.execute_batch(
+            "UPDATE links SET vec=x'0000803f' WHERE id<=20 OR id>106;
+            UPDATE links SET data=json_set(data,'$.title','Another') WHERE id>106;",
+        )
+        .unwrap();
+        let mut req = Request {
+            query: "test".into(),
+            semantic: true,
+            ..Default::default()
+        };
+        let mut all = vec![];
+        for loaded in [48, 48, 10] {
+            let page = read_page(&c, &req, &[1.], false).unwrap();
+            assert_eq!(page["total"], 116);
+            assert_eq!(page["loaded"], loaded);
+            let ids: Vec<i64> = serde_json::from_value(page["ids"].clone()).unwrap();
+            if req.cursor.is_none() {
+                assert_eq!(ids.len(), 78);
+                req.known = ids.iter().map(|id| (*id, 0)).collect();
+                req.loaded = Some(48);
+                let refreshed = read_page(&c, &req, &[1.], false).unwrap();
+                assert_eq!(refreshed["ids"], page["ids"]);
+                assert_eq!(refreshed["cursor"], page["cursor"]);
+            }
+            all.extend(ids);
+            req.cursor = serde_json::from_value(page["cursor"].clone()).unwrap();
+        }
+        all.sort();
+        assert_eq!(all, (1..=116).collect::<Vec<_>>());
     }
 
     #[test]

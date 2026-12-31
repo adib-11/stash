@@ -148,6 +148,7 @@
     changed: Item[];
     suggest: string | null;
     combined: boolean;
+    loaded: number;
     selected: Item | null;
     total: number;
     size: number;
@@ -277,7 +278,10 @@
     else say(m);
   }
   const blurb = (x: Item) => x.summary || x.description || x.notes || states[x.state] || x.url;
-  async function refresh(append = false) {
+  // Count keyword rows separately. Similar cards can be ahead of their
+  // natural keyword page, or absent from keyword results entirely.
+  let loaded = 0;
+  async function refresh(append = false, keywordsFirst = false) {
     const version = ++serial;
     pending = true;
     dirty = false;
@@ -289,6 +293,8 @@
       const result = await invoke<Page>("page", {
         request: {
           ...searchRequest(),
+          semantic: semantic && !keywordsFirst,
+          loaded: !items.length && restoring?.at ? null : loaded,
           cursor: append ? cursor : null,
           // Unknown entries ask for as many cards as the restored view had, in one request.
           known: append ? [] : !items.length && restoring?.at
@@ -308,6 +314,7 @@
       items = [...next.values()];
       if (waiting.length && waiting.every(x => next.has(x.id)) && !items.some(x => x.state === "working"))
         announce("Finished processing links in this view");
+      loaded = (append ? loaded : 0) + (result.loaded ?? result.ids.length);
       cursor = result.cursor;
       total = result.total;
       suggestion = result.suggest;
@@ -319,6 +326,14 @@
         const selected = result.selected?.id === watched ? result.selected : next.get(watched);
         if (mode === "Resource" && current.id === watched) { if (selected) current = { ...selected }; }
         else if (inspected?.id === watched) inspected = selected ?? null;
+      }
+      if (keywordsFirst) {
+        // Render local matches while waiting for the user to finish typing.
+        // Reuse the keyed card list so a focused result survives reranking.
+        busy = loading = false;
+        await new Promise(resolve => setTimeout(resolve, 250));
+        if (version === serial) await refresh();
+        return;
       }
       if (restoring) {
         busy = loading = false;
@@ -387,7 +402,8 @@
     total = 0;
     cursor = null;
     failed = "";
-    const wait = setTimeout(() => refresh(), q ? (meaning ? 340 : 90) : 0);
+    loaded = 0;
+    const wait = setTimeout(() => refresh(false, !!q && meaning), q ? 90 : 0);
     return () => clearTimeout(wait);
   });
   let heading = $state<HTMLElement>();
@@ -1066,7 +1082,12 @@
 </header>
 {#snippet resource(current: Partial<Item>)}
     <Picture item={current as Item} />
-    {#if current.state!=="private"}<button class="ghost" onclick={()=>show("Visual search",current)}><PictureIcon />Find similar previews</button>{/if}
+    {#if current.state!=="private"}
+      <button class="ghost" onclick={()=>show("Visual search",current)}><PictureIcon />Find similar previews</button>
+      {#if current.id && current.pictureRevision}
+        <button class="ghost" onclick={()=>runSearch({query:`similar:${current.id}`,semantic:false})}>Filter by similar layout</button>
+      {/if}
+    {/if}
     <h2>{current.title || current.domain}</h2>
     {#if current.readerKey}<button class="primary" onclick={()=>show("Offline reader",current)}>Read offline</button>{/if}
     <small>{current.url}</small>
@@ -1362,7 +1383,7 @@
           {#if review.some(([key]) => query.trim() === key)}
             <button class="ghost" onclick={reviewLibrary}><Activity />Library health</button>
           {/if}
-          <small>{combined ? "Keyword and meaning" : "Keyword and field filters"}</small>
+          <small>{combined ? "Keyword and meaning" : semantic && pending ? "Searching by meaning…" : "Keyword and field filters"}</small>
           <button class="ghost" onclick={() => show("Search tips")}>Saved searches</button>
           {#if !isSaved}
             <button class="ghost" onclick={() => setSearches([{query: query.trim(),semantic}, ...searches])}>
@@ -1371,8 +1392,8 @@
           {/if}
         </div>
       {/if}
-      {#if !items.length && suggestion}
-        <button class="ghost" onclick={() => {remember(); query = suggestion ?? "";}}>Search for “{suggestion}” instead</button>
+      {#if suggestion}
+        <button class="ghost" onclick={() => {remember(); query = suggestion ?? "";}}>Search for “{suggestion}”</button>
       {/if}
       {#if items.length}
         <Windowed bind:this={windowed} {items} view={layout} {dense} {total}
@@ -1452,8 +1473,8 @@
         </Windowed>
       {:else}
         <div class="empty">
-          <strong>{narrowed ? "No matching resources" : "Nothing here"}</strong>
-          <p>{narrowed ? "Try another search or filter." : empty[tab]}</p>
+          <strong>{semantic && pending ? "Looking for similar links…" : narrowed ? "No matching resources" : "Nothing here"}</strong>
+          <p>{/(?:^|\s)(color|similar):/.test(query) ? "Index previews in Visual search first." : narrowed ? "Try another search or filter." : empty[tab]}</p>
           {#if narrowed}
             <button class="ghost" onclick={() => { remember(); query = ""; kind = "All"; }}>Clear search and filters</button>
           {:else if tab !== "Rediscover"}
@@ -1863,7 +1884,7 @@
       {modKey}N saves one or more links. {modKey}K focuses search.
     </p>
     <p>
-      Use ocr:launch for already indexed screenshot text or reader:launch for saved articles. Filter with site:example.org, tag:design, type:video, topic:art, collection:work, note:idea or meta:rust for source details such as a language. Combine these with has:code, is:tracking, has:highlights, is:unread, is:reading, is:read, is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
+      Search across saved details, indexed screenshots and offline articles. Use ocr:launch or reader:launch to narrow the source. Try ~guide for synonyms. Use color:blue or similar:42 for an indexed preview color or a layout like link 42. Filter with site:example.org, tag:design, type:video, topic:art, collection:work, note:idea or meta:rust for source details such as a language. Combine these with has:code, is:tracking, has:highlights, is:unread, is:reading, is:read, is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
       field to combine keyword matches with local similarity. Keyword search still works when the model is unavailable.
     </p>
     <p>
