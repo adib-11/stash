@@ -113,10 +113,6 @@ fn store(
             "Remove an old file first. Each link can hold 6 MB of PDFs and screenshots.".into(),
         );
     }
-    let (used, mib) = usage(c)?;
-    if used + (text.len() + images.len() + size) as i64 > mib * 1048576 {
-        return Err("Reader storage is full. Increase the budget or remove an old version.".into());
-    }
     c.execute(
         "INSERT INTO reader_versions(owner,captured,body,pinned) VALUES(?,?,?,?)",
         params![owner, captured, text, pinned],
@@ -190,6 +186,13 @@ fn append(
         .optional()
         .map_err(err)?;
     if same != Some(true) {
+        let (used, mib) = usage(tx)?;
+        let size = text.len() + images.len() + file.map_or(0, Attachment::len);
+        if used + size as i64 > mib * 1048576 {
+            return Err(
+                "Reader storage is full. Increase the budget or remove an old version.".into(),
+            );
+        }
         store(tx, owner, text, now(), false, images, file)?;
         tx.execute(
             "UPDATE links SET data=? WHERE id=?",
@@ -322,6 +325,8 @@ pub fn restore(c: &Connection, data: &mut V, rows: &[V]) -> R<()> {
         return Ok(());
     }
     let owner = key(c)?;
+    // An explicit restore recovers existing copies even when their library
+    // used a larger budget. Triggers still account for every restored byte.
     for row in rows.iter().rev() {
         store(
             c,

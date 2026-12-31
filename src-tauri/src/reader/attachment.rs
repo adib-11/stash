@@ -211,6 +211,21 @@ mod tests {
             .contains("6 MB"));
         assert_eq!(usage(&c).unwrap(), before);
         assert_eq!(file(&c, 1, 1).unwrap().1.len(), previews::PDF_BYTES);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("over-budget.stash");
+        backup::export(&c, &path, None, &|_, _| Ok(())).unwrap();
+        let mut restored = init(Connection::open_in_memory().unwrap()).unwrap();
+        change(&mut restored, 0, "budget", 1, None).unwrap();
+        backup::restore(&mut restored, &path, &|_, _| Ok(())).unwrap();
+        assert_eq!(usage(&restored).unwrap(), (before.0, 1));
+        assert_eq!(file(&restored, 1, 1).unwrap().1.len(), previews::PDF_BYTES);
+        assert!(capture(
+            &mut restored,
+            json!({"url":"new.example","reader":"A new copy."})
+        )
+        .unwrap_err()
+        .contains("storage is full"));
     }
 
     #[test]

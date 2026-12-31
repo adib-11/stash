@@ -239,9 +239,10 @@ assert.equal(removed,3);
 // discard the article, and cancelled consent must not copy any pixels.
 const before = sent.length;
 let draws = 0;
+let textReads = 0;
 const picture = { complete:true, checkVisibility:()=>true, naturalWidth:2048, naturalHeight:1280 };
 globalThis.document = {
-  querySelector:()=>({getClientRects:()=>[{}],innerText:"<script>offline</script>",
+  querySelector:()=>({getClientRects:()=>[{}],get innerText(){textReads++;return "<script>offline</script>";},
     querySelectorAll:()=>[{...picture,complete:false},picture,picture]}),
   createElement:()=>({
     getContext:()=>({fillRect(){},drawImage(){draws++;}}),
@@ -256,10 +257,12 @@ chrome.scripting.executeScript=({func,args})=>[{result:func(...args)}];
 globalThis.confirm=()=>false;
 await menu("complete");
 assert.equal(draws,0);
+assert.equal(textReads,0);
 assert.equal(sent.length,before);
 globalThis.confirm=()=>true;
 await menu("complete");
 assert.equal(draws,2);
+assert.equal(textReads,1);
 assert.equal(sent.at(-1).reader,"<script>offline</script>");
 assert.deepEqual(sent.at(-1).readerImages,["YWJj"]);
 await menu("research");

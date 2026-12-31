@@ -220,11 +220,11 @@ async function saveItem(tab, mode, selection, srcUrl) {
 function articleCopy(withImages) {
   const content = document.querySelector("article") || document.querySelector("main");
   if (!content?.getClientRects().length || content.isContentEditable) return null;
+  const what = withImages ? "visible article text and up to four loaded images" : "visible article text";
+  if (!confirm("Save " + what + " locally and include it in Stash backups? It may contain signed-in or personal content.")) return null;
   const text = content.innerText.trim();
   if (!text) return null;
   if (new TextEncoder().encode(text).length > 262144) return { error: "Article exceeds 256 KiB." };
-  const what = withImages ? "visible article text and up to four loaded images" : "visible article text";
-  if (!confirm("Save " + what + " locally and include it in Stash backups? It may contain signed-in or personal content.")) return null;
   const images = [];
   if (withImages) {
     let remaining = 512 * 1024 - 16;
