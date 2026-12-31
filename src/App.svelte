@@ -294,7 +294,11 @@
     };
   });
   const review = [
-    ["is:blocked", "Blocked or unavailable"],
+    ["is:blocked", "Blocked or restricted"],
+    ["is:gone", "Missing pages (404 or 410)"],
+    ["is:limited", "Rate limited after retries"],
+    ["is:stale", "Over 90 days old with no reading progress marked"],
+    ["has:tracking", "Possible tracking parameters"],
     ["is:offline", "Repeated connection failures"],
     ["is:private", "Private addresses"],
     ["is:retrying", "Waiting for retry"],
@@ -627,6 +631,8 @@
     working: "Getting the preview and summary…",
     retry: "This site did not respond. Stash will try again by itself.",
     offline: "This site did not respond after several tries.",
+    limited: "This site limited requests. Wait before trying again.",
+    gone: "The server reported this page missing (404 or 410).",
     blocked:
       "This page needs a sign-in, refuses apps like Stash or no longer exists. If you can open it in your browser, use Save to Stash there.",
     private: "This is a private address, so Stash does not open it.",
