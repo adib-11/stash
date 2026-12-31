@@ -101,8 +101,10 @@ pub fn install() -> R<()> {
         if !target(m.name).exists() {
             download(m)?;
         }
-        if m.name == "bge" && embed("Stash").is_empty() {
-            return Err("The AI engine could not start on this computer. Saving, previews and keyword search still work.".into());
+        if m.name == "bge" {
+            inference::probe_embedding().map_err(|reason| {
+                format!("The AI engine could not start on this computer ({reason}). Saving, previews and keyword search still work.")
+            })?;
         }
     }
     requeue(&db()?)
