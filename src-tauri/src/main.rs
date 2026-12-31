@@ -8,6 +8,7 @@ mod boards;
 #[cfg_attr(test, allow(dead_code))]
 mod chromium;
 mod cli;
+mod collections;
 mod launcher;
 mod library;
 mod organize;
@@ -56,6 +57,7 @@ fn migrate(c: &mut Connection) -> R<()> {
         && c.table_exists(None, "enrichment_rules").map_err(err)?
         && c.table_exists(None, "reader_versions").map_err(err)?
         && c.table_exists(None, "filing_rules").map_err(err)?
+        && c.table_exists(None, "smart_collections").map_err(err)?
         && library::vectors_current(c, ai::embedding_model())?
         && c.table_exists(None, "vectors").map_err(err)?
     {
@@ -98,6 +100,7 @@ fn migrate(c: &mut Connection) -> R<()> {
     )
     .map_err(err)?;
     tx.execute_batch(enrichment::SETUP).map_err(err)?;
+    tx.execute_batch(collections::SETUP).map_err(err)?;
     tx.execute_batch(reader::SETUP).map_err(err)?;
     library::migrate_vectors(&tx, ai::embedding_model())?;
     if !tx.table_exists(None, "vectors").map_err(err)? {
@@ -1692,6 +1695,9 @@ async fn transfer(
         } else {
             browser_bookmarks(&raw)
         };
+        if !snapshots::confirm_import(&c, &items, backup)? {
+            return Ok(String::new());
+        }
         let mut report = backup::Report::default();
         let total = items.len();
         let tx = c
@@ -1983,6 +1989,12 @@ fn main() {
             library::suggestions,
             library::filing_rule,
             library::page,
+            collections::collections,
+            collections::project_edit,
+            collections::project_move,
+            collections::smart_count,
+            collections::smart_save,
+            collections::smart_delete,
             visual::visual_index,
             visual::visual_search,
             library::retry_all,

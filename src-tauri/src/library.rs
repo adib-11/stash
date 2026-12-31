@@ -422,6 +422,67 @@ fn lexical(text: &str) -> String {
         .join(" AND ")
 }
 
+impl Terms {
+    // Older libraries have no OCR table until a user opens visual search.
+    fn resolve_ocr(&mut self, db: Option<&Connection>) {
+        if self.ocr.is_empty() {
+            return;
+        }
+        if db.is_some_and(|c| !c.table_exists(None, "visual_text").unwrap_or(false)) {
+            self.conditions.push("0");
+        } else {
+            self.conditions.push("links.note<>'private' AND links.id IN (SELECT rowid FROM visual_text WHERE visual_text MATCH ?)");
+            self.params.push(Value::Text(self.ocr.join(" AND ")));
+        }
+    }
+}
+
+/// One smart collection rule as a condition on cards joined to links.
+pub(super) fn rule(c: &Connection, query: &str) -> R<(String, Vec<Value>)> {
+    const FIELDS: [&str; 9] = [
+        "site",
+        "type",
+        "tag",
+        "topic",
+        "collection",
+        "note",
+        "meta",
+        "before",
+        "after",
+    ];
+    // A rule has one field, so its value may contain spaces. The joiner separates
+    // words for full-text terms and is a wildcard for source details.
+    let field = query
+        .split_once(':')
+        .filter(|(name, value)| FIELDS.contains(name) && !value.contains(':'));
+    let mut found = match field {
+        Some((name, value)) => {
+            let words = value.split_whitespace().collect::<Vec<_>>();
+            terms(&format!("{name}:{}", words.join("%")))
+        }
+        None => terms(query),
+    };
+    let text = lexical(&found.text);
+    if field.is_some() && !found.text.is_empty() {
+        return Err("Complete every rule.".into());
+    }
+    found.resolve_ocr(Some(c));
+    let mut parts: Vec<_> = found.conditions.iter().map(|x| x.to_string()).collect();
+    let term = [found.fields, text]
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    if !term.is_empty() {
+        parts.push("cards.id IN (SELECT rowid FROM idx WHERE idx MATCH ?)".into());
+        found.params.push(Value::Text(term));
+    }
+    if parts.is_empty() {
+        return Err("Complete every rule.".into());
+    }
+    Ok((format!("({})", parts.join(" AND ")), found.params))
+}
+
 fn terms(query: &str) -> Terms {
     let mut out = Terms::default();
     let mut words = Vec::new();
@@ -471,6 +532,11 @@ fn terms(query: &str) -> Terms {
                 } else {
                     "json_extract(links.data,'$.date')>=unixepoch(?)"
                 });
+                out.params.push(Value::Text(value.into()));
+                continue;
+            }
+            if name == "meta" && !keyword(value).is_empty() {
+                out.conditions.push("EXISTS (SELECT 1 FROM json_each(links.data,'$.facts') WHERE value LIKE '%'||?||'%')");
                 out.params.push(Value::Text(value.into()));
                 continue;
             }
@@ -651,6 +717,11 @@ pub struct Request {
     kind: String,
     favorites: bool,
     group: String,
+    /// A project path, including its subprojects.
+    #[serde(default)]
+    project: String,
+    #[serde(default)]
+    smart: Option<i64>,
     shuffle: Option<u32>,
     discovery: Option<Discovery>,
     #[serde(default)]
@@ -751,22 +822,20 @@ impl Matches {
         let mut args = Vec::new();
         let mut from = String::from(source);
         let mut filters = vec!["1"];
+        let mut found = terms(&req.query);
+        found.resolve_ocr(db);
         let Terms {
             text,
             fields: constraints,
-            mut conditions,
-            mut params,
-            ocr,
-        } = terms(&req.query);
-        if !ocr.is_empty() {
-            // Older libraries have no OCR table until a user opens visual search.
-            if db.is_some_and(|c| !c.table_exists(None, "visual_text").unwrap_or(false)) {
-                conditions.push("0");
-            } else {
-                conditions.push("links.note<>'private' AND links.id IN (SELECT rowid FROM visual_text WHERE visual_text MATCH ?)");
-                params.push(Value::Text(ocr.join(" AND ")));
-            }
-        }
+            conditions,
+            params,
+            ..
+        } = found;
+        // A deleted or unreadable collection is empty, never the whole library.
+        let smart = req.smart.map(|id| {
+            db.and_then(|c| crate::collections::clause(c, id).ok())
+                .unwrap_or_else(|| ("0".into(), vec![]))
+        });
         let term = [
             constraints,
             if req.semantic {
@@ -786,7 +855,7 @@ impl Matches {
             args.push(Value::Text(term));
             order = "idx.rank".into();
         }
-        if !conditions.is_empty() || req.shuffle.is_some() {
+        if !conditions.is_empty() || req.shuffle.is_some() || smart.is_some() {
             from.push_str(" JOIN links ON links.id=cards.id");
             filters.extend(conditions);
             args.extend(params);
@@ -813,8 +882,17 @@ impl Matches {
                 Value::Text(req.group.clone()),
             ]);
         }
+        if !req.project.is_empty() {
+            // A space sorts just before an exclamation mark.
+            filters.push("(folder=? OR (folder>=?||' / ' AND folder<?||' /!'))");
+            args.extend(vec![Value::Text(req.project.clone()); 3]);
+        }
         from.push_str(" WHERE ");
         from.push_str(&filters.join(" AND "));
+        if let Some((clause, values)) = smart {
+            from.push_str(&format!(" AND {clause}"));
+            args.extend(values);
+        }
         Self { from, args, order }
     }
 
@@ -1374,6 +1452,8 @@ fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
                 kind: req.kind.clone(),
                 favorites: req.favorites,
                 group: req.group.clone(),
+                project: req.project.clone(),
+                smart: req.smart,
                 shuffle: req.shuffle,
                 discovery: req.discovery.clone(),
                 preferred: req.preferred.clone(),
@@ -2221,6 +2301,55 @@ mod tests {
         let refresh = load(&c, &req);
         assert_eq!(refresh["ids"][0], 101);
         assert_eq!(refresh["changed"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn projects_and_smart_collections_scope_every_ranking() {
+        let c = fixture(5);
+        for (id, folder) in [
+            (1, "Work"),
+            (2, "Work / Reading"),
+            (3, "Workshop"),
+            (4, "Home / Work"),
+            (5, "Work / Reading"),
+        ] {
+            c.execute(
+                "UPDATE links SET vec=x'0000803f',data=json_set(data,'$.collection',?,'$.notes',?) WHERE id=?",
+                rusqlite::params![folder, if id > 3 { "later" } else { "" }, id],
+            )
+            .unwrap();
+        }
+        c.execute(
+            "INSERT INTO smart_collections(name,rules) VALUES('Noted',?)",
+            [r#"{"any":true,"groups":[{"any":false,"rules":["has:notes","note:later"]}]}"#],
+        )
+        .unwrap();
+        let ids = |query: &str, project: &str, smart, vector: &[f32]| {
+            let page = read_page(
+                &c,
+                &Request {
+                    query: query.into(),
+                    kind: "Website".into(),
+                    project: project.into(),
+                    smart,
+                    ..Default::default()
+                },
+                vector,
+                false,
+            )
+            .unwrap();
+            let mut ids: Vec<i64> = serde_json::from_value(page["ids"].clone()).unwrap();
+            ids.sort();
+            ids
+        };
+        for vector in [&[][..], &[1.]] {
+            for query in ["", "card", "card site:example.org after:2000-01-01"] {
+                assert_eq!(ids(query, "Work", None, vector), [1, 2, 5], "{query}");
+                assert_eq!(ids(query, "", Some(1), vector), [4, 5], "{query}");
+                assert_eq!(ids(query, "Work", Some(1), vector), [5], "{query}");
+                assert!(ids(query, "", Some(9), vector).is_empty(), "{query}");
+            }
+        }
     }
 
     #[test]

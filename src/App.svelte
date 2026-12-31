@@ -50,6 +50,7 @@
   import Suggestions from "./Suggestions.svelte";
   import EncryptedBackup from "./EncryptedBackup.svelte";
   import Snapshots from "./Snapshots.svelte";
+  import Collections, { type Scope } from "./Collections.svelte";
   type Item = {
     hasDeveloper?:boolean;
     confirmTopic?: boolean;
@@ -104,7 +105,7 @@
     localStorage.removeItem("rankOpened");
   }
   function discoveryRequest() {
-    if (tab !== "Rediscover") return {group:filter, shuffle:null};
+    if (tab !== "Rediscover") return {group:scope ? "" : filter, ...scope, shuffle:null};
     const now = Date.now();
     const history = track ? visits : {};
     return {
@@ -153,6 +154,7 @@
     combined = $state(false),
     busy = $state(false),
     filter = $state(""),
+    scope = $state.raw<Scope | null>(null),
     seed = $state(Math.random()),
     dark = $state(localStorage.theme === "dark"),
     compact = $state(localStorage.view === "list"),
@@ -302,6 +304,7 @@
       : [];
     void tab;
     void filter;
+    void scope;
     void kind;
     void seed;
     if (tab === "Rediscover") {
@@ -458,7 +461,7 @@
   let restoreY: number | null = null;
   let typing = false;
   function snapshot() {
-    return { tab, filter, query, kind, semantic, seed, pick, project, savedDay, y: window.scrollY };
+    return { tab, filter, scope, query, kind, semantic, seed, pick, project, savedDay, y: window.scrollY };
   }
   function remember() {
     back = [...back.slice(-49), snapshot()];
@@ -479,15 +482,16 @@
     }
     typing = false;
     restoreY = view.y;
-    ({ tab, filter, query, kind, semantic, seed, pick, project, savedDay } = view);
+    ({ tab, filter, scope, query, kind, semantic, seed, pick, project, savedDay } = view);
     // A repeated view can have the same filters but a different scroll position.
     navigation++;
   }
   let navigation = $state(0);
-  function go(t: string, g = "") {
+  function go(t: string, g = "", s: Scope | null = null) {
     remember();
     tab = t;
     filter = g;
+    scope = s;
     query = "";
     kind = "All";
     seed = Math.random();
@@ -1050,6 +1054,7 @@
     {/if}
     {#if busy || loading}<p>Searching…</p>
     {:else if groupsView}
+      <Collections {groups} {say} changed={scheduleRefresh} open={(name, scope) => go("Collections", name, scope)} />
       <div class="grid">
         {#each groups as [g, count], i}
           <button
@@ -1622,7 +1627,7 @@
       {modKey}N saves one or more links. {modKey}K focuses search.
     </p>
     <p>
-      Use ocr:launch for already indexed screenshot text or reader:launch for saved articles. Filter with site:example.org, tag:design, type:video, topic:art, collection:work or note:idea. Combine these with has:code, is:tracking, has:highlights, is:unread, is:reading, is:read, is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
+      Use ocr:launch for already indexed screenshot text or reader:launch for saved articles. Filter with site:example.org, tag:design, type:video, topic:art, collection:work, note:idea or meta:rust for source details such as a language. Combine these with has:code, is:tracking, has:highlights, is:unread, is:reading, is:read, is:broken, is:private, has:notes, has:preview, no:preview, after:2025-01-01 or before:2026-01-01. Dates use UTC. Select the sparkle in the search
       field to combine keyword matches with local similarity. Keyword search still works when the model is unavailable.
     </p>
     <p>
@@ -1636,7 +1641,7 @@
     <p>
       Choose a browser bookmarks HTML file, a .stash backup or a legacy Stash JSON backup.
       Browser folders become collection paths such as Work / Reading. Existing URLs keep their collection. Stash visits new websites to fetch previews.
-      Your browser bookmarks stay unchanged.
+      Stash shows new links, duplicates and folders before it saves anything. Your browser bookmarks stay unchanged.
     </p>
     <button
       disabled={working}

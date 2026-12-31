@@ -36,6 +36,7 @@ const rows = Array.from({length:96}, (_,i) => ({
   date:1770000000, stage:4, pictureRevision:0, favorite:i<3, revision:1, state:'', tags:'design'
 }));
 const gone = new Set();
+window.projects = [['Home',2], ['Work',3], ['Work / Reading',1]]; window.smart = []; window.asked = [];
 window.on = {}; window.fail = {}; window.held = {};
 window.ai = {ready:true, running:false, done:0, total:2e9, error:''};
 window.preview = state => { rows[0] = {...rows[0], state}; on.changed(); };
@@ -51,12 +52,18 @@ window.__TAURI_INTERNALS__ = {
     if (cmd === 'enrichment_rules') return [];
     if (cmd === 'site_limit') return 0;
     if (cmd === 'page') {
-      const {query, favorites, cursor} = args.request, start = cursor?.[1] ?? 0;
+      const {query, favorites, cursor} = window.request = args.request, start = cursor?.[1] ?? 0;
       const all = rows.filter(x => !gone.has(x.id) && (!favorites || x.favorite) && x.title.includes(query));
       const page = all.slice(start, start+48);
       return {ids:page.map(x => x.id), changed:page, total:all.length, size:96, groups:[['Design',96]], retry:0,
         cursor:start+48 < all.length ? ['', start+48] : null, selected:null, suggest:null, combined:false};
     }
+    if (cmd === 'collections') return {projects, smart};
+    if (cmd === 'smart_count') { asked.push(args.rules); return 7; }
+    if (cmd === 'smart_save') { smart = [{id:1, name:args.name, rules:args.rules, count:7}]; return; }
+    if (cmd === 'smart_delete') { smart = []; return; }
+    if (cmd === 'project_move') { projects = [projects[1], projects[2], projects[0]]; return; }
+    if (cmd === 'project_edit') { projects = [...projects, [args.to,0]]; return; }
     if (cmd === 'edit') { rows[args.id-1] = {...rows[args.id-1], ...args.input}; return; }
     if (cmd === 'add') return args.input.url.includes('bad') ? {saved:0, duplicates:0, rejected:['bad']}
       : {saved:1, duplicates:0, rejected:[]};
@@ -150,6 +157,41 @@ def exercise(browser, engine, url):
     use(button("Favorites"), "Favorites", "3 of 3 resources loaded")
     use(button("Favorite Item 2"), "Inspect Item 3, .*", "2 of 2 resources loaded")
     use(button("Collections"), "Collections", "1 collections")
+    use(button("Move Work up"), "Move Work up", "Work moved to 1 of 2")
+    use(button("Move Work up"), "Move Work up")
+    use(button("New project"), "Project path")
+    page.evaluate("fail.project_edit = 'Taken'")
+    page.keyboard.insert_text("Home / New")
+    use(button("Save"), "Save", "Taken")
+    page.evaluate("delete fail.project_edit")
+    use(page.get_by_label("Project path"), "New project", "Project saved")
+    use(page.locator("summary").first, "1 inside Work")
+    use(button("Reading 1 saved"), "Work / Reading", "48 of 96 resources loaded")
+    assert page.evaluate("[request.group, request.project]") == ["", "Work / Reading"]
+    use(button("Collections"), "Collections", "1 collections")
+    use(button("New smart collection"), "INPUT")
+    page.keyboard.insert_text("Later")
+    page.get_by_label("Value, rule 1 in group 1", exact=True).fill("rust")
+    page.wait_for_timeout(900)
+    assert "7 links match now" in page.evaluate("said.splice(0)")
+    use(button("Add rule"), "Field, rule 2 in group 1", "Complete every rule to see matches.")
+    page.get_by_label("Field, rule 2 in group 1").select_option("is")
+    page.get_by_label("Value, rule 2 in group 1").select_option("is:unread")
+    page.get_by_label("Match rules in group 1").select_option("any")
+    page.wait_for_timeout(900)
+    page.evaluate("said.length = 0")
+    use(button("Remove rule 1 in group 1"), "Add rule")
+    page.wait_for_timeout(900)
+    assert page.evaluate("asked.at(-1)") == {"any": False, "groups": [{"any": True, "rules": ["is:unread"]}]}
+    use(button("Save"), "New smart collection", "Smart collection saved")
+    use(button("Later 7 matching"), "Later", "48 of 96 resources loaded")
+    assert page.evaluate("[request.group, request.smart]") == ["", 1]
+    use(button("Collections"), "Collections", "1 collections")
+    use(button("Edit Later"), "INPUT")
+    page.wait_for_timeout(900)
+    page.evaluate("said.length = 0")
+    use(button("Delete"), "Confirm delete")
+    use(button("Confirm delete"), "New smart collection", "Smart collection deleted. Its links were kept.")
     use(page.locator(".group"), "Design", "48 of 96 resources loaded")
     use(button("Library"), "Library", "48 of 96 resources loaded")
 
@@ -228,6 +270,15 @@ def exercise(browser, engine, url):
         fits("Selection")
         assert page.locator(".selection").evaluate("e => getComputedStyle(e).position") == "static"
         button("Done").click()
+        button("Collections").click()
+        page.locator("summary").click()
+        button("Rename or move Work / Reading").click()
+        fits("Projects")
+        button("New smart collection").click()
+        button("Add rule").click()
+        button("Add group").click()
+        fits("Smart collection")
+        button("Library").click()
         card(1).click()
         fits("Resource")
         button("Edit").click()
