@@ -35,6 +35,10 @@ runs:
       if: runner.os != 'Windows'
       shell: bash
       run: python tests/upgrade.py "$APP" --released-baseline
+    - name: Check encrypted library lock and recovery on Apple Silicon
+      if: runner.os == 'macOS' && runner.arch == 'ARM64'
+      shell: bash
+      run: python tests/protected_volume.py "$APP"
     - name: Launch the app and verify the installed AI engine in parallel
       shell: bash
       run: |
