@@ -414,7 +414,9 @@
   let pinned = $state<number | null>(null);
   function restoreFocus() {
     if (dialog.open) return;
-    if (opener) (opener.isConnected ? opener : searchBox).focus({preventScroll:true});
+    const target = opener?.isConnected && opener !== document.body && !opener.matches(":disabled")
+      ? opener : searchBox;
+    target.focus({preventScroll:true});
     opener = null;
     pinned = null;
   }
@@ -422,7 +424,8 @@
     if (!dialog.open) {
       if (name==="Resource") rememberQuery();
       opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      pinned = x.id ?? null;
+      // Quick search can open from any control inside a virtualized card.
+      pinned = x.id ?? (Number(opener?.closest<HTMLElement>("[data-resource-id]")?.dataset.resourceId) || null);
     }
     copied = false;
     mode = name;
@@ -507,15 +510,20 @@
       error="Could not copy. Select the quote and source manually.";
     }
   }
-  async function copyLink(markdown = false) {
-    const url = current.url;
+  async function copyLink(markdown = false, hit?: Item) {
+    const item = hit ?? current;
+    const url = item.url;
     if (!url) return;
     try {
-      const title = (current.title || url).replace(/[\\[\]]/g, "\\$&").replace(/[\r\n]+/g," ");
+      const title = (item.title || url).replace(/[\\[\]]/g, "\\$&").replace(/[\r\n]+/g," ");
       await navigator.clipboard.writeText(markdown ? `[${title}](<${url}>)` : url);
-      if (current.url === url) copied = true;
+      if (hit) {
+        say(markdown ? "Markdown copied" : "Link copied");
+        if (mode === "Quick search" && hits[activeHit] === hit) close();
+      } else if (current.url === url) copied = true;
     } catch {
-      if (current.url === url) error = "Copy failed. Select the URL above and copy it manually.";
+      if (hit && mode === "Quick search") error = "Copy failed. Press Enter to inspect the URL.";
+      else if (current.url === url) error = "Copy failed. Select the URL above and copy it manually.";
     }
   }
   let selecting = $state(false), chosen = $state.raw(new Set<number>());
@@ -558,10 +566,15 @@
       await invoke("organize", {ids, action, value});
       canUndo = action !== "restore" && action !== "undo";
       clearSelection();
+      const target = opener;
       if (dialog.open) close();
       say(action === "undo" ? "Change undone" : action === "restore" ? "Resource restored" :
         action === "trash" ? `${ids.length} moved to Trash` : `${ids.length} updated`);
       await refresh();
+      await tick();
+      // A refresh can remove the restored card after the close event has fired.
+      if (target && !target.isConnected && document.activeElement === document.body && !dialog.open)
+        searchBox.focus({preventScroll:true});
     } catch (e) {
       if (dialog.open) error = String(e);
       else say(String(e));
@@ -570,6 +583,8 @@
   let launchKey = $state(""), registering = $state(false);
   let phrase = $state(""), hits = $state.raw<Item[]>([]), activeHit = $state(0);
   let searching = $state(false);
+  const hit = $derived(hits[activeHit]);
+  const filing = $derived(mode === "Choose collection");
   async function configure(key: string) {
     if (registering) return;
     registering = true;
@@ -593,6 +608,7 @@
     const q = phrase.trim();
     let live = true;
     searching = true;
+    error = "";
     hits = [];
     activeHit = 0;
     const wait = setTimeout(async () => {
@@ -651,13 +667,18 @@
       travel(e.key === "ArrowRight" || e.key === "]");
       return;
     }
-    if ((e.metaKey || e.ctrlKey) && !dialog.open) {
-      if (e.key.toLowerCase() === "p" && e.shiftKey) {
+    if ((e.metaKey || e.ctrlKey) && (!dialog.open || mode === "Quick search")) {
+      if (e.key.toLowerCase() === "p" && e.shiftKey && !dialog.open) {
         e.preventDefault();
         launch();
       }
       if (e.key === "k") {
         e.preventDefault();
+        if (dialog.open) {
+          // Restore to the search field even when the native close event arrives later.
+          opener = searchBox;
+          close();
+        }
         searchBox.focus();
       }
       if (e.key === "n") {
@@ -1051,16 +1072,49 @@
     </label>
     <div id="quick-results" role="listbox" aria-label="Local results">
       {#each hits as item,i (item.id)}
-        <button role="option" id={"quick-" + i} class="option quick-result" aria-selected={i === activeHit}
+        <button role="option" tabindex="-1" id={"quick-" + i} class="option quick-result" aria-selected={i === activeHit}
           onclick={() => show("Resource",item)}>{item.title || item.url}<small>{item.domain}</small></button>
       {:else}<p role="status">{searching ? "Searching…" : "No matches"}</p>{/each}
     </div>
-    <small>↑ ↓ to choose · Enter to inspect · {modKey}Enter to open</small>
+    {#if hit}
+      <small>↑ ↓ to choose · Enter to inspect · {modKey}Enter to open · Tab for actions</small>
+      <div class="actions quick-actions" role="group" aria-label={"Actions for " + (hit.title || hit.url)}>
+        <button class="ghost" onclick={() => copyLink(false, hit)}>Copy URL</button>
+        <button class="ghost" onclick={() => copyLink(true, hit)}>Copy Markdown</button>
+        <button class="ghost" disabled={working}
+          onclick={() => organize("favorite", String(!hit.favorite), [hit.id])}>
+          {hit.favorite ? "Unfavorite" : "Favorite"}
+        </button>
+        <button class="ghost" onclick={() => show("Edit resource", hit)}>Edit</button>
+        <button class="ghost" onclick={() => { bulkText = ""; show("Add tags", hit); }}>Add tags</button>
+        <button class="ghost" onclick={() => { bulkText = ""; show("Choose collection", hit); }}>Collection</button>
+        <button class="ghost" onclick={() => show("Move to Trash?", hit)}>Move to Trash</button>
+      </div>
+    {/if}
     <div class="actions">
       <button class="ghost" onclick={() => show("Save links")}><Plus />Save links</button>
       <button class="ghost" onclick={pasteLinks}>Paste links</button>
       {#if canUndo}<button class="ghost" onclick={() => organize("undo")}>Undo</button>{/if}
     </div>
+  {:else if mode === "Add tags" || mode === "Choose collection"}
+    <p>{current.title || current.url}</p>
+    <form onsubmit={(event) => {
+      event.preventDefault();
+      if (bulkText.trim() && current.id)
+        organize(filing ? "collection" : "tags", bulkText, [current.id]);
+    }}>
+      <label>{filing ? "New or existing collection" : "Tags, separated by commas"}
+        <input required list={filing ? "quick-collections" : undefined} bind:value={bulkText} />
+      </label>
+      {#if filing}
+        <datalist id="quick-collections">
+          {#each groups as [g]}<option value={g}></option>{/each}
+        </datalist>
+      {/if}
+      <button class="primary" disabled={working || !bulkText.trim()}>
+        {filing ? "Move to collection" : "Add tags"}
+      </button>
+    </form>
   {:else if mode === "Save links" || mode === "Edit resource"}
     <form
       onsubmit={(e) => {
