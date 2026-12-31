@@ -177,6 +177,9 @@ pub enum Fail {
 }
 /// Seconds to wait after each temporary failure. After the last one the link stops.
 const BACKOFF: [i64; 4] = [60, 300, 1800, 7200];
+/// Value of `due` for links that the user asked to retry. They go first in both preview
+/// queues, also after a restart, until they finish or fail and wait again.
+const NOW: i64 = -1;
 /// Schedules another attempt. False means there are none left.
 fn postpone(c: &Connection, id: i64, now: i64) -> R<bool> {
     let tries: u32 = c
@@ -210,7 +213,7 @@ fn give_up(c: &Connection, id: i64, u: &Url, f: Fail) -> R<()> {
         Fail::Final | Fail::Limited | Fail::Gone => "blocked",
     };
     c.execute(
-        "UPDATE links SET due=0,note=?1,data=json_set(data,'$.failureKind',?3) WHERE id=?2",
+        "UPDATE links SET due=min(due,0),note=?1,data=json_set(data,'$.failureKind',?3) WHERE id=?2",
         params![
             note,
             id,
@@ -342,6 +345,8 @@ fn short(t: &str, n: usize) -> String {
         .collect()
 }
 fn preview(bytes: &[u8]) -> String {
+    // Decoded buffers can dwarf the compressed picture, so every caller shares this budget.
+    let _decoder = previews::Slot::claim("#image", previews::budget("DECODERS", 1));
     let rd = image::ImageReader::new(std::io::Cursor::new(bytes));
     if let Ok(mut rd) = rd.with_guessed_format() {
         let mut limits = image::Limits::default();
@@ -734,23 +739,35 @@ fn read_body(
         Err(Fail::Retry)
     }
 }
+fn addresses(host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, Fail> {
+    // Reserved names go to the mock server, so tests cover the real requests.
+    #[cfg(test)]
+    if host.ends_with(".test") {
+        return Ok(vec![bench::mock::address()]);
+    }
+    let found = std::net::ToSocketAddrs::to_socket_addrs(&(host, port));
+    Ok(found
+        .map_err(|_| Fail::Retry)?
+        .filter(|a| public(a.ip()))
+        .collect())
+}
 fn fetch(u: Url, limit: u64) -> Result<Vec<u8>, Fail> {
     fetch_page(u, limit).map(|(bytes, _)| bytes)
 }
 
-fn fetch_page(mut u: Url, limit: u64) -> Result<(Vec<u8>, bool), Fail> {
-    use std::net::ToSocketAddrs;
+const PAGE_BYTES: u64 = 1_500_000;
+/// Also returns the final address after a redirect.
+fn fetch_page(mut u: Url, limit: u64) -> Result<(Vec<u8>, Option<Url>), Fail> {
     for redirects in 0..5 {
         let host = u.host_str().ok_or(Fail::Final)?;
         if !matches!(u.scheme(), "http" | "https") || u.port().is_some() {
             return Err(Fail::Final);
         }
-        let _destination = previews::Destination::acquire(host);
-        let addrs: Vec<_> = (host, u.port_or_known_default().ok_or(Fail::Final)?)
-            .to_socket_addrs()
-            .map_err(|_| Fail::Retry)?
-            .filter(|a| public(a.ip()))
-            .collect();
+        let _destination = previews::Slot::host(host);
+        // Always claimed after the host, so waiting here cannot block a transfer in progress.
+        let _media = (limit > PAGE_BYTES)
+            .then(|| previews::Slot::claim("#media", previews::budget("DOWNLOADS", 4)));
+        let addrs = addresses(host, u.port_or_known_default().ok_or(Fail::Final)?)?;
         if addrs.is_empty() {
             return Err(Fail::Final);
         }
@@ -792,7 +809,7 @@ fn fetch_page(mut u: Url, limit: u64) -> Result<(Vec<u8>, bool), Fail> {
         } else {
             read_body(res, limit, html, time)
         }
-        .map(|bytes| (bytes, redirects > 0));
+        .map(|bytes| (bytes, (redirects > 0).then_some(u)));
     }
     Err(Fail::Final)
 }
@@ -991,10 +1008,10 @@ fn metadata(u: &Url, video: bool) -> PageMetadata {
             ));
         }
     }
-    let (bytes, redirected) = fetch_page(u.clone(), 1500000)?;
+    let (bytes, redirected) = fetch_page(u.clone(), PAGE_BYTES)?;
     // Keep only the fact of a redirect. The destination may contain secrets.
     let details = |mut facts: Vec<String>| {
-        if redirected {
+        if redirected.is_some() {
             facts.push("Redirected".into())
         }
         facts
@@ -1130,7 +1147,8 @@ fn summarize(d: &V, ask: impl Fn(&str) -> String) -> V {
 }
 // One coordinator owns the SQLite connection. Network tasks never hold a
 // transaction, and a crash leaves their links at stage zero for the next run.
-const MAX_FETCHES: usize = 4;
+const MAX_FETCHES: usize = 12;
+const DEFAULT_FETCHES: usize = 4;
 
 struct FetchJob {
     id: i64,
@@ -1142,32 +1160,17 @@ struct FetchJob {
 
 type PageMetadata = Result<(String, String, String, Vec<String>), Fail>;
 
-use std::sync::atomic::{AtomicI64, Ordering as AtomicOrder};
-static PRIORITY: AtomicI64 = AtomicI64::new(0);
 fn pending_fetch(c: &Connection, active: &[String], at: i64) -> R<Option<FetchJob>> {
-    let id = PRIORITY.load(AtomicOrder::Relaxed);
-    if id > 0 {
-        if let Some(job) = fetch_candidate(c, active, at, id)? {
-            return Ok(Some(job));
-        }
-        let waiting: bool = c
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM links WHERE id=? AND stage=0 AND due<=?)",
-                params![id, at],
-                |r| r.get(0),
-            )
-            .map_err(err)?;
-        if !waiting {
-            let _ = PRIORITY.compare_exchange(id, 0, AtomicOrder::Relaxed, AtomicOrder::Relaxed);
-        }
+    match fetch_candidate(c, active, at, true)? {
+        None => fetch_candidate(c, active, at, false),
+        job => Ok(job),
     }
-    fetch_candidate(c, active, at, 0)
 }
 fn fetch_candidate(
     c: &Connection,
     active: &[String],
     at: i64,
-    priority: i64,
+    retried: bool,
 ) -> R<Option<FetchJob>> {
     if active.len() >= MAX_FETCHES {
         return Ok(None);
@@ -1177,21 +1180,12 @@ fn fetch_candidate(
         WHERE stage=0 AND due<=?1 AND coalesce(json_extract(data,'$.domain'),'')
           NOT IN (SELECT value FROM json_each(?2))
         ORDER BY links.id DESC";
-    let focused;
-    let mut stmt = if priority > 0 {
-        focused = sql.replace("WHERE stage=0", "WHERE links.id=?3 AND stage=0");
-        c.prepare_cached(&focused)
-    } else {
-        c.prepare_cached(sql)
-    }
-    .map_err(err)?;
-    let hosts = json!(active).to_string();
-    let mut rows = if priority > 0 {
-        stmt.query(params![at, hosts, priority])
-    } else {
-        stmt.query(params![at, hosts])
-    }
-    .map_err(err)?;
+    let mut stmt = c.prepare_cached(sql).map_err(err)?;
+    // Skip links whose site is already serving another link's redirect or picture.
+    let hosts = json!([active, &previews::busy()].concat()).to_string();
+    let mut rows = stmt
+        .query(params![if retried { NOW } else { at }, hosts])
+        .map_err(err)?;
     while let Some(row) = rows.next().map_err(err)? {
         let Ok(url) = clean(&row.get::<_, String>(2).map_err(err)?) else {
             continue;
@@ -1208,13 +1202,6 @@ fn fetch_candidate(
 }
 
 fn load_page(url: &Url, video: bool) -> (PageMetadata, String) {
-    // Large decoded buffers can dwarf the compressed response. Serialize this
-    // step across the network workers, while allowing downloads to overlap.
-    static DECODE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let decode = |bytes: Vec<u8>| {
-        let _guard = DECODE.lock().unwrap_or_else(|e| e.into_inner());
-        preview(&bytes)
-    };
     let page = metadata(url, video);
     let mut pic = page
         .as_ref()
@@ -1222,14 +1209,14 @@ fn load_page(url: &Url, video: bool) -> (PageMetadata, String) {
         .filter(|p| !p.2.is_empty())
         .and_then(|p| url.join(&p.2).ok())
         .and_then(|v| fetch(v, 5_000_000).ok())
-        .map(decode)
+        .map(|bytes| preview(&bytes))
         .unwrap_or_default();
     if let Some(id) = video_id(url).filter(|_| pic.is_empty()) {
         if let Some(bytes) = Url::parse(&format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))
             .ok()
             .and_then(|v| fetch(v, 3_000_000).ok())
         {
-            pic = decode(bytes);
+            pic = preview(&bytes);
         }
     }
     (page, pic)
@@ -1252,7 +1239,6 @@ fn dispatch_fetches(
         };
         let reply = send.clone();
         let host = job.host.clone();
-        let dispatched = job.id;
         thread::Builder::new()
             .name("stash-metadata".into())
             .spawn(move || {
@@ -1262,8 +1248,6 @@ fn dispatch_fetches(
                 let _ = reply.send((job, page, pic));
             })
             .map_err(err)?;
-        let _ =
-            PRIORITY.compare_exchange(dispatched, 0, AtomicOrder::Relaxed, AtomicOrder::Relaxed);
         active.push(host);
     }
     Ok(())
@@ -1272,25 +1256,29 @@ fn dispatch_fetches(
 fn network_worker() -> R<()> {
     let mut c = db()?;
     let mut active = Vec::new();
-    let (send, receive) = std::sync::mpsc::sync_channel(MAX_FETCHES);
+    let channel = std::sync::mpsc::sync_channel(MAX_FETCHES);
     loop {
-        if let Err(e) = dispatch_fetches(&c, &mut active, &send, load_page, &root()) {
-            eprintln!("Could not dispatch preview: {e}");
-        }
-        if let Ok((job, page, pic)) = receive.recv_timeout(Duration::from_secs(2)) {
-            active.retain(|host| host != &job.host);
-            if let Err(e) = loaded(
-                &mut c,
-                job.id,
-                &job.url,
-                page,
-                &pic,
-                now(),
-                Some(job.revision),
-            ) {
-                eprintln!("Could not store link {}: {e}", job.id);
-                thread::sleep(Duration::from_millis(250));
-            }
+        network_step(&mut c, &mut active, &channel, &root());
+    }
+}
+/// Fills the free places, then stores the next result.
+fn network_step(
+    c: &mut Connection,
+    active: &mut Vec<String>,
+    (send, receive): &(
+        std::sync::mpsc::SyncSender<FetchReply>,
+        std::sync::mpsc::Receiver<FetchReply>,
+    ),
+    dir: &std::path::Path,
+) {
+    if let Err(e) = dispatch_fetches(c, active, send, load_page, dir) {
+        eprintln!("Could not dispatch preview: {e}");
+    }
+    if let Ok((job, page, pic)) = receive.recv_timeout(Duration::from_secs(2)) {
+        active.retain(|host| host != &job.host);
+        if let Err(e) = loaded(c, job.id, &job.url, page, &pic, now(), Some(job.revision)) {
+            eprintln!("Could not store link {}: {e}", job.id);
+            thread::sleep(Duration::from_millis(250));
         }
     }
 }
@@ -1350,7 +1338,7 @@ fn loaded(
     match page {
         Ok((title, description, _, facts)) => {
             tx.execute(
-                "UPDATE links SET stage=1,tries=0,due=0,note='' WHERE id=? AND stage=0",
+                "UPDATE links SET stage=1,tries=0,due=min(due,0),note='' WHERE id=? AND stage=0",
                 [id],
             )
             .map_err(err)?;
@@ -1455,6 +1443,11 @@ fn retry_selection(c: &Connection, ids: &[i64]) -> R<Vec<i64>> {
         .collect::<Result<Vec<i64>, _>>()
         .map_err(err)?;
     requeue(c, &selected)?;
+    c.execute(
+        "UPDATE links SET due=?1 WHERE stage=0 AND id IN (SELECT value FROM json_each(?2))",
+        params![NOW, json!(selected).to_string()],
+    )
+    .map_err(err)?;
     Ok(selected)
 }
 #[tauri::command]
@@ -1466,9 +1459,6 @@ async fn retry(ids: Vec<i64>) -> R<usize> {
             .map_err(err)?;
         let selected = retry_selection(&tx, &ids)?;
         tx.commit().map_err(err)?;
-        if let [id] = selected.as_slice() {
-            PRIORITY.store(*id, AtomicOrder::Relaxed);
-        }
         Ok(selected.len())
     })
     .await
@@ -2267,7 +2257,7 @@ mod tests {
         c.execute_batch("UPDATE links SET stage=0,due=900 WHERE id=4")
             .unwrap();
         assert_eq!(retry_selection(&c, &[4]).unwrap(), [4]);
-        assert_eq!(field::<i64>(&c, 4, "due"), 0);
+        assert_eq!(field::<i64>(&c, 4, "due"), NOW);
         assert!(retry_selection(&c, &[]).is_err());
     }
     #[test]
@@ -2325,9 +2315,9 @@ mod tests {
         let mut active = Vec::new();
         let dir = tempfile::tempdir().unwrap();
         dispatch_fetches(&c, &mut active, &tx, mock, dir.path()).unwrap();
-        assert_eq!(active.len(), MAX_FETCHES);
+        assert_eq!(active.len(), DEFAULT_FETCHES);
         assert_eq!(active[0], "slow.example.org");
-        for _ in 1..MAX_FETCHES {
+        for _ in 1..DEFAULT_FETCHES {
             let (job, _, _) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
             assert_ne!(job.host, "slow.example.org");
             assert_ne!(job.host, "extra.example.org");
@@ -2346,10 +2336,18 @@ mod tests {
         for url in ["other.org", "example.org/1", "www.example.org/2"] {
             save(&c, json!({"url":url})).unwrap();
         }
-        assert_eq!(fetch_candidate(&c, &[], 0, 1).unwrap().unwrap().id, 1);
-        assert!(fetch_candidate(&c, &["other.org".into()], 0, 1)
-            .unwrap()
-            .is_none());
+        // A retry goes first unless its site is busy.
+        c.execute("UPDATE links SET due=? WHERE id=1", [NOW])
+            .unwrap();
+        assert_eq!(pending_fetch(&c, &[], 0).unwrap().unwrap().id, 1);
+        assert_eq!(
+            pending_fetch(&c, &["other.org".into()], 0)
+                .unwrap()
+                .unwrap()
+                .id,
+            3
+        );
+        c.execute("UPDATE links SET due=0 WHERE id=1", []).unwrap();
         let job = pending_fetch(&c, &[], 0).unwrap().unwrap();
         assert_eq!(job.id, 3);
         assert_eq!(

@@ -30,3 +30,37 @@ python3 tests/performance.py results.json --app src-tauri/target/release/stash
 ```
 
 The app gets a temporary home, starts offline and runs in a sandbox that denies access to the real library. Use the built binary, not the installed app. Nothing enforces a threshold. See the [first baseline](performance-baseline.md) for results and known gaps.
+
+## Preview budgets
+
+```sh
+STASH_PHOTO=4000 cargo test --manifest-path src-tauri/Cargo.toml --locked --release bench::preview_budgets -- --exact --ignored --nocapture
+cargo test --manifest-path src-tauri/Cargo.toml --locked --release bench::browser_sessions -- --exact --ignored --nocapture
+```
+
+Both commands need macOS and use only a local mock server and temporary libraries. The second also needs Google Chrome. The first saves 60 links on different sites and runs each configuration in a new process. Pages take 300 ms, 10% take 3 s, 5% return HTTP 429 and 5% disconnect. Half of the pictures come from three shared hosts. Every picture is a 4000 × 3000 JPEG. Peak memory is the process footprint reported by `/usr/bin/time -l`. Set `STASH_CONFIGS` to choose other values.
+
+Results on an Apple M5 with 10 cores, 16 GB and macOS, on AC power. Other work was running, so small differences are noise. Cells with two values come from two runs. All runs stored the 54 pictures that were available.
+
+| Pages | Downloads | Decoders | Links/s | Peak MiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 4 | 1 | 0.86 | 54 |
+| 4 | 1 | 1 | 1.82 | 54 |
+| 4 | 2 | 1 | 2.93 | 58 |
+| **4** | **4** | **1** | 3.05, 3.01 | 54, 59 |
+| 8 | 4 | 1 | 4.72, 4.72 | 59, 58 |
+| 12 | 2 | 1 | 3.54 | 61 |
+| 12 | 4 | 1 | 6.13, 6.02 | 62, 62 |
+| 12 | 8 | 1 | 6.35 | 67 |
+| 12 | 8 | 2 | 6.36 | 103 |
+| 12 | 8 | 4 | 6.43, 6.44 | 182, 180 |
+
+Six mock pages in isolated Chrome 159 sessions, two runs. Memory adds the resident size of every Chrome process, so shared pages count more than once.
+
+| Sessions | Pages/min | Peak MiB |
+| ---: | ---: | ---: |
+| **1** | 43.0, 43.0 | 877, 883 |
+| 2 | 70.8, 78.6 | 1744, 1733 |
+| 3 | 83.1, 82.4 | 2608, 2601 |
+
+Bold rows are the defaults. More decoders cost memory without a useful gain. More than four downloads gain little. A second browser session is faster but doubles browser memory. More pages help, so Settings allows up to 12, but the default stays at four until real sites and networks are measured. The mock server has no bandwidth limit. The WebKit helper that macOS uses for previews refuses local addresses, so its memory and concurrency are not measured.

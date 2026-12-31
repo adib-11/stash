@@ -40,6 +40,7 @@ AI needs a processor with AVX2 on Windows, Linux and Intel Macs (most computers 
 - **⌘N / Ctrl+N** opens the save dialog. Separate links with spaces or new lines and press **⌘Return / Ctrl+Enter**. Apply notes, tags and a collection to the batch. Stash skips duplicate normalized URLs and leaves invalid entries for correction.
 - **⌘K / Ctrl+K** focuses search. Try two words from different parts of a title or note. The sparkle switches to optional semantic search.
 - **Open a card** to edit its details, retry a missing preview or visit the original. Favorite links for quick access or use Rediscover to shuffle older material.
+- **Settings → Network access** shows preview progress. Pause or resume previews, choose how many pages load at once, or pause them on battery. On battery, Stash otherwise loads one page at a time. Links you retry from a card or selection go first.
 - **Import bookmarks** accepts browser HTML, .stash backups and older Stash JSON exports. For .stash.age files, choose **Restore encrypted backup** inside Import bookmarks. Restore skips duplicate URLs and keeps existing previews.
 
 Use the [command line and read-only integrations](docs/cli.md) to search from a launcher, export Markdown or CSV, or connect a single collection to an MCP host.
