@@ -2,6 +2,15 @@ use super::*;
 use std::{env, path::PathBuf, process::Command};
 
 const HOST: &str = "local.adib.stash";
+fn default_root() -> R<PathBuf> {
+    dirs::data_local_dir()
+        .map(|dir| dir.join(HOST))
+        .ok_or_else(|| "User data directory unavailable".into())
+}
+
+mod location;
+pub use location::{location_command, prepare_root};
+
 pub fn root() -> PathBuf {
     #[cfg(test)]
     // Tests must never open the real library.
@@ -12,9 +21,14 @@ pub fn root() -> PathBuf {
         )
         .join(HOST);
     #[cfg(not(test))]
-    dirs::data_local_dir()
-        .expect("User data directory unavailable")
-        .join(HOST)
+    location::active().path.clone()
+}
+
+pub fn portable() -> bool {
+    #[cfg(test)]
+    return false;
+    #[cfg(not(test))]
+    location::active().portable
 }
 
 pub fn command(bin: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -239,7 +253,7 @@ pub fn connect() -> R<()> {
         .ok_or("Missing configuration directory")?
         .join("google-chrome/NativeMessagingHosts");
     #[cfg(windows)]
-    let dir = root().join("NativeMessagingHosts");
+    let dir = default_root()?.join("NativeMessagingHosts");
     fs::create_dir_all(&dir).map_err(err)?;
     let file = dir.join(format!("{HOST}.json"));
     // An AppImage runs from a temporary mount, so register the image itself.

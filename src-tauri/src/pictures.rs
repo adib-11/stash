@@ -127,6 +127,32 @@ pub fn original(c: &Connection, raw: String) -> R<String> {
     variant(c, raw, 0)
 }
 
+pub fn check_copy(c: &Connection) -> R<()> {
+    if !c.table_exists(None, "picture_files").map_err(err)? {
+        return Ok(());
+    }
+    for table in ["links", "trash"] {
+        let mut statement = c
+            .prepare(&format!(
+                "SELECT thumb,picture_files.bytes FROM {table}
+                 LEFT JOIN picture_files ON ref=thumb WHERE thumb GLOB 'pic:*'"
+            ))
+            .map_err(err)?;
+        let mut rows = statement.query([]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let marker: String = row.get(0).map_err(err)?;
+            let length: Option<i64> = row.get(1).map_err(err)?;
+            let length = length.and_then(|bytes| u64::try_from(bytes).ok());
+            if !fs::metadata(path(c, &marker)?)
+                .is_ok_and(|metadata| metadata.is_file() && length == Some(metadata.len()))
+            {
+                return Err("The copied library has missing or incomplete previews. Copy the full library.pictures folder and try again.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn store(c: &mut Connection, table: &str, id: i64, raw: &str, bytes: &[u8]) -> R<()> {
     let marker = key(bytes);
     let file = path(c, &marker)?;

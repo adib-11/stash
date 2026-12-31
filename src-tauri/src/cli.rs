@@ -8,7 +8,7 @@ use std::{
 };
 mod scoped;
 
-const HELP:&str="stash --cli list [LIMIT] | search QUERY [LIMIT] | health | add --write URL [TITLE [COLLECTION]] | export csv|markdown PATH | backup PATH.stash | grant|revoke --write COLLECTION | read COLLECTION QUERY | mcp COLLECTION";
+const HELP:&str="stash --cli list [LIMIT] | search QUERY [LIMIT] | health | add --write URL [TITLE [COLLECTION]] | export csv|markdown PATH | backup PATH.stash | grant|revoke --write COLLECTION | read COLLECTION QUERY | mcp COLLECTION | library-location [--write DIRECTORY|--default]";
 enum Action<'a> {
     Search(&'a str, usize),
     Health,
@@ -46,16 +46,37 @@ fn parse<'a>(args: &'a [&'a str]) -> Option<Action<'a>> {
 }
 pub(super) fn run() -> i32 {
     let args = std::env::args_os().skip(2).collect::<Vec<_>>();
+    if let [command, rest @ ..] = args.as_slice() {
+        if command == "library-location" {
+            let change = match rest {
+                [] => None,
+                [flag, path] if flag == "--write" => Some(path.as_os_str()),
+                _ => return invalid_arguments(),
+            };
+            return print_result(super::platform::location_command(change).map(Some));
+        }
+    }
     let words = args.iter().map(|a| a.to_str()).collect::<Option<Vec<_>>>();
     if matches!(words.as_deref(), Some(["--help"] | ["help"])) {
         println!("{}", json!({"usage":HELP}));
         return 0;
     }
     let Some(action) = words.as_deref().and_then(parse) else {
-        eprintln!("{}", json!({"error":"Invalid arguments","usage":HELP}));
-        return 2;
+        return invalid_arguments();
     };
-    match execute(&root().join("library.sqlite"), action) {
+    print_result(
+        super::platform::prepare_root()
+            .and_then(|()| execute(&root().join("library.sqlite"), action)),
+    )
+}
+
+fn invalid_arguments() -> i32 {
+    eprintln!("{}", json!({"error":"Invalid arguments","usage":HELP}));
+    2
+}
+
+fn print_result(result: R<Option<V>>) -> i32 {
+    match result {
         Ok(Some(value)) => match writeln!(io::stdout().lock(), "{value}") {
             Ok(()) => 0,
             Err(_) => 1,

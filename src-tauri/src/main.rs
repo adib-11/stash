@@ -42,8 +42,15 @@ fn err(e: impl ToString) -> String {
     e.to_string()
 }
 fn db() -> R<Connection> {
-    fs::create_dir_all(root()).map_err(err)?;
-    let c = Connection::open(root().join("library.sqlite")).map_err(err)?;
+    let dir = root();
+    let path = dir.join("library.sqlite");
+    let c = if platform::portable() {
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+    } else {
+        fs::create_dir_all(&dir).map_err(err)?;
+        Connection::open(path)
+    }
+    .map_err(err)?;
     init(c)
 }
 fn init(mut c: Connection) -> R<Connection> {
@@ -2077,7 +2084,10 @@ fn main() {
             return;
         }
 
-        let mut reply = native().unwrap_or_else(|e| json!({"error":e})).to_string();
+        let mut reply = platform::prepare_root()
+            .and_then(|()| native())
+            .unwrap_or_else(|e| json!({"error":e}))
+            .to_string();
         // Chromium disconnects a host that sends more than 1 MiB.
         if reply.len() > 1 << 20 {
             reply = json!({"error":"Too much to show. Narrow the search."}).to_string();
@@ -2085,6 +2095,15 @@ fn main() {
         let mut out = std::io::stdout();
         let _ = out.write_all(&(reply.len() as u32).to_ne_bytes());
         let _ = out.write_all(reply.as_bytes());
+        return;
+    }
+    if let Err(error) = platform::prepare_root() {
+        eprintln!("{error}");
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Stash library unavailable")
+            .set_description(&error)
+            .show();
         return;
     }
     tauri::Builder::default()

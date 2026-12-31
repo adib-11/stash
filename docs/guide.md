@@ -153,6 +153,15 @@ Stash keeps the SQLite database, cached previews and optional models on your mac
 | Windows | `%LOCALAPPDATA%\local.adib.stash` |
 | Linux | `$XDG_DATA_HOME/local.adib.stash` or `~/.local/share/local.adib.stash` |
 
+### Move the library to another directory
+
+1. Export an encrypted backup and keep the original library directory. Quit Stash and close its browser extension and CLI/MCP sessions before copying. Run `stash --cli library-location` to find the active directory. See [CLI setup](cli.md) for the executable path on your platform.
+2. Copy the whole directory to a destination outside the default library directory. Keep `library.sqlite`, any SQLite journal files, `library.pictures`, the snapshot directory and its index, preferences and any local AI models together. Use a local disk or a drive that is mounted exclusively on this computer while Stash runs. The copy includes existing CLI/MCP collection grants. Review those grants before connecting integrations on another device.
+3. Run `stash --cli library-location --write "/absolute/path/to/library"` with the copied directory's absolute path. Stash checks the database and looks for missing or truncated saved preview files before recording the new directory. A rejected location leaves the existing selection in place.
+4. Open Stash and check your links, previews, offline copies and scheduled snapshots. Check the browser extension and CLI if you use them. Keep the original or a verified backup until the new copy is working.
+
+If the destination is unavailable, reconnect the drive before starting Stash. Desktop, CLI/MCP and the native browser host use the same selection. With all Stash sessions closed, run `stash --cli library-location --write --default` to return to the default directory or select a different existing copy. Each directory has its own data. Switching does not copy or merge any edits. Use the same copy-and-select steps to recover on another device running a compatible version of Stash.
+
 ### Network access
 
 Saving or importing links contacts their source sites and image hosts. X and YouTube links may use their public embed services. YouTube video pages are also read for the duration and date. Screenshot fallbacks can run web scripts and load third-party resources in a temporary browsing session. They do not reuse your browser login. Some pages block previews or require sign-in. Use the extension for those. Stash stores a thumbnail and metadata, not an archive of the page or video.
