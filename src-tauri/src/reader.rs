@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(library::reader_hits(&c, "note:quartz"), 1);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("quotes.stash");
-        backup::export(&c, &path, &|_, _| Ok(())).unwrap();
+        backup::export(&c, &path, None, &|_, _| Ok(())).unwrap();
         let mut dest = init(Connection::open_in_memory().unwrap()).unwrap();
         capture(&mut dest, json!({"url":"example.net","reader":quote})).unwrap();
         backup::restore(&mut dest, &path, &|_, _| Ok(())).unwrap();
@@ -385,7 +385,7 @@ mod tests {
         let last = remaining["versions"][0]["id"].as_i64().unwrap();
         change(&mut dest, 2, "remove", last, None).unwrap();
         let detached = dir.path().join("detached.stash");
-        backup::export(&dest, &detached, &|_, _| Ok(())).unwrap();
+        backup::export(&dest, &detached, None, &|_, _| Ok(())).unwrap();
         let mut offline = init(Connection::open_in_memory().unwrap()).unwrap();
         backup::restore(&mut offline, &detached, &|_, _| Ok(())).unwrap();
         let id = offline
