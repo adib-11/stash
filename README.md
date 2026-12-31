@@ -77,7 +77,7 @@ If you move the app, click **Connect Chrome** again. Search on macOS can load th
 
 ### Document and design previews
 
-Stash reads available dimensions from Photoshop, GIMP and SVG headers and identifies EPS files. With previews enabled, Stash can show the first page of a PDF served as `application/pdf` up to 6 MB. The Mac app uses Core Graphics. Windows and Linux need Poppler’s `pdftoppm` on PATH. Stash does not download a renderer or send files to a conversion service. If rendering fails, the saved link remains available.
+Stash reads available dimensions from Photoshop, GIMP and SVG headers and identifies EPS files. With previews enabled, Stash can show the first page of a PDF up to 6 MB. The Mac app uses Core Graphics. Windows and Linux need Poppler’s `pdftoppm` on PATH. Stash does not download a renderer or send files to a conversion service. If rendering fails, the saved link remains available.
 
 ### Search text in saved previews
 

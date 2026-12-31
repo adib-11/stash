@@ -842,19 +842,6 @@ fn fetch_page(mut u: Url, limit: u64, page: Option<bool>) -> Result<(Vec<u8>, Op
         }
         let html = header("content-type").is_some_and(|v| v.contains("html"));
         let gzip = header("content-encoding").is_some_and(|v| v.eq_ignore_ascii_case("gzip"));
-        // The render probe normally reads only the HTML header. A PDF needs its trailer.
-        let pdf = header("content-type").is_some_and(|v| {
-            v.split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .eq_ignore_ascii_case("application/pdf")
-        });
-        let limit = if page == Some(true) && pdf {
-            6_000_000
-        } else {
-            limit
-        };
         let (limit, time) = (limit as usize, Duration::from_secs(25));
         return if gzip {
             read_body(flate2::read::MultiGzDecoder::new(res), limit, html, time)
