@@ -31,6 +31,7 @@ jobs:
       - run: bash tests/pr-checks.sh
       - run: bash tests/package.sh
       - run: python3 -m unittest discover -s tests -p test_chromium.py
+      - run: python3 -m unittest discover -s tests -p test_release_assets.py
       - if: github.ref == 'refs/heads/main'
         run: |
           python3 scripts/chromium.py
@@ -243,16 +244,8 @@ jobs:
           pattern: Stash-*
           path: in
       - run: |
-          shopt -s globstar
-          mkdir out
-          # Names without versions keep the README download links permanent.
-          mv in/Stash-macOS-ARM64/**/*.dmg out/Stash-Mac-Apple-Silicon.dmg
-          mv in/Stash-macOS-X64/**/*.dmg out/Stash-Mac-Intel.dmg
-          mv in/Stash-Windows-X64/**/*-setup.exe out/Stash-Windows-Setup.exe
-          mv in/Stash-Linux-X64/**/*.deb out/Stash-Linux.deb
-          mv in/Stash-Linux-X64/**/*.AppImage out/Stash-Linux.AppImage
-          mv in/Stash-Chromium/stash-chromium.zip out/Stash-Chromium.zip
-          cd out && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
+          python3 scripts/release_assets.py in out
+          cat out/SHA256SUMS.txt
       # Merging a new version number publishes the files that this run tested.
       - if: github.ref == 'refs/heads/main'
         run: |

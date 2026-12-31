@@ -35,6 +35,20 @@ Describe the change, desktop OS and test results. Include screenshots with synth
 
 Update the version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` and `src-tauri/tauri.conf.json`, edit `docs/release-notes.md`, then merge to `main`. CI creates the tag and publishes the installers after every platform passes.
 
+### Preparing a signed updater release
+
+To rehearse staging without publishing, set `bundle.createUpdaterArtifacts` to `true` for a build with a disposable [Tauri updater signing key](https://v2.tauri.app/plugin/updater/). Keep the matching public key in `STASH_UPDATER_PUBLIC_KEY` when compiling the client. A production rollout needs a permanent updater key kept as `TAURI_SIGNING_PRIVATE_KEY` in the protected release build environment, its password when set, and the platform signing credentials for macOS and Windows. Keep a recoverable copy of the production updater key. Existing clients trust the embedded public key.
+
+Use the same version and build outputs for the tested installers and updater payloads. The macOS updater needs the app archive and its `.sig` from each architecture, alongside the DMG. Windows and Linux reuse the tested NSIS installer and AppImage, each with its `.sig`. The Debian package follows the manual install path. If signing a prepared bundle with `tauri signer sign`, pass `--app-version` with the configured release version. Check this for the separate Intel bundling step as well.
+
+Arrange the verified build outputs under the same `Stash-*` folders as the workflow, inside `in`. Add the updater archives and sidecars alongside their corresponding platform assets, then run:
+
+```sh
+python3 scripts/release_assets.py in out --signed-updates
+```
+
+The staging command keeps the existing installer filenames and checksum format. It adds `latest.json`, signed payload sidecars, and the two macOS archives. It checks that each signature file is present, correctly encoded, and names the configured release version. Before enabling publication, verify each payload and its announced version with the pinned key in the updater client, exercise install and recovery on each platform, and configure the main build to retain the signed bundles and call the signed staging mode.
+
 ### CI scope
 
 Pull requests touching only the web UI run Svelte checks and a production build. Shared Rust changes also run rustfmt and the release-mode test suite on Ubuntu 22.04 using the Linux main build’s dependency cache, independently of the Mac packaging queue. Platform code, dependencies, packaging, workflows and unrecognized paths trigger all four desktop builds. For a platform-specific change in shared code, run Desktop manually on the branch before merging. Main always runs the entire desktop matrix for code changes. Only main assembles release assets.
