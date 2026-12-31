@@ -38,7 +38,7 @@ AI needs a processor with AVX2 on Windows, Linux and Intel Macs (most computers 
 ## Save and find links
 
 - **⌘N / Ctrl+N** opens the save dialog. Separate links with spaces or new lines and press **⌘Return / Ctrl+Enter**. Apply notes, tags and a collection to the batch. Stash skips duplicate normalized URLs and leaves invalid entries for correction.
-- **⌘K / Ctrl+K** focuses search. Try two words from different parts of a title or note. The sparkle switches to optional semantic search.
+- **⌘K / Ctrl+K** focuses search. Try two words from different parts of a title or note. Select the sparkle to add similar links from the optional local model. Keyword matches appear first and remain available if the model is missing.
 - **Open a card** to edit its details, retry a missing preview or visit the original. Favorite links for quick access or use Rediscover to shuffle older material.
 - **Settings → Network access** shows preview progress. Pause or resume previews, choose how many pages load at once, or pause them on battery. On battery, Stash otherwise loads one page at a time. Links you retry from a card or selection go first.
 - **Collections → Smart collections** saves groups of filters joined by AND or OR. Filter by site, type, tag, topic, status, date, source details and more. Links join and leave as they change, with live counts.
@@ -77,6 +77,12 @@ Choose **Search Stash library…** to search saved links with the same terms and
 
 If you move the app, click **Connect Chrome** again. Search on macOS can load the same folder from its Extensions settings. See [Chromium packaging and native host setup](docs/chromium.md) for ZIP verification, reconnect, upgrade, removal and browser support.
 
+### Search the library
+
+Search matches words across saved details, indexed screenshots and offline articles. Results highlight matches and name their source. Try `site:example.org tag:design is:unread`, `note:meeting`, `duration:>30s` or `reader:honey`. With indexed previews, use `color:blue`, `ocr:launch` or open a resource and choose **Filter by similar layout**. **Save query** keeps the query and whether to include similar meanings.
+
+Stash can suggest one spelling correction for an unknown word of four letters or more. Use `~guide` to include tutorials and walkthroughs. Other English synonym groups include `~photo`, `~developer`, `~movie`, `~colour` and `~favourite`. **Saved searches** lets you opt into recent searches and give recently opened matches a small boost.
+
 ### Search text in saved previews
 
 Open **Visual search** and choose **Index previews** for description, color and layout searches. **Index screenshot text** is a separate, optional pass. It reads existing thumbnails on-device with Apple Vision on macOS or a locally installed Tesseract with English data on Windows and Linux. No OCR engine is downloaded. Pause or close the dialog to stop after the current preview, then run again to resume or include new captures.
@@ -87,7 +93,7 @@ On macOS, **Index appearance** is another optional pass. It uses the image model
 
 Enter words in **Words in screenshots** to narrow any of these searches. All word prefixes must match; brackets mark matching text. Small or blurry text may be missed. Both optional passes skip saves marked private and check addresses locally without DNS, so they cannot detect every internal hostname.
 
-Screenshot text can include sensitive information. Up to 4,096 characters per preview are stored in a separate, unencrypted local index, not added to notes or general search. Choose **Clear screenshot text** to remove that index's contents without deleting previews. **Clear all visual data** also removes text, labels and image vectors. These are database deletions, not secure erasure.
+Screenshot text can include sensitive information. Up to 4,096 characters per preview are stored in a separate, unencrypted local index. Library searches can match this text and show excerpts. Notes stay unchanged. Choose **Clear screenshot text** to remove that index's contents without deleting previews. **Clear all visual data** also removes text, labels and image vectors. These are database deletions, not secure erasure.
 
 ## Privacy and storage
 

@@ -280,6 +280,7 @@
   // Count keyword rows separately. Similar cards can be ahead of their
   // natural keyword page, or absent from keyword results entirely.
   let loaded = 0;
+  const visualQuery = $derived(/(?:^|\s)(color|similar):/.test(query));
   async function refresh(append = false, keywordsFirst = false) {
     const version = ++serial;
     pending = true;
@@ -1372,7 +1373,7 @@
       {:else}
         <div class="empty">
           <strong>{semantic && pending ? "Looking for similar links…" : narrowed ? "No matching resources" : "Nothing here"}</strong>
-          <p>{/(?:^|\s)(color|similar):/.test(query) ? "Index previews in Visual search first." : narrowed ? "Try another search or filter." : empty[tab]}</p>
+          <p>{visualQuery ? "Index previews in Visual search first." : narrowed ? "Try another search or filter." : empty[tab]}</p>
           {#if narrowed}
             <button class="ghost" onclick={() => { remember(); query = ""; kind = "All"; }}>Clear search and filters</button>
           {:else if tab !== "Rediscover"}
@@ -1621,7 +1622,8 @@
     {/each}
     {#if moreTrash}<button class="ghost" disabled={working} onclick={() => trashPage(true)}>Show more</button>{/if}
   {:else if mode === "Visual search"}
-    <Visual source={current.id} inspect={(item:Item)=>show("Resource",item)} />
+    <!-- Recompute snippets too. Clearing OCR doesn't change link revisions. -->
+    <Visual changed={()=>{if (query.trim()) navigation++}} source={current.id} inspect={(item:Item)=>show("Resource",item)} />
   {:else if mode === "Export encrypted backup" || mode === "Restore encrypted backup"}
     <EncryptedBackup exporting={mode === "Export encrypted backup"}
       transfer={passphrase => act("transfer", { export: mode === "Export encrypted backup", passphrase })} />

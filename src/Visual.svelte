@@ -3,7 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import Picture from "./Picture.svelte";
 
-  let {source, inspect}: {source?:number; inspect:(item:T)=>void} = $props();
+  let {source, inspect, changed}: {source?:number; changed:()=>void; inspect:(item:T)=>void} = $props();
   type Counts = {total:number;processed:number;ready:number;checked:number;recognized:number;ocrAvailable:boolean;pictures:number;pictureAvailable:boolean};
   type Pass = "batch"|"ocr"|"picture";
   type Match = T & {palette:string[];evidence?:string;reasons:string[]};
@@ -52,6 +52,7 @@
     finally {
       if (live) await status().catch(e => message=String(e));
       indexing=false;
+      if (action!=="picture") changed();
     }
   }
 
@@ -61,6 +62,7 @@
       await invoke("visual_index",{action,after:0});
       rows=[];
       screenshot="";
+      if (action!=="clear_picture") changed();
       message="";
       await status();
     } catch(e) {message=String(e);}
@@ -95,7 +97,7 @@
 {#if stats}
   <p role="status" aria-live={indexing ? "off" : "polite"}>{indexing && pass==="batch" ? progress : stats.processed} of {stats.total} previews checked{indexing ? "" : " · "+stats.ready+" ready"}</p>
   {#if stats.ready}
-    <p>Optional: read screenshot text locally. This can include sensitive information. Text stays in the unencrypted library until cleared.</p>
+    <p>Optional: read screenshot text locally. This can include sensitive information. Indexed words appear in library searches and stay in the unencrypted library until cleared.</p>
     <p role="status" aria-live={indexing ? "off" : "polite"}>{indexing && pass==="ocr" ? progress : stats.checked} of {stats.ready} checked for text · {stats.recognized} with text</p>
     {#if !stats.ocrAvailable}<p>OCR unavailable. Requires the bundled Mac helper or Tesseract with English data on Windows or Linux.</p>{/if}
     {#if stats.pictureAvailable}
