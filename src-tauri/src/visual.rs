@@ -185,7 +185,8 @@ fn normalize_color(word: &str) -> &str {
 }
 
 fn layout_gap(grid: &[u8], target: &[u8]) -> f32 {
-    (distance(grid, target) as f32 / 48.0).sqrt() / 255.0
+    // Compare only the 4×4 RGB grid. Newer indexes append a style byte.
+    (distance(&grid[..48], &target[..48]) as f32 / 48.0).sqrt() / 255.0
 }
 
 /// Reuse the preview index without creating it or starting a scan of pictures.
@@ -205,7 +206,9 @@ pub(super) fn register_filters(c: &Connection) -> R<()> {
     c.create_scalar_function("stash_alike", 2, flags, |ctx| {
         let sample = ctx.get_raw(0).as_blob().unwrap_or_default();
         let target = ctx.get_raw(1).as_blob().unwrap_or_default();
-        Ok(sample.len() == 48 && target.len() == 48 && layout_gap(sample, target) <= 0.2)
+        Ok(matches!(sample.len(), 48 | 49)
+            && matches!(target.len(), 48 | 49)
+            && layout_gap(sample, target) <= 0.2)
     })
     .map_err(err)
 }

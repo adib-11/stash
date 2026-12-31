@@ -1925,7 +1925,7 @@ mod tests {
         assert!(!c.table_exists(None, "visual").unwrap());
         c.execute_batch(
             "CREATE TABLE visual(id INTEGER PRIMARY KEY, layout BLOB,palette BLOB);
-            INSERT INTO visual VALUES(1,zeroblob(48),x'0000ff'),(2,zeroblob(48),x'ffffff0000ff'),
+            INSERT INTO visual VALUES(1,zeroblob(48),x'0000ff'),(2,zeroblob(49),x'ffffff0000ff'),
             (3,zeroblob(48),x'0000ff'),(4,zeroblob(48),x'ff0000');
             UPDATE links SET note='private' WHERE id=3;",
         )
@@ -3142,6 +3142,7 @@ pub(super) fn benchmark_patch(c: &Connection) {
 pub(super) fn benchmark_page(c: &Connection, query: &str, vector: &[f32]) -> usize {
     let req = Request {
         query: query.into(),
+        semantic: !query.is_empty() && !vector.is_empty(),
         ..Default::default()
     };
     let page = read_page(c, &req, vector, false).unwrap();
