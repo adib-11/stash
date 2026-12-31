@@ -893,3 +893,24 @@ aside button { text-decoration: underline; }
   padding-inline-start: 18px;
   line-height: 1.5;
 }
+.discover {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+  font-size: 14px;
+}
+.discover select, .discover input[type=date] {
+  padding: 7px;
+  max-width: 220px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  font: inherit;
+}
+.discover summary { cursor: pointer; }
+.discover details[open] { flex-basis: 100%; }
+.discover label { display: inline-flex; align-items: center; gap: 6px; }
+.discover input[type=checkbox] { width: auto; }

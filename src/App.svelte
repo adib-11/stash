@@ -64,6 +64,36 @@
     if (!Array.isArray(item.facts)) return [];
     return item.facts.filter(f => typeof f === "string").slice(0,8).map(f => f.slice(0,160));
   }
+  import { choices, loadTimes, recent, weeklySeed, type Choice } from "./discovery";
+  let pick = $state<Choice>("random");
+  let project = $state("");
+  let savedDay = $state(new Date().toLocaleDateString("sv-SE"));
+  let track = $state(localStorage.discoveryTrack === "yes");
+  let days = $state(Number(localStorage.discoveryDays) || 7);
+  let visits = $state.raw(loadTimes("discoveryVisits"));
+  let dismissed = $state.raw(loadTimes("discoveryHidden"));
+  function record(key: string, values: Record<string,number>) {
+    try { localStorage.setItem(key, JSON.stringify(values)); }
+    catch { say("Could not save Rediscover preferences."); }
+    return values;
+  }
+  function resetVisits() {
+    localStorage.removeItem("discoveryVisits");
+    visits = {};
+  }
+  function discoveryRequest() {
+    if (tab !== "Rediscover") return {group:filter, shuffle:null};
+    const now = Date.now();
+    const history = track ? visits : {};
+    return {
+      group: pick === "project" ? project : "",
+      shuffle: pick === "weekly" ? weeklySeed(now) : Math.floor(seed * 2147483646) + 1,
+      discovery: {
+        mode:pick, day:savedDay, hidden:recent(dismissed,days,now),
+        opened:Object.keys(history).map(Number), recent:recent(history,30,now),
+      },
+    };
+  }
   const modKey = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
   const tabs = [
     { label: "Library", icon: Library },
@@ -177,8 +207,7 @@
           semantic,
           kind,
           favorites: tab === "Favorites",
-          group: filter,
-          shuffle: tab === "Rediscover" ? Math.floor(seed * 2147483646) + 1 : null,
+          ...discoveryRequest(),
           cursor: append ? cursor : null,
           known: append ? [] : items.map((x) => [x.id, x.revision]),
           selected: mode === "Resource" ? current.id : null,
@@ -238,6 +267,9 @@
     void filter;
     void kind;
     void seed;
+    if (tab === "Rediscover") {
+      void pick; void project; void savedDay; void dismissed; void days; void track; void visits;
+    }
     void navigation;
     clearSelection();
     ++serial;
@@ -315,7 +347,7 @@
   let restoreY: number | null = null;
   let typing = false;
   function snapshot() {
-    return { tab, filter, query, kind, semantic, seed, y: window.scrollY };
+    return { tab, filter, query, kind, semantic, seed, pick, project, savedDay, y: window.scrollY };
   }
   function remember() {
     back = [...back.slice(-49), snapshot()];
@@ -336,7 +368,7 @@
     }
     typing = false;
     restoreY = view.y;
-    ({ tab, filter, query, kind, semantic, seed } = view);
+    ({ tab, filter, query, kind, semantic, seed, pick, project, savedDay } = view);
     // A repeated view can have the same filters but a different scroll position.
     navigation++;
   }
@@ -391,6 +423,9 @@
     try {
       if (cmd === "transfer") transferProgress = [0, 0];
       const res = await invoke<any>(cmd, args);
+      if (cmd === "visit" && track && typeof args.id === "number" && args.state !== "private") {
+        visits = record("discoveryVisits", {...visits,[args.id]:Date.now()});
+      }
       if (cmd === "transfer" && !args.export && res) go("Library");
       if (cmd === "add") {
         go("Library");
@@ -542,7 +577,7 @@
     } else if (e.key === "Enter") {
       e.preventDefault();
       const item = hits[activeHit];
-      if (e.metaKey || e.ctrlKey) act("visit", {url:item.url});
+      if (e.metaKey || e.ctrlKey) act("visit", { url: item.url, id: item.id, state: item.state });
       else show("Resource", item);
     }
   }
@@ -790,6 +825,45 @@
           {#if compact}<LayoutGrid />{:else}<Rows3 />{/if}
         </button>{/if}
     </div>
+    {#if tab === "Rediscover"}
+      <section class="discover" aria-label="Rediscover settings">
+        <select aria-label="Suggestions" bind:value={pick}>
+          {#each Object.entries(choices) as [key, choice]}
+            <option value={key} disabled={key==="project" && !groups.length}>{choice[0]}</option>
+          {/each}
+        </select>
+        {#if pick === "project"}
+          <select aria-label="Project" bind:value={project}>
+            <option value="">All projects</option>
+            {#each groups as [name]}<option value={name}>{name}</option>{/each}
+          </select>
+        {:else if pick === "together"}
+          <input type="date" aria-label="Saved on" bind:value={savedDay}/>
+        {:else if pick === "random"}
+          <button class="ghost" onclick={() => seed = Math.random()}>Shuffle</button>
+        {/if}
+        <span>{choices[pick][1]}</span>
+        <details>
+          <summary>Preferences</summary>
+          <label>Hide dismissed cards for
+            <select bind:value={days} onchange={(e) => localStorage.discoveryDays = e.currentTarget.value}>
+              {#each [1,7,30] as n}<option value={n}>{n} {n===1?"day":"days"}</option>{/each}
+            </select>
+          </label>
+          <button class="ghost" onclick={() => dismissed = record("discoveryHidden",{})}>Show dismissed</button>
+          <label><input type="checkbox" checked={track} onchange={() => {
+            track = !track;
+            localStorage.discoveryTrack = track ? "yes" : "no";
+            if (!track) resetVisits();
+          }}/>Remember opens on this device</label>
+          <button class="ghost" onclick={resetVisits}>Clear history</button>
+          <p>Stores the resource ID and last open time locally. Turning this off clears history.</p>
+        </details>
+        {#if !track && ["forgotten","topics","unread"].includes(pick)}
+          <strong>History is off. No opens are recorded.</strong>
+        {/if}
+      </section>
+    {/if}
     {#if selecting}
       <div class="selection">
         <strong role="status">{chosen.size} selected</strong>
@@ -868,6 +942,10 @@
               <span class="mark" aria-hidden="true">{#if chosen.has(x.id)}<Check />{/if}</span>
             {:else}
             <div class="tools">
+              {#if tab === "Rediscover"}
+                <button class="round" title="Dismiss for {days} days" aria-label="Dismiss {x.title || x.url}"
+                  onclick={() => dismissed = record("discoveryHidden",{...dismissed,[x.id]:Date.now()})}><X /></button>
+              {/if}
               <button
                 class="round"
                 aria-pressed={liked(x)}
@@ -881,7 +959,7 @@
                 class="round"
                 aria-label={`Open original ${x.title || x.url}`}
                 title="Open original"
-                onclick={() => act("visit", { url: x.url })}
+                onclick={() => act("visit", { url: x.url, id: x.id, state: x.state })}
               >
                 <ArrowUpRight />
               </button>
@@ -1050,7 +1128,7 @@
     <div class="actions">
       <button
         class="primary"
-        onclick={() => act("visit", { url: current.url })}
+        onclick={() => act("visit", { url: current.url, id: current.id, state: current.state })}
       >
         Open original<ArrowUpRight />
       </button><button

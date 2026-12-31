@@ -425,6 +425,7 @@ pub struct Request {
     favorites: bool,
     group: String,
     shuffle: Option<u32>,
+    discovery: Option<Discovery>,
     cursor: Option<(String, i64)>,
     known: Vec<(i64, i64)>,
     selected: Option<i64>,
@@ -470,6 +471,43 @@ pub async fn retry_all() -> R<()> {
     .map_err(err)?
 }
 
+#[derive(Clone, Default, serde::Deserialize)]
+struct Discovery {
+    mode: String,
+    day: String,
+    hidden: Vec<i64>,
+    opened: Vec<i64>,
+    recent: Vec<i64>,
+}
+
+impl Discovery {
+    fn restrict(&self, filters: &mut Vec<&'static str>, args: &mut Vec<Value>) {
+        filters.push("cards.id NOT IN (SELECT value FROM json_each(?))");
+        args.push(Value::Text(json!(self.hidden).to_string()));
+        match self.mode.as_str() {
+            "anniversary" => filters.push("strftime('%m-%d',json_extract(links.data,'$.date'),'unixepoch','localtime')=strftime('%m-%d','now','localtime') AND date(json_extract(links.data,'$.date'),'unixepoch','localtime')<date('now','localtime')"),
+            "together" => {
+                filters.push("date(json_extract(links.data,'$.date'),'unixepoch','localtime')=?");
+                args.push(Value::Text(self.day.clone()));
+            }
+            "forgotten" | "unread" => {
+                if self.mode == "forgotten" {
+                    filters.push("cards.favorite=1 AND json_extract(links.data,'$.date')<unixepoch()-2592000");
+                }
+                filters.push("cards.id NOT IN (SELECT value FROM json_each(?))");
+                let ids = if self.mode=="forgotten" {&self.recent} else {&self.opened};
+                args.push(Value::Text(json!(ids).to_string()));
+            }
+            "topics" => {
+                filters.push("cards.topic<>'' AND cards.topic IN (SELECT c.topic FROM cards c JOIN links l ON l.id=c.id WHERE l.note<>'private' AND c.id IN (SELECT value FROM json_each(?))) AND cards.id NOT IN (SELECT value FROM json_each(?))");
+                let ids=json!(self.recent).to_string();
+                args.extend([Value::Text(ids.clone()),Value::Text(ids)]);
+            }
+            _ => {}
+        }
+    }
+}
+
 struct Matches {
     from: String,
     args: Vec<Value>,
@@ -505,12 +543,16 @@ impl Matches {
             args.push(Value::Text(term));
             order = "idx.rank".into();
         }
-        if !conditions.is_empty() {
+        if !conditions.is_empty() || req.shuffle.is_some() {
             from.push_str(" JOIN links ON links.id=cards.id");
             filters.extend(conditions);
             args.extend(params);
         }
         if let Some(seed) = req.shuffle {
+            filters.push("links.note<>'private'");
+            if let Some(d) = &req.discovery {
+                d.restrict(&mut filters, &mut args);
+            }
             // A fixed integer multiplier keeps each shuffle stable across pages.
             order = format!("((cards.id * {}) % 2147483647)", seed.max(1));
         }
@@ -839,6 +881,8 @@ fn read_page(c: &Connection, req: &Request, vector: &[f32], ai: bool) -> R<V> {
                 kind: req.kind.clone(),
                 favorites: req.favorites,
                 group: req.group.clone(),
+                shuffle: req.shuffle,
+                discovery: req.discovery.clone(),
                 ..Default::default()
             };
             let (_, lexical) = Matches::new(&exact).window(&tx, &exact, 30)?;
@@ -1230,6 +1274,51 @@ mod tests {
         );
         assert!(super::quick_hits(&c, "unmatched").unwrap().is_empty());
     }
+    #[test]
+    fn rediscover_respects_history_visibility_and_hybrid_search() {
+        let c = fixture(5);
+        c.execute_batch("UPDATE links SET data=json_set(data,'$.category','Art','$.date',100000,'$.favorite',1);
+            UPDATE links SET note='private' WHERE id=3;
+            DELETE FROM links WHERE id=4;").unwrap();
+        let mut req = Request {
+            shuffle: Some(1),
+            ..Default::default()
+        };
+        let mut d = super::Discovery {
+            hidden: vec![5],
+            ..Default::default()
+        };
+        assert_eq!(load(&c, &req)["ids"], json!([1, 2, 5]));
+        for mode in ["unread", "forgotten", "topics", "together"] {
+            d.mode = mode.into();
+            d.day = c
+                .query_row("SELECT date(100000,'unixepoch','localtime')", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            req.discovery = Some(d.clone());
+            let expected = if mode == "topics" {
+                json!([])
+            } else {
+                json!([1, 2])
+            };
+            assert_eq!(load(&c, &req)["ids"], expected);
+        }
+        d.opened = vec![1];
+        d.recent = vec![1];
+        for mode in ["topics", "forgotten", "unread"] {
+            d.mode = mode.into();
+            req.discovery = Some(d.clone());
+            assert_eq!(load(&c, &req)["ids"], json!([2]));
+        }
+        req.semantic = true;
+        req.query = "test".into();
+        assert_eq!(
+            read_page(&c, &req, &[1.], false).unwrap()["ids"],
+            json!([2])
+        );
+    }
+
     #[test]
     fn stable_cursors() {
         let c = fixture(113);
