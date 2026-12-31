@@ -2210,3 +2210,13 @@ pub(super) fn benchmark_patch(c: &Connection) {
         patch.to_string().len()
     );
 }
+
+#[cfg(test)]
+pub(super) fn benchmark_page(c: &Connection, query: &str, vector: &[f32]) -> usize {
+    let req = Request {
+        query: query.into(),
+        ..Default::default()
+    };
+    let page = read_page(c, &req, vector, false).unwrap();
+    page["total"].as_u64().unwrap() as usize
+}
