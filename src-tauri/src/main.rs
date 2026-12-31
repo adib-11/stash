@@ -14,6 +14,7 @@ mod organize;
 mod platform;
 mod reader;
 use platform::{origins, root};
+mod developer;
 mod network;
 mod previews;
 mod visual;
@@ -1643,6 +1644,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            developer::developer_info,
             launcher::launcher_key,
             library::research,
             library::quick_search,

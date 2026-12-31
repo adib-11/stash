@@ -147,6 +147,9 @@ impl Report {
                     d[key] = item[key].clone()
                 }
             }
+            if !item["developer"].is_null() {
+                d["developer"] = crate::developer::restore(&item["developer"])?;
+            }
             if let Some(versions) = item["readerVersions"].as_array() {
                 super::reader::restore(c, &mut d, versions)?;
             }
@@ -259,6 +262,12 @@ mod tests {
         .unwrap();
         let highlights = json!([{"quote":"বাংলা","annotation":"context","captured":345}]);
         c.execute("UPDATE links SET data=json_set(data,'$.highlights',json(?),'$.reading','reading','$.manualTopic',json('true')) WHERE id=1",[highlights.to_string()]).unwrap();
+        let snippet = "    return \"বাংলা\";\n";
+        c.execute(
+            "UPDATE links SET data=json_set(data,'$.developer',json(?)) WHERE id=1",
+            [json!({"code":snippet,"version":"v1","days":1}).to_string()],
+        )
+        .unwrap();
         let mut bytes = vec![];
         assert_eq!(encode(&c, &mut bytes, &ok).unwrap(), 2);
         let mut dest = library();
@@ -270,6 +279,9 @@ mod tests {
         decode(&mut dest, &bytes[..], &ok).unwrap();
         let item = read(&dest, 1).unwrap();
         assert_eq!(item["notes"], "Hi\nthere");
+        assert_eq!(item["developer"]["code"], snippet);
+        assert_eq!(item["developer"]["version"], "v1");
+        assert_eq!(item["developer"]["days"], 0);
         assert_eq!(item["highlights"], highlights);
         assert_eq!(item["manualTopic"], true);
         assert_eq!(item["reading"], "reading");
