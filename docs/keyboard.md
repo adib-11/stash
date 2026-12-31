@@ -1,13 +1,13 @@
 # Keyboard and screen reader tests
 
-Run with VoiceOver on macOS, NVDA on Windows and Orca on Linux. Repeat at 200% zoom with reduced motion and high contrast. Check visible focus, readable labels and announcements.
+Run with VoiceOver on macOS, NVDA on Windows and Orca on Linux. Repeat at 200% zoom (Cmd/Ctrl and +, five times on macOS and Linux) with reduced motion and high contrast. Check visible focus, readable labels and announcements.
 
 - Use Cmd/Ctrl+N to save links. Check invalid links remain editable and successful saves announce their count.
 - Use Cmd/Ctrl+K to search. Verify result counts and selected filter states. Tab to a card.
 - Use arrows in grid and compact views across the 48-item boundary. Home and End move to the first and last loaded cards. Tab reaches favorite and open actions. Check the favorite state.
 - Press Enter to inspect. Tab through actions and press Escape to return to the same card, including after scrolling. Check editing and cancellation.
 - Import a backup and verify progress, completion and failures with keyboard only.
-- When bulk editing and recoverable trash ship, test selection without dragging, confirmation, undo, restoring and focus after removal.
+- Test selection without dragging, confirmation, undo, restoring and focus after removal.
 
 ## Navigation and feedback
 
@@ -31,3 +31,34 @@ Run `npm run build` and `python3 tests/launcher.py` with Python Playwright and C
 - In Settings → Shortcuts and saved searches, choose Cmd/Ctrl+Shift+J, U or L to summon Stash from another app while Stash is running. Off is the default. Some desktop environments reserve shortcuts or restrict global hotkeys.
 - Verify a shortcut conflict keeps the previous binding. macOS lets two apps register the same shortcut without an error, so Stash cannot report that conflict there. Choose another key if both apps respond. Select Off, restart and check the shortcut is released. Trigger the shortcut during an edit and verify the draft remains intact.
 - Check copying Markdown, editing tags, changing favorites, moving to Trash and undo. Use the browser extension shortcut Ctrl+Shift+Y (Cmd+Shift+Y on macOS unless remapped) to save an active browser tab.
+
+## Results
+
+### Screen readers
+
+No screen reader run is recorded yet. Record the OS, browser engine and reader versions with each result.
+
+| Platform | Reader | Status |
+| --- | --- | --- |
+| macOS, WKWebView | VoiceOver | Not run |
+| Windows, WebView2 | NVDA | Not run |
+| Linux, WebKitGTK | Orca | Not run |
+
+### Automated browser checks
+
+Run `npm run build`, `python3 -m playwright install webkit` and `python3 tests/accessibility.py`. The test uses mocked data and keyboard activation. It checks focus, accessible names, live-region updates, emulated forced colors, contrast and reduced motion, and layout in the minimum and default windows at 200% zoom. It cannot show what a screen reader speaks or how the packaged app behaves.
+
+| Date | Engine | OS | Result |
+| --- | --- | --- | --- |
+| 2026-12-31 | Chrome 159.0.8154.113 | macOS 27.3 (26C62), arm64 | Passed |
+| 2026-12-31 | Playwright 1.60.0 WebKit 26.4 (build 2287) | macOS 27.3 (26C62), arm64 | Passed |
+
+Zoom is simulated by halving the viewport. In WebKit on macOS, Tab skips buttons by default. Use Option+Tab or turn on Keyboard navigation in System Settings.
+
+These checks found and now cover:
+
+- Focus was lost after failed saves, Show more, clearing a search or selection, opening a collection, removing a favorite and starting a restore.
+- Messages appeared in newly inserted status regions, or behind an open dialog where assistive technology cannot reach them.
+- AI setup failures and finished previews were not announced. Restores announced every progress step, and each search announced zero results first.
+- Focus rings had low contrast and the search field had none in forced colors. Increased contrast had no styles.
+- The app had no zoom shortcut, and the selection bar covered cards at 200% zoom.

@@ -1,0 +1,274 @@
+"""Run after npm run build with Python Playwright, Chrome and Playwright WebKit.
+
+Checks focus, names, live-region updates and layout with mocked IPC. This is not a screen reader run.
+"""
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import platform
+import re
+from threading import Thread
+
+from playwright.sync_api import sync_playwright
+
+
+MOCK = r"""
+// Record changes a reader can receive: a region already present, visible and not inert, or a new alert.
+window.said = [];
+const known = new WeakSet();
+new MutationObserver(changes => {
+  const modal = document.querySelector('dialog:modal'), hit = new Set();
+  for (const change of changes) {
+    const region = (change.target.closest ? change.target : change.target.parentElement)?.closest('[role=status],[role=alert]');
+    if (known.has(region)) hit.add(region);
+    for (const node of change.addedNodes) if (node.matches?.('[role=alert]')) hit.add(node);
+  }
+  for (const region of hit) {
+    const text = region.textContent.trim().replace(/\s+/g, ' ');
+    if (text && region.isConnected && region.checkVisibility() && (!modal || modal.contains(region))) said.push(text);
+  }
+  document.querySelectorAll('[role=status],[role=alert]').forEach(region => known.add(region));
+}).observe(document, {childList:true, subtree:true, characterData:true});
+
+const rows = Array.from({length:96}, (_,i) => ({
+  id:i+1, title:'Item '+(i+1), url:'https://example.org/'+(i+1), domain:'example.org', kind:'Website',
+  date:1770000000, stage:4, pictureRevision:0, favorite:i<3, revision:1, state:'', tags:'design'
+}));
+const gone = new Set();
+window.on = {}; window.fail = {}; window.held = {};
+window.ai = {ready:true, running:false, done:0, total:2e9, error:''};
+window.preview = state => { rows[0] = {...rows[0], state}; on.changed(); };
+window.__TAURI_INTERNALS__ = {
+  transformCallback: callback => callback,
+  async invoke(cmd, args={}) {
+    await new Promise(done => setTimeout(done, 20));
+    if (cmd === 'plugin:event|listen') on[args.event] = args.handler;
+    if (fail[cmd]) throw fail[cmd];
+    if (held[cmd]) await new Promise(done => held[cmd] = done);
+    if (cmd === 'ai_status') return {...ai};
+    if (cmd === 'network_mode') return false;
+    if (cmd === 'page') {
+      const {query, favorites, cursor} = args.request, start = cursor?.[1] ?? 0;
+      const all = rows.filter(x => !gone.has(x.id) && (!favorites || x.favorite) && x.title.includes(query));
+      const page = all.slice(start, start+48);
+      return {ids:page.map(x => x.id), changed:page, total:all.length, size:96, groups:[['Design',96]], retry:0,
+        cursor:start+48 < all.length ? ['', start+48] : null, selected:null, suggest:null, combined:false};
+    }
+    if (cmd === 'edit') { rows[args.id-1] = {...rows[args.id-1], ...args.input}; return; }
+    if (cmd === 'add') return args.input.url.includes('bad') ? {saved:0, duplicates:0, rejected:['bad']}
+      : {saved:1, duplicates:0, rejected:[]};
+    if (cmd === 'organize') {
+      if (args.action === 'trash') args.ids.forEach(id => gone.add(id));
+      if (args.action === 'restore') args.ids.forEach(id => gone.delete(id));
+      if (args.action === 'undo') gone.clear();
+      return;
+    }
+    if (cmd === 'discarded') return [...gone].map(id => rows[id-1]);
+    if (cmd === 'transfer') return 'Restored 5 links';
+    if (cmd === 'quick_search') return rows.slice(0,8);
+    return 1;
+  }
+};
+"""
+SETTLED = 300
+
+
+def exercise(browser, engine, url):
+    errors = []
+    # Safari skips buttons with Tab unless Option is held or macOS keyboard navigation is on.
+    tab = "Alt+Tab" if engine == "webkit" else "Tab"
+
+    def load(setup="", **options):
+        page = browser.new_page(**options)
+        page.set_default_timeout(4000)
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.add_init_script(MOCK + setup)
+        page.goto(url)
+        page.wait_for_selector(".card")
+        page.wait_for_timeout(SETTLED)
+        page.evaluate("said.length = 0")
+        return page
+
+    page = load()
+
+    def button(name):
+        return page.get_by_role("button", name=name, exact=True)
+
+    def card(number):
+        return page.locator(f'[data-resource-id="{number}"] .card')
+
+    def use(target, focus, *said, key="Enter"):
+        """Activate by keyboard, then require the focused control and the exact announcements."""
+        target.focus()
+        page.keyboard.press(key)
+        page.wait_for_timeout(SETTLED)
+        found = page.evaluate("""() => { const e = document.activeElement;
+          return e === document.body ? 'nothing' : e.ariaLabel || e.title || e.textContent.trim() || e.tagName; }""")
+        assert re.fullmatch(focus, found), f"{target}: focus is on {found}, expected {focus}"
+        heard = page.evaluate("said.splice(0)")
+        assert heard == list(said), f"{target}: announced {heard}, expected {list(said)}"
+
+    # Every control in the header, toolbar and first card is reachable in order.
+    reached = []
+    while "Open original Item 1" not in reached:
+        assert len(reached) < 40, reached
+        page.keyboard.press(tab)
+        reached.append(page.evaluate("document.activeElement.ariaLabel || document.activeElement.title || document.activeElement.textContent.trim()"))
+    order = ["Stash", "Library", "Search library", "Library settings", "Select", "Inspect Item 1, example.org",
+             "Favorite Item 1", "Open original Item 1"]
+    assert [name for name in reached if name in order] == order, reached
+
+    # Save, with an invalid link first.
+    page.keyboard.press("Control+n")
+    links = page.locator("dialog textarea").first
+    links.fill("bad")
+    use(button("Save link"), "Save link", "0 saved · 0 duplicates. Fix the remaining invalid links below.")
+    links.fill("https://example.org/new")
+    use(button("Save link"), "Search library", "1 saved · 0 duplicates", "48 of 96 resources loaded")
+
+    # Search and paging.
+    page.keyboard.press("Control+k")
+    page.keyboard.insert_text("Item 9")
+    page.wait_for_timeout(SETTLED)
+    page.keyboard.insert_text("zz")
+    use(page.get_by_label("Search library"), "Search library", "8 of 8 resources loaded", "No resources found", key="Shift")
+    use(button("Clear search"), "Search library", "48 of 96 resources loaded")
+    use(button("Show more"), "Inspect Item 49, .*", "96 of 96 resources loaded")
+    use(card(49), "Inspect Item 1, .*", key="Home")
+
+    # Inspect, failed edits and controls that disappear when used.
+    use(card(1), "Close")
+    use(button("Edit"), "INPUT")
+    page.evaluate("fail.edit = 'Disk full'")
+    use(button("Save changes"), "Save changes", "Disk full")
+    use(button("Save changes"), "Inspect Item 1, .*", key="Escape")
+    use(button("Favorite Item 4"), "Favorite Item 4", "Could not update favorite. Disk full")
+    page.evaluate("delete fail.edit")
+    use(button("Favorites"), "Favorites", "3 of 3 resources loaded")
+    use(button("Favorite Item 2"), "Inspect Item 3, .*", "2 of 2 resources loaded")
+    use(button("Collections"), "Collections", "1 collections")
+    use(page.locator(".group"), "Design", "48 of 96 resources loaded")
+    use(button("Library"), "Library", "48 of 96 resources loaded")
+
+    # Restore a backup.
+    for result in ["Restored 5 links", "Not a Stash backup"]:
+        use(button("Library settings"), "Close")
+        use(page.locator("dialog").get_by_text("Import bookmarks"), "Close")
+        page.evaluate("held.transfer = true")
+        use(button("Choose file"), "Cancel transfer")
+        page.evaluate("for (let n = 0; n <= 1000; n += 100) on['transfer-progress']({payload:[n,1000]})")
+        page.wait_for_timeout(SETTLED)
+        assert page.evaluate("said.splice(0)") == ["Transferring links…"]
+        failed = result.startswith("Not")
+        page.evaluate("text => { const done = held.transfer; held = {}; done(text && Promise.reject(text)); }", result if failed else "")
+        page.wait_for_timeout(SETTLED)
+        heard = page.evaluate("said.splice(0)")
+        assert heard == ([result] if failed else [result, "48 of 96 resources loaded"]), heard
+    use(button("Close"), "Library settings")
+
+    # Bulk edit, Trash, undo and restore.
+    use(button("Select"), "Done")
+    use(button("Clear selection"), "Library")
+    use(button("Select"), "Done")
+    use(card(5), "Select Item 5, .*", "1 selected")
+    use(button("Organize"), "INPUT")
+    page.keyboard.insert_text("work")
+    use(button("Add tags"), "Search library", "1 updated Undo")
+    use(button("Select"), "Done")
+    use(card(5), "Select Item 5, .*", "1 selected")
+    use(button("Organize"), "INPUT")
+    use(button("Move to Trash"), "Close")
+    use(button("Move to Trash"), "Search library", "1 moved to Trash Undo", "48 of 95 resources loaded")
+    page.evaluate("preview('working')")
+    page.wait_for_timeout(SETTLED)
+    page.evaluate("preview('')")
+    page.wait_for_timeout(SETTLED)
+    assert button("Undo").count() == 1, "Background completion replaced Undo"
+    page.evaluate("said.length = 0")
+    use(button("Undo"), "Library", "Change undone", "48 of 96 resources loaded")
+    page.wait_for_function("said.length")
+    assert page.evaluate("said.splice(0)") == ["Finished processing links in this view"]
+    use(card(6), "Close")
+    use(button("Move to Trash"), "Close")
+    use(button("Move to Trash"), "Search library", "1 moved to Trash Undo", "48 of 95 resources loaded")
+    use(button("Library settings"), "Close")
+    use(page.locator("dialog").get_by_text("Trash", exact=True), "Close")
+    use(page.locator(".restore"), "Library settings", "Resource restored", "48 of 96 resources loaded")
+    page.close()
+
+    # Background completion and failure reach an open dialog without moving focus.
+    for error, expected in [("", "On-device AI is ready. Summaries will appear as links are processed."),
+                            ("Download failed", "AI setup stopped. Download failed")]:
+        page = load("ai = {...ai, ready:false, running:true};")
+        page.keyboard.press("Control+n")
+        page.wait_for_selector("dialog textarea:focus")
+        page.evaluate("error => { ai = {...ai, ready:!error, running:false, error}; }", error)
+        page.wait_for_function("said.length")
+        assert page.evaluate("said") == [expected]
+        assert page.locator("dialog textarea:focus").count() == 1
+        page.close()
+
+    # The minimum and default windows at 200% zoom are 370 x 275 and 670 x 430 CSS pixels.
+    for width, height in [(370, 275), (670, 430)]:
+        page = load(viewport={"width": width, "height": height})
+
+        def fits(name):
+            wide = page.evaluate("""() => { const e = document.querySelector('dialog[open]') || document.documentElement;
+              return e.scrollWidth - e.clientWidth; }""")
+            assert wide <= 0, f"{name} overflows by {wide}px at {width}px"
+            unnamed = re.findall(r"- (?:button|textbox|combobox|checkbox|spinbutton|progressbar)(?::| \[|$).*",
+                                 page.locator("body").aria_snapshot(), re.M)
+            assert not unnamed, f"{name}: {unnamed}"
+
+        fits("Library")
+        button("Select").click()
+        fits("Selection")
+        assert page.locator(".selection").evaluate("e => getComputedStyle(e).position") == "static"
+        button("Done").click()
+        card(1).click()
+        fits("Resource")
+        button("Edit").click()
+        fits("Edit resource")
+        page.keyboard.press("Escape")
+        for label in ["Trash", "Import bookmarks", "Export encrypted backup", "Quick search", "Shortcuts and saved searches"]:
+            button("Library settings").click()
+            fits("Settings")
+            page.locator("dialog .option").filter(has_text=label).first.click()
+            page.wait_for_timeout(100)
+            fits(label)
+            page.keyboard.press("Escape")
+        page.close()
+
+    page = load()
+    ring = "e => { e.focus(); const s = getComputedStyle(e.closest('.search') || e); return s.outlineStyle + s.outlineWidth; }"
+    style = "([e, name]) => getComputedStyle(document.querySelector(e))[name]"
+    for media in [{}, {"forced_colors": "active"}, {"contrast": "more"}]:
+        page.emulate_media(**media)
+        for control in ['.search input', ".brand", ".card", ".tools .round"]:
+            assert page.locator(control).first.evaluate(ring) == "solid2px", (media, control)
+    assert page.evaluate(style, [".title small", "color"]) == page.evaluate(style, ["body", "color"])
+    page.emulate_media(forced_colors="active", contrast="no-preference")
+    page.keyboard.press("Control+Shift+p")
+    page.wait_for_selector("#quick-0")
+    assert page.evaluate(style, ["#quick-0", "borderTopWidth"]) == "2px"
+    page.emulate_media(reduced_motion="reduce")
+    assert page.evaluate(style, [".card", "transitionProperty"]) == "none"
+    page.close()
+    assert not errors, errors
+
+
+class Quiet(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+dist = Path(__file__).resolve().parents[1] / "dist"
+with ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(dist))) as server:
+    Thread(target=server.serve_forever, daemon=True).start()
+    with sync_playwright() as playback:
+        for engine, options in [("chromium", {"channel": "chrome"}), ("webkit", {})]:
+            browser = getattr(playback, engine).launch(**options)
+            exercise(browser, engine, f"http://127.0.0.1:{server.server_port}")
+            print(f"{engine} {browser.version} on {platform.platform()}: accessibility checks passed")
+            browser.close()
+    server.shutdown()

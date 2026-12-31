@@ -183,7 +183,8 @@
     ai = await invoke<AI>("ai_status");
     if (ai.running) aiTimer = setTimeout(checkAI, 1000);
     else if (was && ai.ready)
-      say("On-device AI is ready. Summaries will appear as links are processed.");
+      announce("On-device AI is ready. Summaries will appear as links are processed.");
+    else if (was && ai.error) announce(`AI setup stopped. ${ai.error}`);
   }
   let offline = $state(false), switching = $state(false);
   async function networkMode(value: boolean | null = null) {
@@ -205,6 +206,11 @@
     message = m;
     clearTimeout(timer);
     timer = setTimeout(() => (message = ""), 4600);
+  }
+  // Background results wait for an Undo offer instead of replacing it.
+  function announce(m: string) {
+    if (undoable) setTimeout(() => announce(m), 1000);
+    else say(m);
   }
   let transferProgress = $state<[number, number] | null>(null);
   let refreshTimer: ReturnType<typeof setTimeout>;
@@ -242,7 +248,10 @@
         const row = previous.get(id);
         if (row) next.set(id, row);
       }
+      const waiting = append ? [] : items.filter(x => x.state === "working");
       items = [...next.values()];
+      if (waiting.length && waiting.every(x => next.has(x.id)) && !items.some(x => x.state === "working"))
+        announce("Finished processing links in this view");
       cursor = result.cursor;
       total = result.total;
       suggestion = result.suggest;
@@ -308,7 +317,33 @@
     const wait = setTimeout(() => refresh(), q ? (meaning ? 340 : 90) : 0);
     return () => clearTimeout(wait);
   });
+  let heading = $state<HTMLElement>();
+  let last: HTMLElement | null = null;
+  let place: string | null | undefined;
+  // Removing or disabling the focused control drops focus. Return it once the control
+  // is usable, or move to whatever took its place.
+  function keepFocus() {
+    if (!last || (working && !dialog.open)) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== last) return;
+    if (last.isConnected) {
+      if (active !== last && !last.matches(":disabled")) last.focus({preventScroll:true});
+      return;
+    }
+    const next = dialog.open ? dialog.querySelector<HTMLElement>("button:enabled")
+      : place && document.querySelector<HTMLElement>(`[aria-posinset="${place}"] .card`);
+    (next || heading || searchBox).focus({preventScroll:true});
+  }
+  $effect(() => { if (!working) keepFocus(); });
+  async function showMore() {
+    const count = items.length;
+    await refresh(true);
+    await tick();
+    document.querySelector<HTMLElement>(`[aria-posinset="${count + 1}"] .card`)?.focus({preventScroll:true});
+  }
   onMount(() => {
+    const observer = new MutationObserver(keepFocus);
+    observer.observe(document.body, {childList:true, subtree:true, attributeFilter:["disabled"]});
     networkMode();
     checkAI();
     const stop = listen("changed", scheduleRefresh);
@@ -322,6 +357,7 @@
     });
     return () => {
       ++serial;
+      observer.disconnect();
       stop.then((fn) => fn());
       stopQuick.then((fn) => fn());
       stopProgress.then((fn) => fn());
@@ -579,6 +615,7 @@
   let selecting = $state(false), chosen = $state.raw(new Set<number>());
   let anchor: number | undefined;
   let bulkText = $state(""), canUndo = $state(false);
+  const undoable = $derived(canUndo && (message.endsWith("moved to Trash") || message.endsWith("updated") || message.startsWith("Notes merged")));
   type Removed = Pick<Item, "id" | "title" | "url">;
   let removed = $state.raw<Removed[]>([]);
   let moreTrash = $state(false);
@@ -764,12 +801,17 @@
 </script>
 
 <svelte:window onkeydown={keys} />
-<span class="sr-only" role="status">{!groupsView ? `${items.length} of ${total} resources loaded` : ""}</span>
+<svelte:document onpointerdown={() => (last = null)} onfocusin={(e) => {
+  last = e.target as HTMLElement;
+  place = last.closest("[aria-posinset]")?.getAttribute("aria-posinset");
+}} />
+<span class="sr-only" role="status">{busy || loading ? "" : groupsView ? `${groups.length} collections`
+  : total ? `${items.length} of ${total} resources loaded` : "No resources found"}</span>
 <header>
   <button class="brand" onclick={() => go("Library")}><i></i>Stash</button>
   <div class="history">
-    <button title="Back" disabled={!back.length} onclick={() => travel(false)}><ArrowLeft /></button>
-    <button title="Forward" disabled={!forward.length} onclick={() => travel(true)}><ArrowRight /></button>
+    <button title="Back" aria-disabled={!back.length} onclick={() => travel(false)}><ArrowLeft /></button>
+    <button title="Forward" aria-disabled={!forward.length} onclick={() => travel(true)}><ArrowRight /></button>
   </div>
   <nav>
     {#each tabs as t}<button
@@ -788,7 +830,7 @@
       oninput={(event) => { if (!typing) remember(); typing = true; query = event.currentTarget.value; }}
       onblur={() => (typing = false)}
       value={query}
-    />{#if query}<button title="Clear search" onclick={() => { remember(); query = ""; }}>
+    />{#if query}<button title="Clear search" onclick={() => { remember(); query = ""; searchBox.focus(); }}>
         <X />
       </button>{/if}<button
       class={semantic ? "on" : ""}
@@ -906,7 +948,7 @@
           >
             <ArrowLeft />
           </button>{/if}
-        <h1>{filter || tab}</h1>
+        <h1 bind:this={heading} tabindex="-1">{filter || tab}</h1>
         <small>{groupsView ? groups.length : total}</small>
         <button class="ghost" onclick={() => show("Boards")}>Boards</button>
       </div>
@@ -1097,7 +1139,7 @@
       {#if cursor && items.length < total}<button
           class="primary more"
           disabled={pending}
-          onclick={() => refresh(true)}
+          onclick={showMore}
         >
           Show more
         </button>{/if}
@@ -1111,8 +1153,12 @@
   </div>
   {#if transferProgress}
     <p role="status">
-      {transferProgress[1] ? `${transferProgress[0]} of ${transferProgress[1]} links` : "Preparing transfer…"}
+      {transferProgress[1] ? "Transferring links…" : "Preparing transfer…"}
     </p>
+    {#if transferProgress[1]}
+      <progress aria-label="Transfer progress" max={transferProgress[1]} value={transferProgress[0]}></progress>
+      <small>{transferProgress[0]} of {transferProgress[1]} links</small>
+    {/if}
     <button class="ghost" onclick={() => invoke("cancel_transfer")}>Cancel transfer</button>
   {:else if mode === "Boards"}
     <Boards ids={[...chosen]} />
@@ -1583,9 +1629,11 @@
     </button>
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
+  <!-- An open dialog makes the page status below inert. -->
+  <div role="status">{message}</div>
 </dialog>
-{#if message}<aside role="status">{message}
-  {#if canUndo && (message.endsWith("moved to Trash") || message.endsWith("updated") || message.startsWith("Notes merged"))}
+<div role="status">{#if message}<aside>{message}
+  {#if undoable}
     <button disabled={working} onclick={() => organize("undo")}>Undo</button>
   {/if}
-</aside>{/if}
+</aside>{/if}</div>
