@@ -178,8 +178,8 @@ fn details(item: &V, facts: &mut Vec<String>) {
             add(facts, "Design ", &item["artMedium"]);
         }
         "Article" | "BlogPosting" | "NewsArticle" => {
-            let minutes = library::duration(s(item, "timeRequired")).unwrap_or(0) as u64;
-            reading_time(facts, minutes.div_ceil(60) * 220);
+            let seconds = library::duration(s(item, "timeRequired")).unwrap_or(0) as u64;
+            reading_time(facts, seconds.div_ceil(60).saturating_mul(220));
             reading_time(
                 facts,
                 scalar(&item["wordCount"])
@@ -322,6 +322,10 @@ mod tests {
             (
                 r#"<script type="application/ld+json">{"@type":"BlogPosting","wordCount":"660"}</script>"#,
                 &["~3 min read"],
+            ),
+            (
+                r#"<script type="application/ld+json">{"@type":"Article","timeRequired":"9000000000000000000"}</script>"#,
+                &["~83848836698679781 min read"],
             ),
             (
                 r#"<script type="application/ld+json">{"@type":"DiscussionForumPosting","commentCount":7,"author":{"name":"Ada"}}</script>"#,
