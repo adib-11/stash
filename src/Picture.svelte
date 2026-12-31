@@ -17,17 +17,21 @@
 
 <div bind:clientWidth={width} bind:clientHeight={height} class={"picture tone" + (item.id % 4) + (item.kind === "Post" ? " post" : "")}>
   <div class="excerpt" aria-hidden={!!pic && shown === pic}>
-    <small>
-      {item.kind === "Post"
-        ? "𝕏  /  " + (item.title || item.domain)
-        : item.domain}
-    </small>
-    <span>
-      {item.description ||
-        item.title ||
-        item.notes ||
-        (item.state === "working" ? "Fetching preview…" : item.url.split("?")[0])}
-    </span>
+    {#if width && width < 100 && item.state !== "working" && item.domain}
+      <div class="initial" aria-hidden="true">{item.domain.replace(/^www\./, "").slice(0,1)}</div>
+    {:else}
+      <small>
+        {item.kind === "Post"
+          ? "𝕏  /  " + (item.title || item.domain)
+          : item.domain}
+      </small>
+      <span>
+        {item.description ||
+          item.title ||
+          item.notes ||
+          (item.state === "working" ? "Fetching preview…" : item.url.split("?")[0])}
+      </span>
+    {/if}
   </div>
   {#if pic}
     {#key pic}
@@ -62,11 +66,16 @@
     padding: 7cqw;
     text-align: left;
   }
+  .initial {
+    align-self: center;
+    font-size: 46cqw;
+    font-weight: 700;
+    text-transform: uppercase;
+  }
   .excerpt small {
     font-size: clamp(10px, 3.6cqw, 17px);
     line-height: 1.25;
     color: #fff;
-    opacity: 0.8;
     letter-spacing: 0;
     white-space: nowrap;
     max-width: 90%;

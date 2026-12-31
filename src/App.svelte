@@ -4,6 +4,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { onMount, tick, untrack } from "svelte";
   import {
+    Ellipsis,
     Lock,
     Library,
     LockKeyhole,
@@ -60,6 +61,7 @@
   import EncryptedBackup from "./EncryptedBackup.svelte";
   import Snapshots from "./Snapshots.svelte";
   import AppUpdate, { type UpdateStatus } from "./AppUpdate.svelte";
+  import CollectionCards from "./CollectionCards.svelte";
   import Collections, { collectionTarget, type Scope } from "./Collections.svelte";
   type Item = {
     hasDeveloper?:boolean;
@@ -97,7 +99,7 @@
   let project = $state("");
   let savedDay = $state(new Date().toLocaleDateString("sv-SE"));
   const storedLayout = preferences.getItem("view");
-  const initialLayout = storedLayout === "list" || storedLayout === "masonry" ? storedLayout : "grid";
+  const initialLayout = storedLayout === "grid" || storedLayout === "masonry" ? storedLayout : "list";
   const savedLaunchKey = preferences.getItem("launchKey");
   let track = $state(preferences.getItem("discoveryTrack") === "yes");
   let days = $state(Number(preferences.getItem("discoveryDays")) || 7);
@@ -1625,25 +1627,16 @@
     {:else if groupsView}
       <Collections bind:this={collections} bind:expanded={expandedProjects}
         {groups} {say} changed={scheduleRefresh} open={enterCollection} />
-      <div class="grid">
-        {#each groups as [g, count], i}
-          <button
-            class={"group tone" + (i % 4)}
-            data-collection-target={collectionTarget(g, null)}
-            onclick={() => enterCollection(g)}
-          >
-            <span class="line"><Layers /><ArrowUpRight /></span><strong>
-              {g}
-            </strong><span>
-              {count} saved
-            </span>
-          </button>
-        {:else}<p>
-            Topics appear here as links are processed. You can also assign a
-            collection when saving.
-          </p>{/each}
-      </div>
+      <CollectionCards {groups} open={enterCollection} />
     {:else}
+      {#if tab === "Library" && !narrowed && groups.length && !selecting}
+        <div class="line overview-heading">
+          <h2>Collections</h2>
+          <button onclick={() => go("Collections")}>See all <ArrowUpRight /></button>
+        </div>
+        <CollectionCards {groups} open={enterCollection} overview />
+        <h2 class="saves-heading">Recent saves</h2>
+      {/if}
       {#if query.trim()}
         <div class="actions search-summary">
           {#if review.some(([key]) => query.trim() === key)}
@@ -1733,6 +1726,9 @@
               >
                 <ArrowUpRight />
               </button>
+              <button class="round" aria-label={`More actions for ${x.title || x.url}`}
+                title="More actions" aria-haspopup="dialog" disabled={working}
+                onclick={() => show("Link actions", x)}><Ellipsis /></button>
             </div>
             {/if}
           {/snippet}

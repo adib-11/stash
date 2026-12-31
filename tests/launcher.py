@@ -593,7 +593,7 @@ window.__TAURI_INTERNALS__ = {
     const all = empty || query.includes('zzz') ? [] : rows.filter(x => (kind === 'All' || x.kind === kind) &&
       (!query.includes('no:collection') || !x.collection));
     const count = cursor ? 48 : Math.max(48, Math.ceil(known.length/48)*48), page = all.slice(start, start+count);
-    return {ids:page.map(x => x.id), changed:page, total:all.length, size:empty ? 0 : 400, groups:[['Design',300]], retry:0,
+    return {ids:page.map(x => x.id), changed:page, total:all.length, size:empty ? 0 : 400, groups:[['Design',300],['Research',50],['Travel'.repeat(50),45],['Work',5]], retry:0,
       cursor:start+count < all.length ? ['', start+count] : null, selected:rows.find(x => x.id === args.request.selected)};
   }
 };
@@ -601,11 +601,12 @@ window.__TAURI_INTERNALS__ = {
 
 
 def contrast(target):
-    """WCAG contrast of the text against the page behind it."""
+    """WCAG contrast against the nearest solid surface."""
     return target.evaluate("""e => {
       const light = color => { const [r,g,b] = color.match(/[\\d.]+/g).map(x => (x/=255) <= .04045 ? x/12.92 : ((x+.055)/1.055)**2.4);
         return .2126*r + .7152*g + .0722*b; };
-      const a = light(getComputedStyle(e).color), b = light(getComputedStyle(document.body).backgroundColor);
+      const surface = e.closest(".group, main") || document.body;
+      const a = light(getComputedStyle(e).color), b = light(getComputedStyle(surface).backgroundColor);
       return (Math.max(a,b)+.05) / (Math.min(a,b)+.05); }""")
 
 
@@ -632,6 +633,29 @@ def layouts(browser, theme):
 
     def windowed(page):
         assert page.locator(".windowed article").count() < 90, "Too many cards are in the page"
+
+    # The library shows a bounded set of shortcuts. Search goes straight to results.
+    page = load()
+    assert page.locator(".overview .group").count() == 3
+    assert page.locator(".windowed.list").is_visible()
+    page.set_viewport_size({"width": 370, "height": 275})
+    page.wait_for_function("document.documentElement.scrollWidth === innerWidth")
+    for group in page.locator(".overview .group").all():
+        assert contrast(group) >= 4.5
+        assert group.evaluate("""e => e.querySelector("span").getBoundingClientRect().bottom <
+          e.querySelector(".artwork").getBoundingClientRect().top""")
+    page.locator(".overview .group").first.press("Enter")
+    page.get_by_role("heading", name="Design", exact=True).wait_for()
+    page.get_by_role("button", name="Library", exact=True).click()
+    page.locator(".overview").wait_for()
+    page.get_by_label("Search library").fill("Item")
+    page.wait_for_function("requests.at(-1).query === 'Item' && !document.querySelector('.overview')")
+    more = page.locator('[data-resource-id="1"] [aria-label^="More actions"]')
+    more.press("Enter")
+    page.wait_for_selector('dialog[aria-label="Link actions"]')
+    page.keyboard.press("Escape")
+    page.wait_for_selector('[data-resource-id="1"] [aria-label^="More actions"]:focus')
+    page.close()
 
     heights = {}
     for view in ["grid", "list", "masonry"]:
