@@ -27,7 +27,7 @@ fi
 if [[ -d node_modules ]] && cmp -s package-lock.json "$path/package-lock.json"; then
   "${copy[@]}" node_modules "$path/node_modules"
 else
-  (cd "$path" && npm ci)
+  (cd "$path" && npm ci --ignore-scripts --no-audit --no-fund)
 fi
 cd "$path"
 npm run build
