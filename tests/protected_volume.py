@@ -1,6 +1,7 @@
 """Exercise Stash with an encrypted APFS volume inside a disposable Mac disk image."""
 from contextlib import contextmanager
 from pathlib import Path
+import errno
 import fcntl
 import plistlib
 import secrets
@@ -8,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 from upgrade import Data, PAGE, COLLECTION, seed_fixture, verify_fixture
 
@@ -22,6 +24,19 @@ def info(device):
 
 def apfs(*args, password=None):
     return output("/usr/sbin/diskutil", "apfs", *args, password=password)
+
+
+def detach_image(device):
+    # macOS can briefly keep the image busy after locking the APFS volume.
+    for delay in (0.5, 1, 2, 4):
+        try:
+            output("hdiutil", "detach", device)
+            return
+        except subprocess.CalledProcessError as error:
+            if error.returncode != errno.EBUSY:
+                raise
+            time.sleep(delay)
+    output("hdiutil", "detach", device)
 
 
 @contextmanager
@@ -46,7 +61,7 @@ def encrypted_image(directory):
             raise RuntimeError("Unexpected volume")
         yield mount, volume["VolumeUUID"], password
     finally:
-        output("hdiutil", "detach", devices[0]["dev-entry"])
+        detach_image(devices[0]["dev-entry"])
 
 
 def exercise(binary, directory):
