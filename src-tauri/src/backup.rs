@@ -45,7 +45,11 @@ pub fn progress(app: &tauri::AppHandle, n: usize, total: usize) -> R<()> {
     Ok(())
 }
 
-fn encode(c: &Connection, out: impl Write, progress: &impl Fn(usize, usize) -> R<()>) -> R<usize> {
+pub(super) fn encode(
+    c: &Connection,
+    out: impl Write,
+    progress: &impl Fn(usize, usize) -> R<()>,
+) -> R<usize> {
     let snapshot = c.unchecked_transaction().map_err(err)?;
     let total = snapshot
         .query_row("SELECT count(*) FROM links", [], |r| r.get::<_, i64>(0))

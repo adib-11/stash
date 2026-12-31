@@ -6,6 +6,7 @@ mod bench;
 #[cfg(any(not(target_os = "macos"), test))]
 #[cfg_attr(test, allow(dead_code))]
 mod chromium;
+mod cli;
 mod launcher;
 mod library;
 mod organize;
@@ -1550,6 +1551,9 @@ fn connect() -> R<String> {
     Ok("Browser connected. Now add the extension folder.".into())
 }
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--cli")) {
+        std::process::exit(cli::run());
+    }
     if let Some(a) = std::env::args()
         .nth(1)
         .filter(|a| a.starts_with("chrome-extension://"))

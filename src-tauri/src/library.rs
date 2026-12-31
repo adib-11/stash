@@ -205,7 +205,7 @@ const REVIEW: [(&str, &str); 11] = [
     ("is:similar", REPEATED_TITLE),
 ];
 
-fn health(c: &Connection) -> R<V> {
+pub(super) fn health(c: &Connection) -> R<V> {
     let counts = REVIEW
         .iter()
         .map(|(_, condition)| format!("count(*) FILTER (WHERE {condition})"))
@@ -842,6 +842,21 @@ pub async fn suggestions(id: i64) -> R<V> {
         .await
         .map_err(err)?
 }
+pub(super) fn cli_search(c: &Connection, query: &str, limit: usize) -> R<V> {
+    let tx = c.unchecked_transaction().map_err(err)?;
+    let req = Request {
+        query: query.into(),
+        ..Default::default()
+    };
+    let (total, hits) = Matches::new(&req).window(&tx, &req, limit)?;
+    let mut items = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let item = super::read(&tx, hit.id)?;
+        items.push(json!({"id":hit.id,"url":item["url"],"title":item["title"],"collection":item["collection"],"tags":item["tags"]}));
+    }
+    Ok(json!({"items":items,"total":total}))
+}
+
 fn quick_hits(c: &Connection, query: &str) -> R<Vec<V>> {
     let parts = Matches::new(&Request {
         query: query.into(),
